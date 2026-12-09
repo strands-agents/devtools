@@ -2609,16 +2609,19 @@ async def test_a_stop_on_an_idle_session_cancels_its_background_tasks(monkeypatc
 
     if held:
         await lock.acquire()
-    began = time.monotonic()
-    stop = await invoke({"action": "cancel", "sessionId": "s-idle-bg"})
-    assert time.monotonic() - began < 2
-    expected = "pending" if held else True
-    assert stop == {"status": "idle", "sessionId": "s-idle-bg", "backgroundCancelled": expected}
-    if held:
-        await asyncio.sleep(0.3)
-        assert agent.cancels == []
-        lock.release()
-        await _wait_for(lambda: agent.cancels, what="the pending stop to land")
+    try:
+        began = time.monotonic()
+        stop = await invoke({"action": "cancel", "sessionId": "s-idle-bg"})
+        assert time.monotonic() - began < 2
+        expected = "pending" if held else True
+        assert stop == {"status": "idle", "sessionId": "s-idle-bg", "backgroundCancelled": expected}
+        if held:
+            await asyncio.sleep(0.3)
+            assert agent.cancels == []
+    finally:
+        if lock.locked():
+            lock.release()
+    await _wait_for(lambda: agent.cancels, what="the pending stop to land")
     assert agent.cancels == [True]
     again = await invoke({"action": "cancel", "sessionId": "s-idle-bg"})
     assert again == {"status": "idle", "sessionId": "s-idle-bg"}

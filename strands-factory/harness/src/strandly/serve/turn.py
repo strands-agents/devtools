@@ -178,9 +178,10 @@ async def run_turn(
 async def cancel_session_background_tasks(session: str) -> bool | Literal["pending"]:
     """Cancel the background tasks of ``session``'s cached agent once no turn runs (an idle Stop).
 
-    Returns whether there were any to cancel, or ``"pending"`` when a turn still holds the
-    session's lock after a short wait: the cancel then runs as soon as that turn releases it, ahead
-    of any turn queued after this Stop, so the reply stays fast and the Stop is never dropped.
+    Returns whether there were any to cancel, or ``"pending"`` when the cancel hasn't landed after a
+    short wait (a turn still holds the session's lock, or the SDK's cancel is slow): it then
+    finishes in the background, ahead of any turn queued after this Stop, so the reply stays fast
+    and the Stop is never dropped.
     """
     if not has_running_background_tasks(get_cache().session_agent(session)):
         return False
@@ -189,7 +190,7 @@ async def cancel_session_background_tasks(session: str) -> bool | Literal["pendi
     task.add_done_callback(_IDLE_STOPS.discard)
     done, _ = await asyncio.wait({task}, timeout=_IDLE_STOP_REPLY_SECONDS)
     if not done:
-        logger.info("stop on %s: a turn holds the session; cancelling when it ends", session)
+        logger.info("stop on %s: background cancel still in progress", session)
         return "pending"
     return task.result()
 
