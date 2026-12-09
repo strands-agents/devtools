@@ -3,8 +3,9 @@
 Sources, best first and all fail-soft: ``users.info`` (needs the ``users:read`` scope), then the
 caller's label overrides (people-directory names, then the Slack secret's ``user_names`` map).
 Lookups sit inside Slack's 3-second ack budget, so they are capped in count, per-call timeout and
-total wall clock, and cached per container including misses; ``resolve`` never raises. Names are untrusted (anyone the sender mentions can choose one), so every
-label is flattened through :func:`render.one_line` before it reaches the prompt.
+total wall clock, and cached per container including misses; ``resolve`` never raises. Names are
+untrusted (anyone the sender mentions can choose one), so every label is flattened through
+:func:`render.one_line` before it reaches the prompt.
 """
 
 from __future__ import annotations

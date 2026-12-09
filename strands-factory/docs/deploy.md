@@ -169,7 +169,14 @@ Integrations turn on when their credential is in the config secret. The Backend 
 
 The runtime role grants Amazon Bedrock model invocation (`bedrock:InvokeModel*`) and Bedrock Mantle inference (`bedrock-mantle:CreateInference`), so `bedrock/` and `bedrock-mantle/` models work wherever the account has access to them. A [chat model](architecture.md#models) on any other provider gets no credentials from the deployment, and its first model call fails.
 
-Slack uses its own secret with `bot_token`, `signing_secret`, and optionally `allowed_users`. Pass its ARN as `-c slack_secret_arn=<arn>` to create the Slack stack. Replace `request_url` in the manifest [`slack/manifest.yaml`](../slack/manifest.yaml) with the stack's `EventsUrl` output, then create the Slack app from it. The manifest lists every scope and event the app needs. It includes `users:read`, which gives the agent Slack names and titles; add it to an existing app and reinstall the app, or prompts show Slack user ids.
+Slack uses its own secret with `bot_token`, `signing_secret`, and optionally `allowed_users`. Slack issues the first two only after the app exists, so set Slack up in this order:
+
+1. Create the secret (it can start as `{}`) and pass its ARN as `-c slack_secret_arn=<arn>` to create the Slack stack.
+2. In [`slack/manifest.yaml`](../slack/manifest.yaml), replace `request_url` with the stack's `EventsUrl` output, then create the Slack app from the manifest. Slack can't verify the Request URL yet; that is expected.
+3. Install the app to your workspace. Put its Bot User OAuth Token in the secret as `bot_token` and its Signing Secret (Basic Information) as `signing_secret`.
+4. Wait up to five minutes (the ingress caches the secret), then open Event Subscriptions and retry the Request URL check.
+
+The manifest lists every scope and event the app needs. It includes `users:read`, which gives the agent Slack names and titles; add it to an existing app and reinstall the app, or prompts show Slack user ids.
 
 A home channel ([how it behaves](using-strands-factory.md#home-channel)) needs all four of these, and stays off if any is missing:
 

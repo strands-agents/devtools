@@ -6,10 +6,10 @@ way the GitHub poller does. Per request: verify the Slack signature (HMAC over
 ``url_verification`` challenge; accept only fresh human messages; authorize the sender against the
 secret's ``allowed_users`` or the people directory (fail-closed; an unknown sender gets a silent
 200); deduplicate on ``event_id``; derive the thread session (``sessions``); render ids into names
-(``profiles``, ``render``) and introduce the people-directory members the message mentions, within
-Slack's 3-second ack budget; launch the run; react with ``eyes``
-once it is accepted. It always answers 200, and a rejected dispatch rolls back the dedup record so
-the next message retries.
+(``profiles``, ``render``) and introduce the people-directory members the message mentions, with
+lookups capped and fail-soft to keep within Slack's 3-second ack window; launch the run; react
+with ``eyes`` once it is accepted. It always answers 200, and a rejected dispatch rolls back the
+dedup record so the next message retries.
 
 The home channel is handled only with the operator's enable flag, bot token and ``home_channel``
 set, and only for messages that @-mention Strandly (thread replies included); messages starting
