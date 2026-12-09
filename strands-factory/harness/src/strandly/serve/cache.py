@@ -63,6 +63,11 @@ class AgentCache:
             self._agents[key] = agent
         return agent
 
+    def session_agent(self, session: str) -> Any | None:
+        """The live agent of ``session`` (the bare session key), or ``None`` when none is cached."""
+        key = self._session_keys.get(session)
+        return None if key is None else self._agents.get(key)
+
     def lock_for_session(self, key: str) -> Awaitable[asyncio.Lock]:
         """Public accessor for a session's lock (callers hold it for the duration of a turn)."""
         return self._lock_for(key)

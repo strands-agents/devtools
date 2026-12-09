@@ -83,6 +83,25 @@ def has_background_work_outstanding(agent: Any) -> bool:
         return False
 
 
+# Background task statuses after which a task does no more work (the SDK's terminal set).
+_TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "cancelled"})
+
+
+def has_running_background_tasks(agent: Any) -> bool:
+    """True when a background task is queued, working or waiting on input: one a cancel can stop.
+
+    Unlike :func:`has_background_work_outstanding`, a finished task whose result is not delivered
+    yet does not count. Defensive ``getattr`` so an SDK rename degrades to ``False``.
+    """
+    snapshots = getattr(getattr(agent, "_background_tasks", None), "_task_snapshots", None)
+    if not callable(snapshots):
+        return False
+    try:
+        return any(task.get("status") not in _TERMINAL_TASK_STATUSES for task in snapshots())
+    except Exception:  # noqa: BLE001 — a predicate; an unreadable state is "nothing running"
+        return False
+
+
 class CriticEvaluation(BaseModel):
     """Structured verdict the critic returns via structured output."""
 

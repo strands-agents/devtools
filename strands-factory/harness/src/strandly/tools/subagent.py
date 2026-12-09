@@ -6,8 +6,8 @@ read-only memory, the parent's sandbox and started MCP clients, and a tier from 
 skill's role files are harness presets (``agent_type``); a role's ``allowed-tools:`` frontmatter
 scopes the child when ``tools`` is omitted. Calls are validated first: unknown tools or tiers are
 errors, and so is role-file content pasted into ``instructions``.
-The run's own cancel signal (:data:`RUN_CANCEL_SIGNAL_STATE_KEY`) outlives the parent invocation's,
-so a queued call still sees a cancel and never builds a child.
+A call is a background task: the SDK links the child to the task's own cancel signal, so a turn's
+cancel (a newer message) leaves it running and only cancelling the task (Stop) stops it.
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ import logging
 import re
 import threading
 from collections.abc import Callable, Mapping
-from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -47,14 +46,8 @@ SUBAGENT_TOOL_NAME = "subagent"
 ROLE_GLOB = "*/assets/roles/*.md"
 # The preset a call without ``agent_type`` gets: no role text, the full tool set.
 DEFAULT_ROLE = "general"
-# Invocation-state key for the run's caller-owned cancel signal (set by ``serve.turn``).
-RUN_CANCEL_SIGNAL_STATE_KEY = "strandly.run_cancel_signal"
 # Trace attribute naming the session of the top-level run a child was delegated from.
 PARENT_SESSION_TRACE_ATTRIBUTE = "strandly.parent_session.id"
-
-# The children the current call's builder made, so the call can cancel them.
-_CALL_CHILDREN: ContextVar[list[Any] | None] = ContextVar("subagent_call_children", default=None)
-_CANCEL_POLL_SECONDS = 0.05
 
 _TIER_DESCRIPTIONS: dict[str, str] = {
     "default": (
@@ -258,12 +251,7 @@ class _StrandlySubagentTool(AgentTool):
         self, tool_use: ToolUse, invocation_state: dict[str, Any], **kwargs: Any
     ) -> ToolGenerator:
         tool_use_id = tool_use["toolUseId"]
-        run_signal = invocation_state.get(RUN_CANCEL_SIGNAL_STATE_KEY)
-        if not isinstance(run_signal, threading.Event):
-            run_signal = None
         try:
-            if run_signal is not None and run_signal.is_set():
-                raise ValueError("the run was cancelled before this subagent started.")
             prepared = prepare_input(dict(tool_use.get("input") or {}), self._offered, self._roles)
         except ValueError as exc:
             logger.info("subagent not started: tool_use_id=%s: %s", tool_use_id, exc)
@@ -271,32 +259,24 @@ class _StrandlySubagentTool(AgentTool):
             return
         call: Any = {**tool_use, "input": prepared}
         result: ToolResultEvent | ToolInterruptEvent | None = None
-        # The harness resumes an interrupted child without invoking our builder again.
-        pending = getattr(self._inner, "_pending", {}).get(tool_use_id)
-        children: list[Any] = [pending] if pending is not None else []
-        token = _CALL_CHILDREN.set(children)
-        watcher = asyncio.create_task(
-            _cancel_with_parent(invocation_state.get("agent"), children, run_signal)
-        )
+        # The child shares the parent's sandbox but can outlive the parent's turn, which binds the
+        # sandbox to whichever turn is running; its commands follow this call's own signal instead.
         try:
-            # The child shares the parent's sandbox but can outlive the parent's turn, which
-            # unbinds the sandbox's cancel signal; its commands follow the run's signal instead.
-            with _child_command_cancel(run_signal):
+            with _child_command_cancel(_call_signal(kwargs.get("_tool_context"), invocation_state)):
                 async with contextlib.aclosing(
                     self._inner.stream(call, invocation_state, **kwargs)
                 ) as events:
                     async for event in events:
                         if isinstance(event, ToolStreamEvent):
                             continue
-                        # Both terminal event types leave the child context before reaching
-                        # the caller, which may close this generator from a different task.
+                        # Both terminal event types leave the child context before reaching the
+                        # caller, which may close this generator from a different task.
                         result = event
                         break
-        finally:
-            watcher.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watcher
-            _CALL_CHILDREN.reset(token)
+        except asyncio.CancelledError:
+            # A cancelled background task (Stop) cancels the call's coroutine outright.
+            logger.info("subagent cancelled: tool_use_id=%s", tool_use_id)
+            raise
         status = "no result"
         if isinstance(result, ToolResultEvent):
             status = str(result.tool_result.get("status"))
@@ -307,13 +287,23 @@ class _StrandlySubagentTool(AgentTool):
             yield result
 
 
-def _child_command_cancel(run_signal: threading.Event | None) -> contextlib.AbstractContextManager[None]:
-    """Make the child's sandbox commands stop waiting once ``run_signal`` is set."""
-    if run_signal is None:
+def _call_signal(tool_context: Any, invocation_state: Mapping[str, Any]) -> threading.Event | None:
+    """This call's own cancel signal: its background task's, else the invoking agent's."""
+    signal = getattr(tool_context, "cancel_signal", None)
+    if signal is None:
+        signal = getattr(invocation_state.get("agent"), "cancel_signal", None)
+    return signal if isinstance(signal, threading.Event) else None
+
+
+def _child_command_cancel(
+    signal: threading.Event | None,
+) -> contextlib.AbstractContextManager[None]:
+    """Make the child's sandbox commands stop waiting once ``signal`` is set."""
+    if signal is None:
         return contextlib.nullcontext()
     from strandly.sandbox.runtime import command_cancel_signal
 
-    return command_cancel_signal(run_signal)
+    return command_cancel_signal(signal)
 
 
 def _error(tool_use_id: str, message: str) -> ToolResultEvent:
@@ -324,33 +314,6 @@ def _error(tool_use_id: str, message: str) -> ToolResultEvent:
             "content": [{"text": f"Subagent error: {message}"}],
         }
     )
-
-
-async def _cancel_with_parent(
-    parent: Any, children: list[Any], run_signal: threading.Event | None = None
-) -> None:
-    """Cancel this call's children once the parent's run is cancelled.
-
-    The harness links a child to the parent's own signal, which the SDK clears when the parent's
-    invocation ends, so a cancelled run can end before the child polls it. The run's caller-owned
-    signals (``run_signal`` and the parent's external one, captured now) stay set, so they are
-    watched too.
-    """
-    signals = [
-        signal
-        for signal in (
-            getattr(parent, "cancel_signal", None),
-            getattr(parent, "_external_cancel_signal", None),
-            run_signal,
-        )
-        if isinstance(signal, threading.Event)
-    ]
-    if not signals:
-        return
-    while not any(signal.is_set() for signal in signals):
-        await asyncio.sleep(_CANCEL_POLL_SECONDS)
-    for child in children:
-        child.cancel()
 
 
 def offered_tools(allowed_tools: frozenset[str] | None) -> frozenset[str]:
@@ -415,9 +378,6 @@ def make_builder(
             mcp_clients=mcp_clients,
         )
         logger.info("subagent built: depth=%d tools=%d", child_depth, len(child.tool_names))
-        call_children = _CALL_CHILDREN.get()
-        if call_children is not None:
-            call_children.append(child)
         return child
 
     return builder
@@ -472,7 +432,6 @@ __all__ = [
     "DEFAULT_ROLE",
     "PARENT_SESSION_TRACE_ATTRIBUTE",
     "ROLE_GLOB",
-    "RUN_CANCEL_SIGNAL_STATE_KEY",
     "SUBAGENT_TOOL_NAME",
     "load_roles",
     "make_builder",

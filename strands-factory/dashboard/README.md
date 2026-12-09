@@ -59,7 +59,9 @@ Any other path returns 404.
 /api/chat` launches it as a background task on the runtime and returns; the client then polls
 `GET /api/chat` and renders the buffered events (text deltas, tool calls and results, in arrival
 order). Closing the tab never stops the agent. A message sent while a turn is running supersedes it:
-the runtime cancels that run (it ends `cancelled`) and answers the new message. Chat needs
+the runtime cancels that run (it ends `cancelled`) and answers the new message; the agent's
+background tasks (subagents, background commands) keep running and report into the new turn.
+Stop cancels the run and those background tasks, also when no turn is running. Chat needs
 `STRANDLY_RUNTIME_ARN` on the Lambda (`-c runtime_arn=`); without it the chat routes return `503`.
 
 **Titles.** Both session routes return `title` (`null` when untitled). A title is one run-ledger

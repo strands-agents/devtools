@@ -2507,3 +2507,90 @@ async def test_sigterm_marks_an_in_flight_run_failed_and_still_shuts_down(monkey
     finally:
         release.set()
         signal.signal(signal.SIGTERM, original)
+
+
+def _background_policy_run_turn(asks: dict[str, object]):
+    """A turn that waits for its cancel, then records what it would do with background tasks."""
+
+    def fake_run_turn(config, user_input, ctx, *, cancel_signal=None, cancel_background_tasks=None, **_):
+        async def gen():
+            from strandly.core.events import HarnessEvent
+
+            yield HarnessEvent(kind="text", text="working")
+            while not cancel_signal.is_set():
+                await asyncio.sleep(0)
+            asks[user_input] = cancel_background_tasks()
+            yield HarnessEvent(kind="done", data={"stop_reason": "cancelled"})
+
+        return gen()
+
+    return fake_run_turn
+
+
+@pytest.mark.asyncio
+async def test_a_newer_message_leaves_background_tasks_and_a_stop_cancels_them(monkeypatch):
+    pytest.importorskip("bedrock_agentcore")
+    asks: dict[str, object] = {}
+    invoke = _app(monkeypatch, _background_policy_run_turn(asks)).handlers["main"]
+
+    first = await invoke({"prompt": "first", "sessionId": "s-bg-policy"})
+    await _drain_background()
+    second = await invoke({"prompt": "second", "sessionId": "s-bg-policy"})
+    await _wait_status(invoke, first["taskId"], "cancelled")
+    assert asks == {"first": False}
+
+    stop = await invoke({"action": "cancel", "sessionId": "s-bg-policy"})
+    assert stop["status"] == "cancelled"
+    await _wait_status(invoke, second["taskId"], "cancelled")
+    assert asks == {"first": False, "second": True}
+
+
+@pytest.mark.asyncio
+async def test_a_message_after_a_stop_keeps_it_a_stop(monkeypatch):
+    pytest.importorskip("bedrock_agentcore")
+    asks: dict[str, object] = {}
+    gate = asyncio.Event()
+
+    def fake_run_turn(config, user_input, ctx, *, cancel_signal=None, cancel_background_tasks=None, **_):
+        async def gen():
+            from strandly.core.events import HarnessEvent
+
+            yield HarnessEvent(kind="text", text="working")
+            while not cancel_signal.is_set():
+                await asyncio.sleep(0)
+            await gate.wait()  # the newer message lands before this turn ends
+            asks[user_input] = cancel_background_tasks()
+            yield HarnessEvent(kind="done", data={"stop_reason": "cancelled"})
+
+        return gen()
+
+    invoke = _app(monkeypatch, fake_run_turn).handlers["main"]
+    first = await invoke({"prompt": "first", "sessionId": "s-stop-then-ask"})
+    await _drain_background()
+    assert (await invoke({"action": "cancel", "sessionId": "s-stop-then-ask"}))["status"] == "cancelled"
+    await invoke({"prompt": "second", "sessionId": "s-stop-then-ask"})
+    gate.set()
+    await _wait_status(invoke, first["taskId"], "cancelled")
+    assert asks["first"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_stop_on_an_idle_session_cancels_its_background_tasks(monkeypatch):
+    pytest.importorskip("bedrock_agentcore")
+    import strandly.serve.agentcore_app as ac
+
+    stopped: list[str] = []
+    has_tasks = {"s-idle-bg": True}
+
+    async def cancel_session_background_tasks(session):
+        stopped.append(session)
+        return has_tasks.pop(session, False)
+
+    monkeypatch.setattr(ac, "cancel_session_background_tasks", cancel_session_background_tasks)
+    invoke = _app(monkeypatch, _background_policy_run_turn({})).handlers["main"]
+
+    stop = await invoke({"action": "cancel", "sessionId": "s-idle-bg"})
+    assert stop == {"status": "idle", "sessionId": "s-idle-bg", "backgroundCancelled": True}
+    again = await invoke({"action": "cancel", "sessionId": "s-idle-bg"})
+    assert again == {"status": "idle", "sessionId": "s-idle-bg"}
+    assert stopped == ["s-idle-bg", "s-idle-bg"]
