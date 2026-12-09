@@ -9,7 +9,7 @@ total: junk shapes yield less output, never an exception. :func:`one_line` flatt
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 # ``<@U0123ABC>`` / ``<@W0123|legacy-label>`` — a user mention. W ids are Enterprise Grid users.
@@ -59,16 +59,20 @@ def mentions(text: str, user_id: str) -> bool:
     return bool(user_id) and any(m.group(1) == user_id for m in _MENTION_RE.finditer(text or ""))
 
 
-def mentioned_user_ids(text: str, limit: int = MAX_MENTIONS_RESOLVED) -> list[str]:
+def mentioned_user_ids(
+    text: str, limit: int = MAX_MENTIONS_RESOLVED, exclude: Iterable[str] = ()
+) -> list[str]:
     """The distinct user ids ``@``-mentioned in ``text``, in order, capped at ``limit``.
 
-    Feeds :func:`profiles.resolve` so the prompt can name the people the message talks *about*, not
-    just the sender. Capped because each unknown id may cost one Slack API call on the request path.
+    Feeds :func:`profiles.resolve` and the people-directory lookups so the prompt can name the people
+    the message talks *about*, not just the sender. Capped because each unknown id may cost one
+    lookup on the request path; ``exclude`` ids (the sender, the bot) never use up the cap.
     """
+    skip = set(exclude)
     seen: list[str] = []
     for match in _MENTION_RE.finditer(text or ""):
         user_id = match.group(1)
-        if user_id not in seen:
+        if user_id not in seen and user_id not in skip:
             seen.append(user_id)
             if len(seen) >= limit:
                 break

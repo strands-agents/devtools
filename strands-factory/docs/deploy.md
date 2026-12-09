@@ -169,7 +169,14 @@ Integrations turn on when their credential is in the config secret. The Backend 
 
 The runtime role grants Amazon Bedrock model invocation (`bedrock:InvokeModel*`) and Bedrock Mantle inference (`bedrock-mantle:CreateInference`), so `bedrock/` and `bedrock-mantle/` models work wherever the account has access to them. A [chat model](architecture.md#models) on any other provider gets no credentials from the deployment, and its first model call fails.
 
-Slack uses its own secret with `bot_token`, `signing_secret`, and optionally `allowed_users`. Pass its ARN as `-c slack_secret_arn=<arn>` to create the Slack stack, then point your Slack app's event subscription at the stack's `/slack/events` URL. The app needs `im:history`, `im:read`, `im:write`, `chat:write`, and `reactions:write`, and the `message.im` event; `users:read` is optional and only improves names in prompts. Without it, prompts show Slack user ids.
+Slack uses its own secret with `bot_token`, `signing_secret`, and optionally `allowed_users`. Slack issues the first two only after the app exists, so set Slack up in this order:
+
+1. Create the secret (it can start as `{}`) and pass its ARN as `-c slack_secret_arn=<arn>` to create the Slack stack.
+2. In [`slack/manifest.yaml`](../slack/manifest.yaml), replace `request_url` with the stack's `EventsUrl` output, then create the Slack app from the manifest. Slack can't verify the Request URL yet; that is expected.
+3. Install the app to your workspace. Put its Bot User OAuth Token in the secret as `bot_token` and its Signing Secret (Basic Information) as `signing_secret`.
+4. Wait up to five minutes (the ingress caches the secret), then open Event Subscriptions and retry the Request URL check.
+
+The manifest lists every scope and event the app needs. It includes `users:read`, which gives the agent Slack names and titles; add it to an existing app and reinstall the app, or prompts show Slack user ids.
 
 A home channel ([how it behaves](using-strands-factory.md#home-channel)) needs all four of these, and stays off if any is missing:
 
@@ -178,7 +185,7 @@ A home channel ([how it behaves](using-strands-factory.md#home-channel)) needs a
 | `slack_home_channel_enabled` | CDK context | `true` |
 | `home_channel` | Slack secret | The channel id (`C...` or `G...`). The Slack Lambdas read it |
 | `STRANDLY_SLACK_HOME_CHANNEL` | Config secret | The same channel id. The agent reads it |
-| Scopes and events | Slack app | For a private channel, `groups:history` and the `message.groups` event; for a public one, `channels:history` and `message.channels`. Then reinstall the app and invite the bot to the channel |
+| Scopes and events | Slack app | The manifest [`slack/manifest-home-channel.yaml`](../slack/manifest-home-channel.yaml), which adds the scope and event for a private channel. Its comments name the ones a public channel uses instead. Then reinstall the app and invite the bot to the channel |
 
 With the switch on, the Slack ingress may read and the alarm notifier may write only the run-ledger rows whose key starts with `slack-thread#`. Those rows link each notification thread to its details and originating session.
 

@@ -47,7 +47,7 @@ One Cognito user pool serves the portal, CLI, ACP, and MCP.
 
 ## What a deployment stores
 
-A deployment stores what people send the agent and what it reads and writes while it works: repository code, Slack DMs, tool output, and anything someone pastes. Portal users read it through the portal, and anyone in your AWS account with access to these stores can read it directly.
+A deployment stores what people send the agent and what it reads and writes while it works: repository code, Slack DMs, tool output, and anything someone pastes. A Slack prompt also carries the Slack name of the sender and of each person they tag, the sender's time zone, each tagged person's Slack title, and the name, role, and GitHub login the people directory has for the sender and each tagged person. Any allowed sender can tag a person to show the agent those directory fields, and in the home channel the whole channel sees what the agent replies. Portal users read it through the portal, and anyone in your AWS account with access to these stores can read it directly.
 
 | Data | Where | Kept by default |
 |---|---|---|
@@ -105,7 +105,7 @@ The checklist below turns the right-hand column into steps.
 5. Create a GitHub account for the bot with only the access an outside contributor has: not an organization member or a collaborator, and no admin or bypass rights. Prefer a fork and pull requests to write access. Give it a fine-grained token, never a classic token, with the fewest permissions it needs, and make the token's repository selection equal `managed_repositories`, so GitHub rejects any write the in-band check misses. If the bot needs more, such as triage rights on specific repositories, write down which rights, on which repositories, and why. Put the token in the config secret by hand.
 6. Require branch protection or rulesets on every repository the agent writes to. Every branch and tag the bot's tokens can reach needs a pull request and a human reviewer's approval, and the bot cannot approve, bypass the rules, or edit protected workflow files. This is the control that limits a bad push.
 7. Leave `STRANDLY_SANDBOX_GIT_TOKEN` unset unless the sandbox must push. If you set it, use a separate fine-grained token on selected repositories.
-8. Give the Slack app only the scopes it needs ([Configure integrations](deploy.md#configure-integrations)), and keep `allowed_users` short.
+8. Give the Slack app only the scopes it needs: create it from the checked-in manifest ([Configure integrations](deploy.md#configure-integrations)), and keep `allowed_users` short.
 9. Keep `managed_repositories`, the people directory, and the `actions_*` lists short. Set `actions_workflows` whenever you set `actions_repositories`.
 10. Remove from `managed_repositories` and the allow-lists any owner the deployment no longer controls, for example a renamed or deleted user account. Session ids are keyed on the repository name, so whoever takes the name next inherits its sessions.
 11. Keep `dev_callbacks` off in production ([Sign-in](#sign-in)).

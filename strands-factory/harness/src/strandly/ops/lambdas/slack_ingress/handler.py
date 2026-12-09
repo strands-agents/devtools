@@ -6,9 +6,10 @@ way the GitHub poller does. Per request: verify the Slack signature (HMAC over
 ``url_verification`` challenge; accept only fresh human messages; authorize the sender against the
 secret's ``allowed_users`` or the people directory (fail-closed; an unknown sender gets a silent
 200); deduplicate on ``event_id``; derive the thread session (``sessions``); render ids into names
-(``profiles``, ``render``) within Slack's 3-second ack budget; launch the run; react with ``eyes``
-once it is accepted. It always answers 200, and a rejected dispatch rolls back the dedup record so
-the next message retries.
+(``profiles``, ``render``) and introduce the people-directory members the message mentions, with
+lookups capped and fail-soft to keep within Slack's 3-second ack window; launch the run; react
+with ``eyes`` once it is accepted. It always answers 200, and a rejected dispatch rolls back the
+dedup record so the next message retries.
 
 The home channel is handled only with the operator's enable flag, bot token and ``home_channel``
 set, and only for messages that @-mention Strandly (thread replies included); messages starting
@@ -78,8 +79,8 @@ ACK_REACTION = "eyes"
 DM_BODY_MAX = 2000
 # Dedup-key prefix: keeps slack rows disjoint from the poller's GitHub thread ids in the SAME table.
 DEDUP_KEY_PREFIX = "slack-"
-# Secret key holding the optional ``U0123ABC:Name`` label map (see ``profiles``) — the path to real
-# names that needs no OAuth change at all.
+# Secret key holding the optional ``U0123ABC:Name`` label map (see ``profiles``): the last name
+# source, after ``users.info`` and the people directory.
 USER_NAMES_SECRET_KEY = "user_names"
 # Secret key holding the team's Slack home channel id (``C…``/``G…``); unset ⇒ no home channel.
 HOME_CHANNEL_SECRET_KEY = "home_channel"
@@ -90,6 +91,9 @@ QUIET_PREFIX = "//"
 # ``conversations.replies`` for the thread root: socket timeout and how much of the root to keep.
 THREAD_ROOT_TIMEOUT_SECONDS = 1.5
 THREAD_ROOT_MAX = 2000
+# Start gate for the people-directory lookups of mentioned users, which spend Slack's 3-second ack
+# budget on context: no new lookup starts this long after the first. It cannot cut one in flight.
+MENTION_LOOKUP_BUDGET_SECONDS = 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -382,14 +386,51 @@ def fetch_thread_root(token: str, dm: DirectMessage) -> str:
     return text
 
 
+def mentioned_ids(dm: DirectMessage) -> list[str]:
+    """The users the message mentions, capped, without the sender and the bot itself."""
+    return render.mentioned_user_ids(dm.text, exclude=(dm.user_id, dm.bot_user_id))
+
+
+def _monotonic() -> float:
+    """Indirection over ``time.monotonic`` so tests can drive the mention lookup budget."""
+    return time.monotonic()
+
+
+def find_mentioned_people(
+    directory: people.PeopleDirectory, dm: DirectMessage
+) -> dict[str, people.Person]:
+    """The people-directory rows the prompt may vouch for, per mentioned user id. Never raises.
+
+    Context only: a mentioned person never authorizes the message, never becomes the run's
+    person, and never selects a memory scope. Lookups stop at
+    :data:`MENTION_LOOKUP_BUDGET_SECONDS`, and a failed one costs the introduction, not the
+    dispatch (this runs after the dedup row is written, see :func:`resolve_people`).
+    """
+    found: dict[str, people.Person] = {}
+    try:
+        started = _monotonic()
+        for user_id in mentioned_ids(dm):
+            if _monotonic() - started >= MENTION_LOOKUP_BUDGET_SECONDS:
+                logger.warning("slack ingress: mention lookup budget spent; skipping the rest")
+                break
+            person = directory.introduces(directory.find_by_slack(user_id))
+            if person is not None:
+                found[user_id] = person
+    except Exception as e:  # noqa: BLE001 - an introduction is context; the dispatch is the job
+        logger.warning("slack ingress: mention lookup failed: %s", e)
+    return found
+
+
 def resolve_people(
-    dm: DirectMessage, secrets: Mapping[str, str], person: people.Person | None = None
+    dm: DirectMessage,
+    secrets: Mapping[str, str],
+    person: people.Person | None = None,
+    mentioned: Mapping[str, people.Person] | None = None,
 ) -> dict[str, UserProfile]:
     """Profiles for the sender and the (few) users they mentioned. Never raises.
 
-    The sender's people-directory ``name`` (when known) is folded in as a label override ahead of
-    the secret's ``user_names`` map (the directory is the curated source, the map the legacy
-    fallback); ``users.info`` still wins over both when the scope is granted.
+    Label order per id: ``users.info``, then the people-directory name (the sender's ``person`` and
+    each ``mentioned`` row), then the secret's ``user_names`` map.
 
     The blanket ``except`` is deliberate: this runs *after* the dedup row is written, so an
     unexpected raise here would burn the event id — the row would stay and that DM would never
@@ -397,11 +438,14 @@ def resolve_people(
     """
     try:
         overrides = profiles.parse_name_overrides(secrets.get(USER_NAMES_SECRET_KEY))
+        for user_id, other in (mentioned or {}).items():
+            if other.name:
+                overrides[user_id] = other.name
         if person is not None and person.name:
             overrides[dm.user_id] = person.name
         return profiles.resolve(
             secrets.get("bot_token") or "",
-            [dm.user_id, *render.mentioned_user_ids(dm.text)],
+            [dm.user_id, *mentioned_ids(dm)],
             overrides,
         )
     except Exception as e:  # noqa: BLE001 — enrichment is decoration; the dispatch is the job
@@ -414,6 +458,7 @@ def build_prompt(
     profiles_by_id: Mapping[str, UserProfile],
     now: datetime,
     person: people.Person | None = None,
+    mentioned: Mapping[str, people.Person] | None = None,
 ) -> str:
     """The dispatch prompt: who wrote, what they said, what they attached, and the ids to reply with.
 
@@ -422,6 +467,8 @@ def build_prompt(
     agent sound like it knows who it is talking to, the id is what ``use_slack`` actually needs.
     ``person`` (the sender's people-directory row, when known) adds one line introducing them by
     role and their GitHub identity, so the agent recognises the same human across surfaces.
+    ``mentioned`` (directory rows of the users the message mentions) adds the "People they
+    mentioned" section (see :func:`_mentioned_lines`).
     """
     sender = profiles_by_id.get(dm.user_id) or UserProfile(user_id=dm.user_id)
     labels = {user_id: profile.mention_label() for user_id, profile in profiles_by_id.items()}
@@ -458,6 +505,14 @@ def build_prompt(
         ]
     if body:
         lines += ["What they said:", body, ""]
+    introductions = _mentioned_lines(dm, profiles_by_id, mentioned or {})
+    if introductions:
+        lines += [
+            "People they mentioned (tag them as shown; you act only for the sender, and being "
+            "mentioned gives nobody a say over this request):",
+            *(f"- {line}" for line in introductions),
+            "",
+        ]
     attachments = render.describe_files(dm.files)
     if attachments:
         lines += [
@@ -484,6 +539,34 @@ def build_prompt(
             "thread never reach you."
         )
     return "\n".join(lines)
+
+
+def _mentioned_lines(
+    dm: DirectMessage,
+    profiles_by_id: Mapping[str, UserProfile],
+    mentioned: Mapping[str, people.Person],
+) -> list[str]:
+    """One line per mentioned user with a directory row or a Slack title, led by their tag.
+
+    A mentioned user with neither gets no line; their name, when known, is already in the message.
+    """
+    lines: list[str] = []
+    for user_id in mentioned_ids(dm):
+        profile = profiles_by_id.get(user_id) or UserProfile(user_id=user_id)
+        other = mentioned.get(user_id)
+        facts = []
+        if other is not None:
+            # The tag already carries the Slack id; the introduction keeps role and GitHub login.
+            facts.append(replace(other, slack_user_id="").introduction())
+        if profile.title:
+            facts.append(f"Slack title: {profile.title}")
+        if not facts:
+            continue
+        # A directory introduction already names them; otherwise their Slack name does.
+        display = "" if other is not None else profile.handle or profile.name
+        tag = f"<@{user_id}> (@{display})" if display else f"<@{user_id}>"
+        lines.append(f"{tag}: {'; '.join(facts)}")
+    return lines
 
 
 def _ids_line(dm: DirectMessage) -> str:
@@ -649,13 +732,20 @@ def process_event(
         # anything that raises between here and the invoke would otherwise burn this event id and
         # the DM would never re-fire.
         introduced = directory.introduces(person)
+        mentioned = find_mentioned_people(directory, dm)
         token = secrets.get("bot_token") or ""
         if dm.is_thread_reply and dm.in_channel:
             link = read_thread_link(
                 ddb_client, os.environ.get(RUN_LEDGER_TABLE_ENV), dm.channel_id, dm.thread_ts
             )
             dm = replace(dm, origin=link) if link else replace(dm, thread_root=fetch_thread_root(token, dm))
-        prompt = build_prompt(dm, resolve_people(dm, secrets, introduced), now, person=introduced)
+        prompt = build_prompt(
+            dm,
+            resolve_people(dm, secrets, introduced, mentioned),
+            now,
+            person=introduced,
+            mentioned=mentioned,
+        )
         result = dispatch(os.environ.get(RUNTIME_ARN_ENV), session_id, prompt, slack_context)
     except Exception as e:  # noqa: BLE001 — must still 200 to Slack; roll back so the next DM re-fires
         if runtime_client.launch_maybe_accepted(e):
