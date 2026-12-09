@@ -472,11 +472,11 @@ def test_actions_ingress_mirrors_the_runtime_contract():
 
 def test_transcript_payloads_live_under_the_stash_prefix_both_readers_are_granted():
     """Oversized transcript payloads share the context stash's prefix, its retention and grants."""
-    from strands._context_manager.stash import STASH_PREFIX
+    from strands._context_manager.archive import ARCHIVE_PREFIX
 
     from strandly.core import session_ids as shared
 
     found = _module_constants(_COMMON)
-    assert shared.SESSION_STORE_CONTEXT_PREFIX == constants.SESSION_STORE_CONTEXT_PREFIX == STASH_PREFIX
+    assert shared.SESSION_STORE_CONTEXT_PREFIX == constants.SESSION_STORE_CONTEXT_PREFIX == ARCHIVE_PREFIX
     assert shared.SESSION_STORE_CONTEXT_PREFIX in found["SESSION_STORE_PREFIXES"]
     assert shared.transcript_payload_key("portal-a", "1-2") == "context/portal-a/transcript/1-2.json"

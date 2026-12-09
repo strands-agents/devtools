@@ -7,9 +7,9 @@ from typing import Any
 
 import pytest
 import strands_harness.agent as harness_agent
+from strands.multiagent import AgentSpec
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 from strands_harness.defaults import DEFAULT_MODEL
-from strands_harness.tools.subagent import AgentSpec
 
 from conftest import FakeModel, text_response_events
 from strandly.core.agent import build_agent
@@ -165,6 +165,6 @@ async def test_the_agent_and_its_default_tier_subagent_run_the_chosen_model(monk
     ctx = RuntimeContext(cwd=str(tmp_path), model=FABLE, effort="xhigh")
     await build_agent(Config(values={}), ctx)
     builder = make_builder(Config(values={}), ctx, NotASandboxLocalEnvironment())
-    builder(AgentSpec(task="x"))
-    builder(AgentSpec(task="x", model="fast"))
+    builder(AgentSpec())
+    builder(AgentSpec(model="fast"))
     assert seen == [(FABLE, "xhigh"), (FABLE, "xhigh"), (HAIKU, "off")]

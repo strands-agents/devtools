@@ -184,10 +184,10 @@ def bedrock(monkeypatch):
     monkeypatch.setattr(transcript, "_client", lambda _p, _r: plane)
     delays: list[float] = []
 
-    async def sleep(delay: float) -> None:
+    async def wait(delay: float, _cancel_signal: object) -> None:
         delays.append(delay)
 
-    monkeypatch.setattr(strands_retry, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(strands_retry, "_wait_for_retry_delay", wait)
     return SimpleNamespace(requests=requests, delays=delays, script=script, plane=plane)
 
 

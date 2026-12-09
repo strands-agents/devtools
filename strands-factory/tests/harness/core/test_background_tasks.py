@@ -83,6 +83,7 @@ async def test_depth_0_scopes_the_sdk_policy_to_shell_and_always_detaches_subage
     config = dict(agent._background_tasks._config)
     assert [t.tool_name for t in config.pop("always")] == ["subagent"]
     assert config == {
+        "manage_tool_name": MANAGE_TOOL,
         "agentic": sorted(BACKGROUND_TOOL_NAMES),
         "max_concurrency": BACKGROUND_MAX_CONCURRENCY,
         "timeout": BACKGROUND_TASK_TIMEOUT_SECONDS,

@@ -181,6 +181,8 @@ def assemble_agent(
     background_tasks: Any = False
     if spawn_depth == 0:
         background_tasks = {
+            # Pinned over the harness default: the prompt and replayed session histories name it.
+            "manage_tool_name": _BACKGROUND_MANAGER_TOOL_NAME,
             "agentic": sorted(BACKGROUND_TOOL_NAMES),
             "max_concurrency": BACKGROUND_MAX_CONCURRENCY,
             "timeout": BACKGROUND_TASK_TIMEOUT_SECONDS,
@@ -305,7 +307,7 @@ def _context_manager(user_text_threshold: int = CONTEXT_USER_TEXT_THRESHOLD_TOKE
     ``user_text_threshold``, then the conversation is summarized at high utilization. A
     name-filtered target also covers error results, which the preset's ``"tool_results"`` does not.
     """
-    from strands.experimental.context_manager import ContextManager, Offload
+    from strands.context_manager import ContextManager, Offload
 
     return ContextManager(
         strategies=[
