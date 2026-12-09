@@ -123,6 +123,7 @@ Both run as stdio subprocesses of your client and talk to the deployed agent ove
 Send the bot a direct message. The agent reacts to acknowledge it, works, and replies in the thread.
 
 - One session per thread. Reply in the thread to continue; start a new DM for a new session.
+- The agent sees who you tag: their Slack name and title, and their role and GitHub login from the [people directory](deploy.md#decide-who-can-use-it). It can tag them back. It acts only for you.
 - Personal memory: facts the agent learns in your DMs are stored under your Slack identity, apart from team memory. Your portal, CLI and ACP runs share them ([Tell the agent who you are](#tell-the-agent-who-you-are)). Your DMs are not private: every portal user can read every session, Slack DMs included ([Portal and CLI users](security.md#portal-and-cli-users)).
 - Buttons and other channels are not supported. Without a home channel, the agent posts to Slack only in runs that came from a DM.
 

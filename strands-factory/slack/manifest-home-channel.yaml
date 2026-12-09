@@ -1,0 +1,43 @@
+# Slack app manifest for Strands Factory: direct messages and one private home channel.
+# For direct messages only, use manifest.yaml instead.
+# tests/test_slack_manifest.py pins these scopes and events to the Slack calls in the code.
+_metadata:
+  major_version: 1
+  minor_version: 1
+display_information:
+  name: Strands Factory
+  description: A Strands Factory agent you message directly or tag in its home channel.
+features:
+  app_home:
+    home_tab_enabled: false
+    # Direct messages arrive through the Messages tab.
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: Strands Factory
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      # A public home channel uses channels:history instead.
+      - groups:history
+      - im:history
+      - im:read
+      - im:write
+      - reactions:write
+      # Slack names of the sender and the people they tag, the tagged people's titles, the sender's time zone.
+      - users:read
+settings:
+  event_subscriptions:
+    # Replace with the Slack stack's EventsUrl output.
+    request_url: https://example.execute-api.us-east-1.amazonaws.com/slack/events
+    bot_events:
+      - message.im
+      # A public home channel uses message.channels instead.
+      - message.groups
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

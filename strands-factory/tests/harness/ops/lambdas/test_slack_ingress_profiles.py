@@ -397,3 +397,14 @@ def test_http_429_is_treated_as_rate_limiting_too(monkeypatch, api):
     profiles.resolve(TOKEN, ["U111", "U222"], now=1000.0, limit=3)
     assert calls == ["U111"]  # stopped after the 429
     assert profiles._CACHE == {}  # and nothing was remembered as a miss
+
+
+def test_profile_from_payload_reads_a_flattened_title():
+    payload = {"ok": True, "user": {"profile": {"title": "Staff\nEngineer\u2028 "}}}
+    assert profiles.profile_from_payload("U111", payload).title == "Staff Engineer"
+
+
+def test_the_fallback_label_keeps_the_slack_title(api):
+    api["responses"]["U111"] = {"ok": True, "user": {"profile": {"title": "Staff Engineer"}}}
+    people = profiles.resolve(TOKEN, ["U111"], {"U111": "Example Maintainer"}, now=1000.0)
+    assert people["U111"].name == "Example Maintainer" and people["U111"].title == "Staff Engineer"

@@ -1,9 +1,9 @@
 """Slack user identity for the ingress: user ids into names and local time.
 
-Sources, best first and both fail-soft: ``users.info`` (needs the optional ``users:read`` scope) and
-the Slack secret's ``user_names`` map. Lookups sit inside Slack's 3-second ack budget, so they are
-capped in count, per-call timeout and total wall clock, and cached per container including misses;
-``resolve`` never raises. Names are untrusted (anyone the sender mentions can choose one), so every
+Sources, best first and all fail-soft: ``users.info`` (needs the ``users:read`` scope), then the
+caller's label overrides (people-directory names, then the Slack secret's ``user_names`` map).
+Lookups sit inside Slack's 3-second ack budget, so they are capped in count, per-call timeout and
+total wall clock, and cached per container including misses; ``resolve`` never raises. Names are untrusted (anyone the sender mentions can choose one), so every
 label is flattened through :func:`render.one_line` before it reaches the prompt.
 """
 
@@ -15,11 +15,11 @@ import time
 import urllib.parse
 import urllib.request
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from strandly.ops.lambdas.slack_ingress.render import one_line
+from strandly.ops.lambdas.slack_ingress.render import MAX_MENTIONS_RESOLVED, one_line
 
 logger = logging.getLogger(__name__)
 
@@ -30,10 +30,10 @@ _USER_AGENT = "strandly-slack-ingress/1.0"
 # its timeout eats into Slack's 3-second ack budget. Two seconds is plenty for users.info; a slower
 # Slack simply costs us the name, not the dispatch.
 LOOKUP_TIMEOUT_SECONDS = 2.0
-# Max users.info calls per request (sender first, then whoever they mentioned).
-MAX_LOOKUPS = 3
+# Max users.info calls per request: the sender first, then each mention ``render`` resolves.
+MAX_LOOKUPS = 1 + MAX_MENTIONS_RESOLVED
 # Hard wall-clock ceiling for ALL lookups in one request. The per-call timeout alone would allow
-# MAX_LOOKUPS x LOOKUP_TIMEOUT_SECONDS (6s) against a hanging Slack, blowing the 3-second ack window
+# MAX_LOOKUPS x LOOKUP_TIMEOUT_SECONDS (8s) against a hanging Slack, blowing the 3-second ack window
 # and making Slack retry the event. Past this, remaining ids stay unresolved (names lost, dispatch
 # kept) — which is the whole trade this module is built around.
 #
@@ -70,6 +70,7 @@ class UserProfile:
     handle: str = ""  # @handle ("example-handle")
     tz: str = ""  # IANA-ish label Slack reports ("America/Los_Angeles")
     tz_offset: int | None = None  # seconds east of UTC
+    title: str = ""  # Slack profile title ("Staff Engineer"), chosen by the user
 
     @property
     def known(self) -> bool:
@@ -171,6 +172,7 @@ def profile_from_payload(user_id: str, payload: Mapping[str, Any]) -> UserProfil
         ),
         tz=_first_str(user.get("tz")),
         tz_offset=_tz_offset(user.get("tz_offset")),
+        title=_first_str(profile.get("title")),
     )
 
 
@@ -246,9 +248,10 @@ def resolve(
     """Best-known profile per id, in one bounded, never-raising pass.
 
     Order per id: warm cache -> ``users.info`` (while both budgets last and the scope is not
-    known-missing) -> the secret's ``user_names`` label. Only the API's answer is cached — including
-    an empty one, which is what makes a missing scope or a deleted user cost a single call. The
-    fallback label is applied *after* the cache read, so editing the secret takes effect at once.
+    known-missing) -> ``fallback_names``. Only the API's answer is cached, including an empty one,
+    which is what makes a missing scope or a deleted user cost a single call. The fallback label is
+    applied *after* the cache read, so a secret edit takes effect at once (a directory edit within
+    ``people.CACHE_TTL_SECONDS``).
 
     ``user_ids`` order is significant: the caller puts the *sender* first, so the one name that
     always matters wins the lookup budget over anyone they merely mentioned.
@@ -288,9 +291,7 @@ def resolve(
         if not profile.known:
             fallback = one_line(fallbacks.get(user_id, ""))
             if fallback:
-                profile = UserProfile(
-                    user_id=user_id, name=fallback, tz=profile.tz, tz_offset=profile.tz_offset
-                )
+                profile = replace(profile, name=fallback)
         resolved[user_id] = profile
     return resolved
 

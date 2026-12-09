@@ -20,6 +20,11 @@ def test_mentioned_user_ids_capped():
     assert len(render.mentioned_user_ids(text, limit=3)) == 3
 
 
+def test_mentioned_user_ids_excluded_ids_do_not_use_up_the_cap():
+    text = "<@U0BOT> <@U111> <@U222> <@U333> <@U444>"
+    assert render.mentioned_user_ids(text, limit=2, exclude=("U0BOT", "U111")) == ["U222", "U333"]
+
+
 @pytest.mark.parametrize("text", ["", "no mentions here", "@notamention", "<@lowercase>"])
 def test_mentioned_user_ids_none(text):
     assert render.mentioned_user_ids(text) == []
