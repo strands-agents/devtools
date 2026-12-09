@@ -685,6 +685,95 @@ async def test_a_stop_on_an_idle_session_cancels_its_background_tasks(tmp_path, 
     assert stops and stops[-1] != "cancelled"
 
 
+async def _superseded_turn_with_a_running_child(tmp_path, ctx, model, started) -> None:
+    """One turn that starts a background child and is then cancelled by a newer message."""
+    from strandly.serve.turn import run_turn
+
+    turn_signal = threading.Event()
+    canceller = asyncio.create_task(_cancel_when(started.is_set, turn_signal))
+    async for _ in run_turn(
+        Config(values={}),
+        "go",
+        ctx,
+        model=model,
+        cancel_signal=turn_signal,
+        cancel_background_tasks=lambda: False,
+    ):
+        pass
+    await canceller
+
+
+@pytest.mark.asyncio
+async def test_an_idle_stop_while_a_turn_holds_the_session_is_pending_then_honoured(
+    tmp_path, monkeypatch
+):
+    """A Stop that can't get the session's lock answers ``"pending"`` fast and cancels the
+    background tasks as soon as the lock holder releases it."""
+    from strandly.serve import cache, turn
+    from strandly.serve.turn import cancel_session_background_tasks
+
+    monkeypatch.setattr(cache, "_CACHE", cache.AgentCache())
+    monkeypatch.setattr(turn, "_IDLE_STOP_REPLY_SECONDS", 0.2)
+    started = threading.Event()
+    child_model = _slow_children(monkeypatch, tmp_path, started)
+    model = _ScriptedModel([_tool_use("subagent", {"task": "a"}, "s1"), text_response_events("w")])
+    ctx = RuntimeContext(cwd=str(tmp_path), session_id="held")
+    await _superseded_turn_with_a_running_child(tmp_path, ctx, model, started)
+
+    lock = await cache.get_cache().lock_for_session("held")
+    async with lock:
+        began = time.monotonic()
+        assert await cancel_session_background_tasks("held") == "pending"
+        assert time.monotonic() - began < 1
+        await asyncio.sleep(0.3)
+        assert not child_model.closed.is_set()  # the holder still has the session
+    await _wait_for(child_model.closed.is_set)
+    assert not child_model.finished
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_model", [False, True])
+async def test_a_supersede_on_another_cache_key_cancels_the_replaced_agents_tasks(
+    tmp_path, monkeypatch, other_model
+):
+    """A newer message under another cache key (another model here) replaces the session's agent:
+    the replaced agent's background child is cancelled. Under the same key it keeps running and
+    reports into the new turn."""
+    from strandly.serve import cache
+    from strandly.serve.turn import run_turn
+
+    monkeypatch.setattr(cache, "_CACHE", cache.AgentCache())
+    started = threading.Event()
+    child_model = _slow_children(monkeypatch, tmp_path, started, steps=200 if other_model else 25)
+    model = _ScriptedModel(
+        [
+            _tool_use("subagent", {"task": "a"}, "s1"),
+            text_response_events("waiting"),
+            text_response_events("answering the new message"),
+            text_response_events("got the report"),
+        ]
+    )
+    ctx = RuntimeContext(cwd=str(tmp_path), session_id="rekeyed")
+    await _superseded_turn_with_a_running_child(tmp_path, ctx, model, started)
+    first = cache.get_cache().session_agent("rekeyed")
+    assert not child_model.closed.is_set()
+
+    next_ctx = RuntimeContext(
+        cwd=str(tmp_path), session_id="rekeyed", model="other" if other_model else None
+    )
+    async for _ in run_turn(Config(values={}), "next", next_ctx, model=model):
+        pass
+    statuses = {t["tool_use_id"]: t["status"] for t in first._background_tasks._task_snapshots()}
+    if other_model:
+        assert cache.get_cache().session_agent("rekeyed") is not first
+        assert statuses == {"s1": "cancelled"}
+        await _wait_for(child_model.closed.is_set)
+        assert not child_model.finished
+    else:
+        assert cache.get_cache().session_agent("rekeyed") is first
+        assert child_model.finished and "cancelled" not in statuses.values()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interrupted", [False, True])
 async def test_terminal_events_do_not_leak_the_child_command_context(tmp_path, monkeypatch, interrupted):

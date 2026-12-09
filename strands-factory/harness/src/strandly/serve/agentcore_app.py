@@ -1284,17 +1284,21 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         """``{"action": "cancel"}`` (Stop) — stop the session's run in flight, starting nothing.
 
         The run's turn cancels the session's background tasks as it ends. With no run in flight,
-        the idle session's background tasks are cancelled here (``backgroundCancelled: true``).
+        the idle session's background tasks are cancelled here (``backgroundCancelled: true``, or
+        ``"pending"`` when a turn still holds the session: they are cancelled as soon as it ends).
         """
         key = session_key(_ctx(payload))
         if not key:
             return {"status": "error", "error": "cancel requires a 'sessionId'"}
         run = active.get(key)
         if run is None:
-            if not await cancel_session_background_tasks(key):
+            cancelled = await cancel_session_background_tasks(key)
+            if not cancelled:
                 return {"status": "idle", "sessionId": key}
-            logger.info("stop on idle %s cancelled its background tasks", key)
-            return {"status": "idle", "sessionId": key, "backgroundCancelled": True}
+            logger.info("stop on idle %s: background tasks cancelled=%s", key, cancelled)
+            return {"status": "idle", "sessionId": key, "backgroundCancelled": cancelled}
+        # A Stop aimed at an older run (e.g. one a newer message superseded) touches nothing: that
+        # run's background tasks now belong to the running turn, which a Stop on it cancels.
         if payload.get("resultId") and run.result_id != payload["resultId"]:
             return {"status": "idle", "sessionId": key}
         run.cancel.set()

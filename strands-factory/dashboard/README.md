@@ -61,8 +61,10 @@ Any other path returns 404.
 order). Closing the tab never stops the agent. A message sent while a turn is running supersedes it:
 the runtime cancels that run (it ends `cancelled`) and answers the new message; the agent's
 background tasks (subagents, background commands) keep running and report into the new turn.
-Stop cancels the run and those background tasks, also when no turn is running. Chat needs
-`STRANDLY_RUNTIME_ARN` on the Lambda (`-c runtime_arn=`); without it the chat routes return `503`.
+Stop cancels the run and those background tasks, also when no turn is running (a Stop carrying the
+`resultId` of a superseded run answers `idle` and cancels nothing: stop the current run instead).
+Chat needs `STRANDLY_RUNTIME_ARN` on the Lambda (`-c runtime_arn=`); without it the chat routes
+return `503`.
 
 **Titles.** Both session routes return `title` (`null` when untitled). A title is one run-ledger
 row per session, `task_id = session-title#<sid>`, outside the `recent` GSI, so run listings never

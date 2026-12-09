@@ -15,6 +15,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
+# The SDK exports no public terminal-status helper; this is its own definition of the set.
+from strands.background_tasks._types import is_task_status_terminal
+
 from strandly.core.constants import (
     CRITIC_SYSTEM_PROMPT_BUDGET,
     GOAL_DEFAULT,
@@ -83,10 +86,6 @@ def has_background_work_outstanding(agent: Any) -> bool:
         return False
 
 
-# Background task statuses after which a task does no more work (the SDK's terminal set).
-_TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "cancelled"})
-
-
 def has_running_background_tasks(agent: Any) -> bool:
     """True when a background task is queued, working or waiting on input: one a cancel can stop.
 
@@ -97,7 +96,7 @@ def has_running_background_tasks(agent: Any) -> bool:
     if not callable(snapshots):
         return False
     try:
-        return any(task.get("status") not in _TERMINAL_TASK_STATUSES for task in snapshots())
+        return any(not is_task_status_terminal(task.get("status")) for task in snapshots())
     except Exception:  # noqa: BLE001 — a predicate; an unreadable state is "nothing running"
         return False
 

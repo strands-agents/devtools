@@ -4,8 +4,9 @@ A child shares its parent's ``RuntimeSandbox`` and runs in the background, so it
 commands when the parent's turn has ended and unbound the sandbox's cancel signal. The child's
 commands follow its own call's signal instead, and a Stop cancels the background task, which cancels
 the call outright: a command whose wake is still pending is never sent, and one that is running
-stops being waited on. A newer message cancels only the turn, so the child's command keeps running. Driven end to end through ``run_turn``
-with the hermetic fake ``bedrock-agentcore`` client from ``test_runtime_sandbox``.
+stops being waited on. A newer message cancels only the turn, so the child's command keeps running.
+Driven end to end through ``run_turn`` with the hermetic fake ``bedrock-agentcore`` client from
+``test_runtime_sandbox``.
 """
 
 from __future__ import annotations

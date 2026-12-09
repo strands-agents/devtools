@@ -2574,23 +2574,51 @@ async def test_a_message_after_a_stop_keeps_it_a_stop(monkeypatch):
     assert asks["first"] is True
 
 
+class _AgentWithBackgroundTasks:
+    """A cached session agent with one running background task, as ``Agent.cancel`` sees it."""
+
+    def __init__(self) -> None:
+        self.task = {"tool_use_id": "t1", "status": "working"}
+        self._background_tasks = type("Tasks", (), {"_task_snapshots": lambda _: [self.task]})()
+        self.cancels: list[bool] = []
+
+    def cancel(self, *, cancel_background_tasks: bool = False) -> None:
+        self.cancels.append(cancel_background_tasks)
+        self.task["status"] = "cancelled"
+
+
 @pytest.mark.asyncio
-async def test_a_stop_on_an_idle_session_cancels_its_background_tasks(monkeypatch):
+@pytest.mark.parametrize("held", [False, True])
+async def test_a_stop_on_an_idle_session_cancels_its_background_tasks(monkeypatch, held):
+    """The real idle-Stop path: with the session free the tasks are cancelled before the reply;
+    with a turn holding the session the reply is a fast ``"pending"`` and the cancel lands once
+    the lock frees."""
     pytest.importorskip("bedrock_agentcore")
-    import strandly.serve.agentcore_app as ac
+    from strandly.serve import cache, turn
 
-    stopped: list[str] = []
-    has_tasks = {"s-idle-bg": True}
+    monkeypatch.setattr(cache, "_CACHE", cache.AgentCache())
+    monkeypatch.setattr(turn, "_IDLE_STOP_REPLY_SECONDS", 0.2)
+    agent = _AgentWithBackgroundTasks()
 
-    async def cancel_session_background_tasks(session):
-        stopped.append(session)
-        return has_tasks.pop(session, False)
+    async def build():
+        return agent
 
-    monkeypatch.setattr(ac, "cancel_session_background_tasks", cancel_session_background_tasks)
+    await cache.get_cache().get_or_build("s-idle-bg", build, session="s-idle-bg")
     invoke = _app(monkeypatch, _background_policy_run_turn({})).handlers["main"]
+    lock = await cache.get_cache().lock_for_session("s-idle-bg")
 
+    if held:
+        await lock.acquire()
+    began = time.monotonic()
     stop = await invoke({"action": "cancel", "sessionId": "s-idle-bg"})
-    assert stop == {"status": "idle", "sessionId": "s-idle-bg", "backgroundCancelled": True}
+    assert time.monotonic() - began < 2
+    expected = "pending" if held else True
+    assert stop == {"status": "idle", "sessionId": "s-idle-bg", "backgroundCancelled": expected}
+    if held:
+        await asyncio.sleep(0.3)
+        assert agent.cancels == []
+        lock.release()
+        await _wait_for(lambda: agent.cancels, what="the pending stop to land")
+    assert agent.cancels == [True]
     again = await invoke({"action": "cancel", "sessionId": "s-idle-bg"})
     assert again == {"status": "idle", "sessionId": "s-idle-bg"}
-    assert stopped == ["s-idle-bg", "s-idle-bg"]

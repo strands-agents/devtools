@@ -295,8 +295,9 @@ class _CommandCancelled(Exception):
 _CANCEL_POLL_SECONDS = 0.1
 
 CANCELLED_NOTE = (
-    "\n[strandly-sandbox] cancelled: the run was superseded or stopped, so this stopped waiting "
-    "for the command. It was not killed and may still be running in the sandbox."
+    "\n[strandly-sandbox] cancelled: the turn or background task that issued this command was "
+    "cancelled, so this stopped waiting for the command. It was not killed and may still be "
+    "running in the sandbox."
 )
 
 

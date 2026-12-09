@@ -14,7 +14,7 @@ import asyncio
 import logging
 import threading
 from collections.abc import AsyncIterator, Callable
-from typing import Any
+from typing import Any, Literal
 
 from strands.hooks import BeforeModelCallEvent, HookOrder
 
@@ -32,8 +32,11 @@ from strandly.serve.cache import agent_cache_key, get_cache, session_key
 
 logger = logging.getLogger(__name__)
 
-# How long a Stop on an idle session waits for its lock before giving up on the background tasks.
-_IDLE_STOP_LOCK_SECONDS = 5.0
+# How long a Stop on an idle session waits for its cancel before answering ``"pending"``; well under
+# the dashboard's control read timeout (``CHAT_CONTROL_READ_TIMEOUT_S``).
+_IDLE_STOP_REPLY_SECONDS = 1.0
+# Idle-Stop cancels still waiting for their session's lock (strong references while they run).
+_IDLE_STOPS: set[asyncio.Task[bool]] = set()
 
 # Stand-in assistant turn inserted when the previous turn left history in a shape that would make
 # the next ask the SECOND consecutive user message. Bedrock Converse requires strict
@@ -172,27 +175,33 @@ async def run_turn(
             await _stop_background_work(agent, cancel_signal, cancel_background_tasks)
 
 
-async def cancel_session_background_tasks(session: str) -> bool:
-    """Cancel the background tasks of ``session``'s cached agent while no turn runs (an idle Stop).
+async def cancel_session_background_tasks(session: str) -> bool | Literal["pending"]:
+    """Cancel the background tasks of ``session``'s cached agent once no turn runs (an idle Stop).
 
-    Returns whether there were any to cancel. Waits briefly for the session's lock, so a turn that
-    is just ending finishes first; one that holds it longer is left alone (``False``).
+    Returns whether there were any to cancel, or ``"pending"`` when a turn still holds the
+    session's lock after a short wait: the cancel then runs as soon as that turn releases it, ahead
+    of any turn queued after this Stop, so the reply stays fast and the Stop is never dropped.
     """
+    if not has_running_background_tasks(get_cache().session_agent(session)):
+        return False
+    task = asyncio.create_task(_cancel_when_the_session_frees(session))
+    _IDLE_STOPS.add(task)
+    task.add_done_callback(_IDLE_STOPS.discard)
+    done, _ = await asyncio.wait({task}, timeout=_IDLE_STOP_REPLY_SECONDS)
+    if not done:
+        logger.info("stop on %s: a turn holds the session; cancelling when it ends", session)
+        return "pending"
+    return task.result()
+
+
+async def _cancel_when_the_session_frees(session: str) -> bool:
     cache = get_cache()
-    if not has_running_background_tasks(cache.session_agent(session)):
-        return False
-    lock = await cache.lock_for_session(session)
     try:
-        await asyncio.wait_for(lock.acquire(), _IDLE_STOP_LOCK_SECONDS)
-    except TimeoutError:
-        logger.warning(
-            "stop on %s: a turn holds the session; background tasks left running", session
-        )
+        async with await cache.lock_for_session(session):
+            return await _cancel_background_tasks(cache.session_agent(session))
+    except Exception:  # noqa: BLE001 — runs detached from the Stop's reply; report, never raise
+        logger.exception("cancelling the background tasks of idle session %s failed", session)
         return False
-    try:
-        return await _cancel_background_tasks(cache.session_agent(session))
-    finally:
-        lock.release()
 
 
 async def _stop_background_work(

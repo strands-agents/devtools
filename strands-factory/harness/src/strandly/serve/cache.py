@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from strandly.core.context import RuntimeContext
+
+logger = logging.getLogger(__name__)
 
 
 class AgentCache:
@@ -43,15 +46,28 @@ class AgentCache:
 
         With ``session`` (the bare session key, whose lock the caller holds) a session keeps one
         live agent: a different ``key`` on it drops the previous agent, so the new build restores
-        the latest stored session instead of two agents overwriting each other's snapshots.
+        the latest stored session instead of two agents overwriting each other's snapshots. The
+        dropped agent's background tasks are cancelled: their results could never reach a turn, and
+        a Stop could no longer reach them.
         """
+        dropped = None
         async with self._guard:
             if session is not None:
                 previous = self._session_keys.get(session)
                 if previous is not None and previous != key:
-                    self._agents.pop(previous, None)
+                    dropped = self._agents.pop(previous, None)
                 self._session_keys[session] = key
             agent = self._agents.get(key)
+        # Imported here for the reason ``agent_cache_key`` gives.
+        from strandly.plugins.goal import has_running_background_tasks
+
+        if dropped is not None and has_running_background_tasks(dropped):
+            # The caller holds the session's lock, so no turn runs on the dropped agent.
+            try:
+                await asyncio.to_thread(dropped.cancel, cancel_background_tasks=True)
+                logger.info("cancelled the background tasks of session %s's replaced agent", session)
+            except Exception:  # noqa: BLE001 — best effort; never block the new turn's build
+                logger.exception("cancelling the replaced agent's background tasks failed")
         if agent is not None:
             return agent
         agent = await build()
