@@ -11,9 +11,9 @@ from typing import Any
 
 import pytest
 from strands.agent.state import AgentState
+from strands.multiagent import AgentSpec
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 from strands_harness.defaults import DEFAULT_MODEL
-from strands_harness.tools.subagent import AgentSpec
 
 from conftest import FakeModel, text_response_events
 from model_seam import use_model
@@ -263,7 +263,7 @@ async def test_a_role_builds_its_child_with_its_text_and_scope(tmp_path, assembl
     tool = _tool(tmp_path, roles=_roles(tmp_path))
     schema = tool.tool_spec["inputSchema"]["json"]
     assert schema["properties"]["agent_type"]["enum"] == ["general", "review/reviewer"]
-    assert "- review/reviewer: Reviewer" in tool.tool_spec["description"]
+    assert "- review/reviewer: Reviewer" in schema["properties"]["agent_type"]["description"]
 
     status, _, _ = await _call(tool, {"task": "look", "agent_type": "review/reviewer"})
 
@@ -347,7 +347,7 @@ async def test_child_stream_events_stay_off_the_parent_stream(tmp_path, assemble
 @pytest.mark.asyncio
 async def test_depth_budget_refuses_a_spent_parent(tmp_path, assembled):
     parent = _Parent()
-    parent.state.set("subagent_depth", 0)
+    parent.state.set("strands.subagent_depth", 0)
     status, text, _ = await _call(_tool(tmp_path), {"task": "go"}, parent)
     assert status == "error" and "depth limit" in text
     assert assembled == []
@@ -379,7 +379,7 @@ async def test_a_call_after_the_run_was_cancelled_builds_nothing(tmp_path, assem
 def _child(tmp_path, ctx: RuntimeContext | None = None, **spec: Any):
     config = Config(values={})
     ctx = ctx or RuntimeContext(cwd=str(tmp_path))
-    return make_builder(config, ctx, NotASandboxLocalEnvironment())(AgentSpec(task="x", **spec))
+    return make_builder(config, ctx, NotASandboxLocalEnvironment())(AgentSpec(**spec))
 
 
 def test_child_gets_the_strandly_prompt_with_its_role(tmp_path, child_model):
@@ -677,6 +677,7 @@ async def test_a_resumed_child_follows_the_run_signal_after_the_parent_clears_it
     tmp_path, monkeypatch
 ):
     from strands import Agent, tool
+    from strands.interrupt import _InterruptState
     from strands.types._events import ToolInterruptEvent
 
     import strandly.core.agent as agent_mod
@@ -699,10 +700,15 @@ async def test_a_resumed_child_follows_the_run_signal_after_the_parent_clears_it
     delegation = _tool(tmp_path)
     parent = _Parent()
     call = {"toolUseId": "t1", "name": SUBAGENT_TOOL_NAME, "input": {"task": "ask"}}
+    parent._interrupt_state = _InterruptState()
     first = [ev async for ev in delegation.stream(call, {"agent": parent})]
     assert isinstance(first[-1], ToolInterruptEvent)
-    for interrupt in child._interrupt_state.interrupts.values():
-        interrupt.response = "yes"
+    # What the parent's event loop does with the raised interrupts, then with the person's answer.
+    parent._interrupt_state.interrupts.update({i.id: i for i in first[-1].interrupts})
+    parent._interrupt_state.activate()
+    parent._interrupt_state.resume(
+        [{"interruptResponse": {"interruptId": i.id, "response": "yes"}} for i in first[-1].interrupts]
+    )
     child.model = slow
     run_signal = threading.Event()
     state = {"agent": parent, RUN_CANCEL_SIGNAL_STATE_KEY: run_signal}

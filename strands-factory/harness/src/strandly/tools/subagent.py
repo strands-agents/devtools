@@ -1,6 +1,6 @@
-"""The ``subagent`` tool: the harness's ``make_subagent`` with a Strandly child builder.
+"""The ``subagent`` tool: the SDK's ``make_subagent`` with a Strandly child builder.
 
-The harness owns the schema, the child lifecycle, interrupt and cancel propagation and the depth
+The SDK owns the schema, the child lifecycle, interrupt and cancel propagation and the depth
 budget. Strandly builds each child through ``core.agent.assemble_agent`` at ``depth + 1`` with
 read-only memory, the parent's sandbox and started MCP clients, and a tier from ``MODEL_TIERS``. A
 skill's role files are harness presets (``agent_type``); a role's ``allowed-tools:`` frontmatter
@@ -35,8 +35,8 @@ from strandly.core.constants import (
 from strandly.core.context import RuntimeContext
 
 if TYPE_CHECKING:
+    from strands.multiagent import AgentSpec, Preset
     from strands.types.tools import ToolGenerator, ToolSpec, ToolUse
-    from strands_harness.tools.subagent import AgentSpec, Preset
 
     from strandly.core.config import Config
 
@@ -113,7 +113,7 @@ def load_roles(skills_root: Path) -> dict[str, Preset]:
     Raises:
         ValueError: A role's frontmatter is unterminated, has other keys, or declares no tools.
     """
-    from strands_harness.tools.subagent import Preset
+    from strands.multiagent import Preset
 
     roles: dict[str, Preset] = {}
     for path in sorted(skills_root.glob(ROLE_GLOB)):
@@ -234,7 +234,7 @@ def prepare_input(
 
 
 class _StrandlySubagentTool(AgentTool):
-    """The harness tool behind input validation, with child stream events dropped."""
+    """The SDK tool behind input validation, with child stream events dropped."""
 
     def __init__(self, inner: AgentTool, offered: frozenset[str], roles: Mapping[str, Preset]) -> None:
         super().__init__()
@@ -372,7 +372,7 @@ def make_builder(
     allowed_tools: frozenset[str] | None = None,
     mcp_clients: list[Any] | None = None,
 ) -> Callable[[AgentSpec], Any]:
-    """The harness ``AgentBuilder``: a child at ``depth + 1`` sharing ``sandbox`` and
+    """The SDK ``AgentBuilder``: a child at ``depth + 1`` sharing ``sandbox`` and
     ``mcp_clients``, isolated from the parent's session."""
     offered = offered_tools(allowed_tools)
 
@@ -436,14 +436,8 @@ def make_subagent_tool(
     """The ``subagent`` tool for an agent at ``depth``; children share ``sandbox`` and
     ``mcp_clients`` and never get more than ``allowed_tools`` (``None`` = unscoped). ``roles``
     (see :func:`load_roles`) become its ``agent_type`` choices."""
-    from strands_harness.tools.subagent import (
-        Choice,
-        Fixed,
-        Open,
-        Option,
-        Preset,
-        make_subagent,
-    )
+    from strands.multiagent import Choice, Fixed, Open, Option, Preset
+    from strands.vended_tools.subagent import make_subagent
 
     offered = offered_tools(allowed_tools)
     presets = {DEFAULT_ROLE: Preset(description=_DEFAULT_ROLE_DESCRIPTION), **(roles or {})}

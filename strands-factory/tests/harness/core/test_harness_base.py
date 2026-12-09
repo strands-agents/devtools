@@ -174,7 +174,7 @@ async def test_context_management_is_the_sdk_auto_preset(fake_model, tmp_path):
     # manager is a no-op), eagerly cuts tool results over 1,500 tokens to a preview and exposes
     # `retrieve_context` for the stashed original.
     from strands.agent.conversation_manager import NullConversationManager
-    from strands.experimental.context_manager import ContextManager
+    from strands.context_manager import ContextManager
 
     agent = await build_agent(
         Config(values={}), RuntimeContext(cwd=str(tmp_path)), model=fake_model

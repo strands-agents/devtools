@@ -264,7 +264,7 @@ async def test_build_agent_gets_search_and_never_an_add_tool(plane, fake_model, 
 
 def _subagent_child(monkeypatch, fake_model, tmp_path, event):
     """A child built by the ``subagent`` tool's builder for a parent run on ``event``."""
-    from strands_harness.tools.subagent import AgentSpec
+    from strands.multiagent import AgentSpec
 
     import strandly.core.agent as agent_mod
     from strandly.tools.subagent import make_builder
@@ -278,7 +278,7 @@ def _subagent_child(monkeypatch, fake_model, tmp_path, event):
     monkeypatch.setattr(agent_mod, "build_memory_manager", _capture)
     use_model(monkeypatch, lambda _model: fake_model)
     parent_ctx = RuntimeContext(cwd=str(tmp_path), session_id="s1", event=event)
-    child = make_builder(CFG, parent_ctx, None)(AgentSpec(task="x"))
+    child = make_builder(CFG, parent_ctx, None)(AgentSpec())
     return child, built[0]
 
 

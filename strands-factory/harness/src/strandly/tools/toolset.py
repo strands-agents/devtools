@@ -20,8 +20,8 @@ from strandly.tools.subagent import SUBAGENT_TOOL_NAME, make_subagent_tool
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from strands.multiagent import Preset
     from strands.sandbox.base import Sandbox
-    from strands_harness.tools.subagent import Preset
 
     from strandly.core.config import Config
     from strandly.core.context import RuntimeContext

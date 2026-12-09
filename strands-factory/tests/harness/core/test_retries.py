@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -100,11 +99,11 @@ def act() -> str:
 def _no_sleep(monkeypatch):
     delays: list[float] = []
 
-    async def sleep(delay: float) -> None:
+    async def wait(delay: float, _cancel_signal: object) -> None:
         delays.append(delay)
 
-    # Only the strategy's module: patching asyncio.sleep itself would reach every coroutine.
-    monkeypatch.setattr(strands_retry, "asyncio", SimpleNamespace(sleep=sleep))
+    # Only the strategy's backoff wait: patching asyncio.sleep itself would reach every coroutine.
+    monkeypatch.setattr(strands_retry, "_wait_for_retry_delay", wait)
     tool_runs.clear()
     return delays
 
