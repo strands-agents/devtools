@@ -7,6 +7,7 @@ import json
 import logging
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,7 +24,6 @@ from strandly.core.constants import MODEL_TIERS, SUBAGENT_MAX_DEPTH
 from strandly.core.context import RuntimeContext
 from strandly.tools.subagent import (
     PARENT_SESSION_TRACE_ATTRIBUTE,
-    RUN_CANCEL_SIGNAL_STATE_KEY,
     SUBAGENT_TOOL_NAME,
     load_roles,
     make_builder,
@@ -361,18 +361,6 @@ async def test_a_cancelled_parent_cancels_its_child(tmp_path, child_model):
     assert status == "error" and "cancelled" in text
 
 
-@pytest.mark.asyncio
-async def test_a_call_after_the_run_was_cancelled_builds_nothing(tmp_path, assembled):
-    cancelled = threading.Event()
-    cancelled.set()
-    tool_use = {"toolUseId": "t1", "name": SUBAGENT_TOOL_NAME, "input": {"task": "go"}}
-    state = {"agent": _Parent(), RUN_CANCEL_SIGNAL_STATE_KEY: cancelled}
-    [event] = [ev async for ev in _tool(tmp_path).stream(tool_use, state)]
-    assert event.tool_result["status"] == "error"
-    assert "cancelled before this subagent started" in event.tool_result["content"][0]["text"]
-    assert assembled == []
-
-
 # --- real children ---------------------------------------------------------------------------
 
 
@@ -507,9 +495,10 @@ def _assert_finished_cleanly(caplog, tool_use_id: str, status: str = "") -> None
 class _SlowModel(FakeModel):
     """Streams a long answer slowly; records whether it was cut off."""
 
-    def __init__(self, started: threading.Event) -> None:
+    def __init__(self, started: threading.Event, steps: int = 200) -> None:
         super().__init__()
         self.started = started
+        self.steps = steps
         self.finished = False
         self.closed = threading.Event()
 
@@ -520,7 +509,7 @@ class _SlowModel(FakeModel):
         yield {"contentBlockStart": {"start": {}}}
         self.started.set()
         try:
-            for _ in range(200):
+            for _ in range(self.steps):
                 await asyncio.sleep(0.02)
                 yield {"contentBlockDelta": {"delta": {"text": "."}}}
             self.finished = True
@@ -530,53 +519,6 @@ class _SlowModel(FakeModel):
         yield {"messageStop": {"stopReason": "end_turn"}}
 
 
-@pytest.mark.asyncio
-async def test_cancelling_the_run_stops_a_background_child(tmp_path, monkeypatch, caplog):
-    """The serving layer cancels a run through its own ``cancel_signal``; a background subagent
-    child watches the parent agent's signal, so it stops instead of running to completion."""
-
-    caplog.set_level(logging.INFO)
-
-    started = threading.Event()
-    child_model = _SlowModel(started)
-
-    monkeypatch.setitem(MODEL_TIERS, "default", ("child", "auto"))
-    use_model(
-        monkeypatch,
-        lambda model: child_model if model == "child" else FakeModel(text_response_events("summary")),
-    )
-    monkeypatch.chdir(tmp_path)
-    model = _ScriptedModel(
-        [
-            _tool_use("subagent", {"task": "long review"}, "s1"),
-            text_response_events("waiting on the review"),
-        ]
-    )
-    agent = await build_agent(Config(values={}), RuntimeContext(cwd=str(tmp_path)), model=model)
-    run_signal = threading.Event()
-
-    async def cancel_when_the_child_runs() -> None:
-        while not started.is_set():
-            await asyncio.sleep(0.01)
-        run_signal.set()
-
-    began = time.monotonic()
-    canceller = asyncio.create_task(cancel_when_the_child_runs())
-    async for _ in agent.stream_async("go", invocation_state={}, cancel_signal=run_signal):
-        pass
-    await canceller
-
-    assert started.is_set()
-    assert time.monotonic() - began < 3  # the child alone would stream for ~4s
-    for _ in range(100):
-        if child_model.closed.is_set():
-            break
-        await asyncio.sleep(0.01)
-    assert child_model.closed.is_set() and not child_model.finished
-    await _wait_for(lambda: "subagent finished: tool_use_id=s1" in caplog.text)
-    _assert_finished_cleanly(caplog, "s1")
-
-
 async def _wait_for(condition, timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     while not condition():
@@ -584,24 +526,76 @@ async def _wait_for(condition, timeout: float = 5.0) -> None:
         await asyncio.sleep(0.01)
 
 
-@pytest.mark.asyncio
-async def test_cancelling_the_run_stops_a_queued_call_before_it_builds(
-    tmp_path, monkeypatch, caplog
-):
-    """Two calls, one background slot: cancelling the run while the first runs means the queued
-    second never builds a child (the run's signal reaches it through the invocation state)."""
-    import strandly.core.agent as agent_mod
-    from strandly.serve.turn import run_turn
-
-    caplog.set_level(logging.INFO)
-    monkeypatch.setattr(agent_mod, "BACKGROUND_MAX_CONCURRENCY", 1)
-    started = threading.Event()
-    child_model = _SlowModel(started)
+def _slow_children(monkeypatch, tmp_path, started: threading.Event, steps: int = 200) -> _SlowModel:
+    child_model = _SlowModel(started, steps)
     monkeypatch.setitem(MODEL_TIERS, "default", ("child", "auto"))
     use_model(
         monkeypatch,
         lambda model: child_model if model == "child" else FakeModel(text_response_events("summary")),
     )
+    monkeypatch.chdir(tmp_path)
+    return child_model
+
+
+async def _cancel_when(condition, signal: threading.Event) -> None:
+    await _wait_for(condition)
+    signal.set()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_cancel_leaves_a_background_child_running_for_the_next_turn(
+    tmp_path, monkeypatch, caplog
+):
+    """A newer message cancels the turn through its ``cancel_signal``. The SDK leaves background
+    tasks running: the child finishes and its report reaches the agent's next turn."""
+    caplog.set_level(logging.INFO)
+    started = threading.Event()
+    child_model = _slow_children(monkeypatch, tmp_path, started, steps=25)
+    model = _ScriptedModel(
+        [
+            _tool_use("subagent", {"task": "long review"}, "s1"),
+            text_response_events("waiting on the review"),
+            text_response_events("answering the new message"),
+            text_response_events("got the report"),
+        ]
+    )
+    agent = await build_agent(Config(values={}), RuntimeContext(cwd=str(tmp_path)), model=model)
+    turn_signal = threading.Event()
+
+    canceller = asyncio.create_task(_cancel_when(started.is_set, turn_signal))
+    async for _ in agent.stream_async("go", invocation_state={}, cancel_signal=turn_signal):
+        pass
+    await canceller
+    assert not child_model.closed.is_set()
+
+    await agent.invoke_async("a new message")
+    assert child_model.finished
+    _assert_finished_cleanly(caplog, "s1", "success")
+    blocks = [b for m in agent.messages for b in m["content"]]
+    gets = {
+        b["toolUse"]["toolUseId"]
+        for b in blocks
+        if b.get("toolUse", {}).get("name") == "strands_manage_background_task"
+    }
+    delivered = [
+        b["toolResult"] for b in blocks if b.get("toolResult", {}).get("toolUseId") in gets
+    ]
+    assert delivered and '"completed"' in json.dumps(delivered[-1])
+
+
+@pytest.mark.asyncio
+async def test_a_stop_cancels_the_background_child_and_a_queued_call(tmp_path, monkeypatch, caplog):
+    """Two calls, one background slot: a Stop while the first child runs cancels it, and the queued
+    second never builds a child."""
+    import strandly.core.agent as agent_mod
+    from strandly.serve import cache
+    from strandly.serve.turn import run_turn
+
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(cache, "_CACHE", cache.AgentCache())
+    monkeypatch.setattr(agent_mod, "BACKGROUND_MAX_CONCURRENCY", 1)
+    started = threading.Event()
+    child_model = _slow_children(monkeypatch, tmp_path, started)
     real_assemble = agent_mod.assemble_agent
     child_builds: list[str] = []
 
@@ -611,7 +605,6 @@ async def test_cancelling_the_run_stops_a_queued_call_before_it_builds(
         return real_assemble(config, ctx, **kwargs)
 
     monkeypatch.setattr(agent_mod, "assemble_agent", counting_assemble)
-    monkeypatch.chdir(tmp_path)
     model = _ScriptedModel(
         [
             _tool_use("subagent", {"task": "a"}, "s1")[:-1]
@@ -620,20 +613,165 @@ async def test_cancelling_the_run_stops_a_queued_call_before_it_builds(
         ]
     )
     run_signal = threading.Event()
-
-    async def cancel_when_the_child_runs() -> None:
-        await _wait_for(started.is_set)
-        run_signal.set()
-
-    canceller = asyncio.create_task(cancel_when_the_child_runs())
-    ctx = RuntimeContext(cwd=str(tmp_path))
-    async for _ in run_turn(Config(values={}), "go", ctx, model=model, cancel_signal=run_signal):
+    began = time.monotonic()
+    canceller = asyncio.create_task(_cancel_when(started.is_set, run_signal))
+    ctx = RuntimeContext(cwd=str(tmp_path), session_id="stopped")
+    async for _ in run_turn(
+        Config(values={}),
+        "go",
+        ctx,
+        model=model,
+        cancel_signal=run_signal,
+        cancel_background_tasks=lambda: True,
+    ):
         pass
     await canceller
 
-    await _wait_for(lambda: "tool_use_id=s2" in caplog.text)
-    assert "subagent not started: tool_use_id=s2: the run was cancelled" in caplog.text
-    assert len(child_builds) == 1 and not child_model.finished
+    assert time.monotonic() - began < 3  # the child alone would stream for ~4s
+    await _wait_for(child_model.closed.is_set)
+    assert not child_model.finished
+    agent = cache.get_cache().session_agent("stopped")
+    statuses = {t["tool_use_id"]: t["status"] for t in agent._background_tasks._task_snapshots()}
+    assert statuses == {"s1": "cancelled", "s2": "cancelled"}
+    await asyncio.sleep(0.2)
+    assert len(child_builds) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stop_on_an_idle_session_cancels_its_background_tasks(tmp_path, monkeypatch):
+    """A turn cancelled by a newer message leaves its child running; a Stop with no turn in flight
+    then cancels it, and leaves the agent's next turn alone."""
+    from strandly.serve import cache
+    from strandly.serve.turn import cancel_session_background_tasks, run_turn
+
+    monkeypatch.setattr(cache, "_CACHE", cache.AgentCache())
+    started = threading.Event()
+    child_model = _slow_children(monkeypatch, tmp_path, started)
+    model = _ScriptedModel(
+        [
+            _tool_use("subagent", {"task": "a"}, "s1"),
+            text_response_events("waiting"),
+            text_response_events("next turn"),
+        ]
+    )
+    ctx = RuntimeContext(cwd=str(tmp_path), session_id="idle")
+    turn_signal = threading.Event()
+    canceller = asyncio.create_task(_cancel_when(started.is_set, turn_signal))
+    async for _ in run_turn(
+        Config(values={}),
+        "go",
+        ctx,
+        model=model,
+        cancel_signal=turn_signal,
+        cancel_background_tasks=lambda: False,
+    ):
+        pass
+    await canceller
+    assert not child_model.closed.is_set()
+
+    assert await cancel_session_background_tasks("idle")
+    await _wait_for(child_model.closed.is_set)
+    assert not child_model.finished
+    assert not await cancel_session_background_tasks("idle")  # nothing left running
+    assert not await cancel_session_background_tasks("nobody")
+
+    agent = cache.get_cache().session_agent("idle")
+    assert not agent.cancel_signal.is_set()
+    stops = [
+        ev.data.get("stop_reason")
+        async for ev in run_turn(Config(values={}), "next", ctx, model=model)
+        if ev.kind == "done"
+    ]
+    assert stops and stops[-1] != "cancelled"
+
+
+async def _superseded_turn_with_a_running_child(tmp_path, ctx, model, started) -> None:
+    """One turn that starts a background child and is then cancelled by a newer message."""
+    from strandly.serve.turn import run_turn
+
+    turn_signal = threading.Event()
+    canceller = asyncio.create_task(_cancel_when(started.is_set, turn_signal))
+    async for _ in run_turn(
+        Config(values={}),
+        "go",
+        ctx,
+        model=model,
+        cancel_signal=turn_signal,
+        cancel_background_tasks=lambda: False,
+    ):
+        pass
+    await canceller
+
+
+@pytest.mark.asyncio
+async def test_an_idle_stop_while_a_turn_holds_the_session_is_pending_then_honoured(
+    tmp_path, monkeypatch
+):
+    """A Stop that can't get the session's lock answers ``"pending"`` fast and cancels the
+    background tasks as soon as the lock holder releases it."""
+    from strandly.serve import cache, turn
+    from strandly.serve.turn import cancel_session_background_tasks
+
+    monkeypatch.setattr(cache, "_CACHE", cache.AgentCache())
+    monkeypatch.setattr(turn, "_IDLE_STOP_REPLY_SECONDS", 0.2)
+    started = threading.Event()
+    child_model = _slow_children(monkeypatch, tmp_path, started)
+    model = _ScriptedModel([_tool_use("subagent", {"task": "a"}, "s1"), text_response_events("w")])
+    ctx = RuntimeContext(cwd=str(tmp_path), session_id="held")
+    await _superseded_turn_with_a_running_child(tmp_path, ctx, model, started)
+
+    lock = await cache.get_cache().lock_for_session("held")
+    async with lock:
+        began = time.monotonic()
+        assert await cancel_session_background_tasks("held") == "pending"
+        assert time.monotonic() - began < 1
+        await asyncio.sleep(0.3)
+        assert not child_model.closed.is_set()  # the holder still has the session
+    await _wait_for(child_model.closed.is_set)
+    assert not child_model.finished
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_model", [False, True])
+async def test_a_supersede_on_another_cache_key_cancels_the_replaced_agents_tasks(
+    tmp_path, monkeypatch, other_model
+):
+    """A newer message under another cache key (another model here) replaces the session's agent:
+    the replaced agent's background child is cancelled. Under the same key it keeps running and
+    reports into the new turn."""
+    from strandly.serve import cache
+    from strandly.serve.turn import run_turn
+
+    monkeypatch.setattr(cache, "_CACHE", cache.AgentCache())
+    started = threading.Event()
+    child_model = _slow_children(monkeypatch, tmp_path, started, steps=200 if other_model else 25)
+    model = _ScriptedModel(
+        [
+            _tool_use("subagent", {"task": "a"}, "s1"),
+            text_response_events("waiting"),
+            text_response_events("answering the new message"),
+            text_response_events("got the report"),
+        ]
+    )
+    ctx = RuntimeContext(cwd=str(tmp_path), session_id="rekeyed")
+    await _superseded_turn_with_a_running_child(tmp_path, ctx, model, started)
+    first = cache.get_cache().session_agent("rekeyed")
+    assert not child_model.closed.is_set()
+
+    next_ctx = RuntimeContext(
+        cwd=str(tmp_path), session_id="rekeyed", model="other" if other_model else None
+    )
+    async for _ in run_turn(Config(values={}), "next", next_ctx, model=model):
+        pass
+    statuses = {t["tool_use_id"]: t["status"] for t in first._background_tasks._task_snapshots()}
+    if other_model:
+        assert cache.get_cache().session_agent("rekeyed") is not first
+        assert statuses == {"s1": "cancelled"}
+        await _wait_for(child_model.closed.is_set)
+        assert not child_model.finished
+    else:
+        assert cache.get_cache().session_agent("rekeyed") is first
+        assert child_model.finished and "cancelled" not in statuses.values()
 
 
 @pytest.mark.asyncio
@@ -647,7 +785,8 @@ async def test_terminal_events_do_not_leak_the_child_command_context(tmp_path, m
 
     delegation = _tool(tmp_path)
     run_signal, outer_signal = threading.Event(), threading.Event()
-    state = {RUN_CANCEL_SIGNAL_STATE_KEY: run_signal}
+    state: dict[str, Any] = {}
+    tool_context = SimpleNamespace(cancel_signal=run_signal)
     call = {"toolUseId": "t1", "name": SUBAGENT_TOOL_NAME, "input": {"task": "test"}}
     closed = []
 
@@ -663,7 +802,9 @@ async def test_terminal_events_do_not_leak_the_child_command_context(tmp_path, m
 
     monkeypatch.setattr(delegation._inner, "stream", terminal)
     with command_cancel_signal(outer_signal):
-        async with contextlib.aclosing(delegation.stream(call, state)) as events:
+        async with contextlib.aclosing(
+            delegation.stream(call, state, _tool_context=tool_context)
+        ) as events:
             await anext(events)
             assert _COMMAND_CANCEL_SIGNAL.get() is outer_signal
             assert closed == [run_signal]
@@ -673,9 +814,7 @@ async def test_terminal_events_do_not_leak_the_child_command_context(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_a_resumed_child_follows_the_run_signal_after_the_parent_clears_its_signal(
-    tmp_path, monkeypatch
-):
+async def test_a_resumed_child_follows_its_calls_own_signal(tmp_path, monkeypatch):
     from strands import Agent, tool
     from strands.interrupt import _InterruptState
     from strands.types._events import ToolInterruptEvent
@@ -711,10 +850,11 @@ async def test_a_resumed_child_follows_the_run_signal_after_the_parent_clears_it
     )
     child.model = slow
     run_signal = threading.Event()
-    state = {"agent": parent, RUN_CANCEL_SIGNAL_STATE_KEY: run_signal}
+    state = {"agent": parent}
+    tool_context = SimpleNamespace(cancel_signal=run_signal, invocation_context=None)
 
     async def collect():
-        return [ev async for ev in delegation.stream(call, state)]
+        return [ev async for ev in delegation.stream(call, state, _tool_context=tool_context)]
 
     resumed = asyncio.create_task(collect())
     try:
@@ -722,9 +862,9 @@ async def test_a_resumed_child_follows_the_run_signal_after_the_parent_clears_it
         while not started.is_set():
             assert time.monotonic() < deadline, "resumed child did not reach the model"
             await asyncio.sleep(0.01)
+        # A background call's own signal, not the parent's (whose turn may already have ended).
+        assert not parent.cancel_signal.is_set()
         run_signal.set()
-        # The parent's invocation has ended; only the caller-owned run signal stays set.
-        parent.cancel_signal.clear()
         await asyncio.wait_for(asyncio.shield(resumed), 1.5)
         assert slow.closed.is_set() and not slow.finished
     finally:

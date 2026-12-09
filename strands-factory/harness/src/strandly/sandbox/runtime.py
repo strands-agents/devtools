@@ -107,9 +107,10 @@ _IN_FIRST_USE_HOOK: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 #: The cancel signal for commands issued from the current context; it takes precedence over the
-#: sandbox's bound one (:meth:`RuntimeSandbox.bind_cancel_signal`). A subagent child shares its
-#: parent's sandbox but can outlive the parent's turn, which unbinds the bound signal when it ends,
-#: so the child's commands carry the run's signal here instead (see :func:`command_cancel_signal`).
+#: sandbox's bound one (:meth:`RuntimeSandbox.bind_cancel_signal`), and a command's own
+#: ``cancel_signal`` takes precedence over it. A subagent child shares its parent's sandbox but can
+#: outlive the parent's turn, after which the bound signal is another turn's (or none), so the
+#: child's commands carry its call's signal here instead (see :func:`command_cancel_signal`).
 _COMMAND_CANCEL_SIGNAL: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
     "strandly_sandbox_command_cancel_signal", default=None
 )
@@ -294,8 +295,9 @@ class _CommandCancelled(Exception):
 _CANCEL_POLL_SECONDS = 0.1
 
 CANCELLED_NOTE = (
-    "\n[strandly-sandbox] cancelled: the run was superseded or stopped, so this stopped waiting "
-    "for the command. It was not killed and may still be running in the sandbox."
+    "\n[strandly-sandbox] cancelled: the turn or background task that issued this command was "
+    "cancelled, so this stopped waiting for the command. It was not killed and may still be "
+    "running in the sandbox."
 )
 
 
@@ -2317,7 +2319,9 @@ class RuntimeSandbox(PosixShellSandbox):
                 :data:`~strandly.core.constants.SANDBOX_COMMAND_TIMEOUT_DEFAULT`.
             cwd: Working directory. ``None`` uses the persistent workspace volume.
             env: Environment variables, applied via ``export`` (keys validated, values quoted).
-            **kwargs: Ignored; present for forward compatibility.
+            **kwargs: ``cancel_signal`` (a :class:`threading.Event`, the calling tool's own signal)
+                ends the wait when set and takes precedence over the context's and the bound
+                signal; anything else is ignored, present for forward compatibility.
 
         Yields:
             :class:`~strands.sandbox.types.StreamChunk` per output chunk, then one
@@ -2336,10 +2340,17 @@ class RuntimeSandbox(PosixShellSandbox):
         # without this every later call would re-wake a dead runtime.
         self._check_circuit()
         # A first-use hook's own commands run without the turn's cancel signal: see _IN_FIRST_USE_HOOK.
+        # The calling tool's own signal comes first: a background ``shell`` task's command follows
+        # its task (cancelled by Stop), not the turn that started it (a newer message cancels that).
+        own = kwargs.get("cancel_signal")
         cancel_signal = (
             None
             if _IN_FIRST_USE_HOOK.get()
-            else (_COMMAND_CANCEL_SIGNAL.get() or self._cancel_signal)
+            else (
+                own
+                if isinstance(own, threading.Event)
+                else (_COMMAND_CANCEL_SIGNAL.get() or self._cancel_signal)
+            )
         )
         try:
             # The generation this command is readied in; a send in any other one is refused.

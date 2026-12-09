@@ -3,14 +3,18 @@
 Streams one turn of normalized ``HarnessEvent``s. A session invoke reuses the cached agent for that
 session under its lock (:mod:`strandly.serve.cache`); a sessionless invoke builds a fresh agent.
 A turn takes an optional per-run ``cancel_signal``; a cached agent skips the model call of a turn
-already cancelled when it starts and reports ``skipped`` in the caller's ``outcome``.
+already cancelled when it starts and reports ``skipped`` in the caller's ``outcome``. A cancel stops
+the turn only: the agent's background tasks keep running for its next turn (the SDK's behaviour)
+unless the caller asks for them to be cancelled too (Stop).
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import threading
-from collections.abc import AsyncIterator
-from typing import Any
+from collections.abc import AsyncIterator, Callable
+from typing import Any, Literal
 
 from strands.hooks import BeforeModelCallEvent, HookOrder
 
@@ -19,9 +23,20 @@ from strandly.core.config import Config
 from strandly.core.context import RUN_CONTEXT_STATE_KEY, RuntimeContext
 from strandly.core.events import HarnessEvent, translate
 from strandly.plugins.caller_context import CALLER_CONTEXT_STATE_KEY
-from strandly.plugins.goal import has_a_pending_cancel, has_background_work_outstanding
+from strandly.plugins.goal import (
+    has_a_pending_cancel,
+    has_background_work_outstanding,
+    has_running_background_tasks,
+)
 from strandly.serve.cache import agent_cache_key, get_cache, session_key
-from strandly.tools.subagent import RUN_CANCEL_SIGNAL_STATE_KEY
+
+logger = logging.getLogger(__name__)
+
+# How long a Stop on an idle session waits for its cancel before answering ``"pending"``; well under
+# the dashboard's control read timeout (``CHAT_CONTROL_READ_TIMEOUT_S``).
+_IDLE_STOP_REPLY_SECONDS = 1.0
+# Idle-Stop cancels still waiting for their session's lock (strong references while they run).
+_IDLE_STOPS: set[asyncio.Task[bool]] = set()
 
 # Stand-in assistant turn inserted when the previous turn left history in a shape that would make
 # the next ask the SECOND consecutive user message. Bedrock Converse requires strict
@@ -77,11 +92,16 @@ async def run_turn(
     model: Any | None = None,
     cancel_signal: threading.Event | None = None,
     outcome: dict[str, Any] | None = None,
+    cancel_background_tasks: Callable[[], bool] | None = None,
 ) -> AsyncIterator[HarnessEvent]:
     """Stream one normalized turn, reusing the per-session agent when the invoke has a session.
 
     ``cancel_signal``: this turn's own cancel event (``stream_async(cancel_signal=...)``). Setting
-    it cancels this turn only; it never carries over to the agent's next turn.
+    it cancels this turn only; it never carries over to the agent's next turn, and it leaves the
+    agent's background tasks running: their results reach its next turn.
+
+    ``cancel_background_tasks``: asked when the turn ends with ``cancel_signal`` set; ``True`` also
+    cancels the agent's background tasks (an explicit Stop, not a newer message).
 
     ``outcome``: a caller-owned dict this turn writes to; ``skipped`` is set when a cancel already
     set at the model call stopped the turn before its first model request, ``abandoned`` when the
@@ -99,19 +119,19 @@ async def run_turn(
         invocation_state[CALLER_CONTEXT_STATE_KEY] = caller_context
     if outcome is not None:
         invocation_state[RUN_OUTCOME_STATE_KEY] = outcome
-    if cancel_signal is not None:
-        # Outlives the SDK's per-invocation signal, so a queued subagent call still sees the cancel.
-        invocation_state[RUN_CANCEL_SIGNAL_STATE_KEY] = cancel_signal
     if key is None:
         # Sessionless: a fresh agent, never cached — nothing to clear.
         agent = await build_agent(config, ctx, model=model)
-        async for ev in translate(
-            agent.stream_async(
-                user_input, invocation_state=invocation_state, cancel_signal=cancel_signal
-            )
-        ):
-            yield ev
-        _note_abandoned_background_work(agent, cancel_signal, outcome)
+        try:
+            async for ev in translate(
+                agent.stream_async(
+                    user_input, invocation_state=invocation_state, cancel_signal=cancel_signal
+                )
+            ):
+                yield ev
+            _note_abandoned_background_work(agent, cancel_signal, outcome)
+        finally:
+            await _stop_background_work(agent, cancel_signal, cancel_background_tasks)
         return
 
     cache = get_cache()
@@ -150,6 +170,65 @@ async def run_turn(
         finally:
             if bind is not None:
                 bind(None)
+            # Still under the session lock, so no other turn is running: the cancel reaches only
+            # the background tasks.
+            await _stop_background_work(agent, cancel_signal, cancel_background_tasks)
+
+
+async def cancel_session_background_tasks(session: str) -> bool | Literal["pending"]:
+    """Cancel the background tasks of ``session``'s cached agent once no turn runs (an idle Stop).
+
+    Returns whether there were any to cancel, or ``"pending"`` when the cancel hasn't landed after a
+    short wait (a turn still holds the session's lock, or the SDK's cancel is slow): it then
+    finishes in the background, ahead of any turn queued after this Stop, so the reply stays fast
+    and the Stop is never dropped.
+    """
+    if not has_running_background_tasks(get_cache().session_agent(session)):
+        return False
+    task = asyncio.create_task(_cancel_when_the_session_frees(session))
+    _IDLE_STOPS.add(task)
+    task.add_done_callback(_IDLE_STOPS.discard)
+    done, _ = await asyncio.wait({task}, timeout=_IDLE_STOP_REPLY_SECONDS)
+    if not done:
+        logger.info("stop on %s: background cancel still in progress", session)
+        return "pending"
+    return task.result()
+
+
+async def _cancel_when_the_session_frees(session: str) -> bool:
+    cache = get_cache()
+    try:
+        async with await cache.lock_for_session(session):
+            return await _cancel_background_tasks(cache.session_agent(session))
+    except Exception:  # noqa: BLE001 — runs detached from the Stop's reply; report, never raise
+        logger.exception("cancelling the background tasks of idle session %s failed", session)
+        return False
+
+
+async def _stop_background_work(
+    agent: Any,
+    cancel_signal: threading.Event | None,
+    cancel_background_tasks: Callable[[], bool] | None,
+) -> None:
+    """Cancel ``agent``'s background tasks when the turn was cancelled and the caller asks for it."""
+    if cancel_signal is None or not cancel_signal.is_set() or cancel_background_tasks is None:
+        return
+    try:
+        if cancel_background_tasks():
+            await _cancel_background_tasks(agent)
+    except Exception:  # noqa: BLE001 — the turn already ended; report, never mask its outcome
+        logger.exception("cancelling the background tasks of a stopped turn failed")
+
+
+async def _cancel_background_tasks(agent: Any) -> bool:
+    """Cancel every background task of an agent with no invocation running; whether any were."""
+    if not has_running_background_tasks(agent):
+        return False
+    # Off the event loop: the SDK cancels on its background-task loop and waits (a few seconds at
+    # most) for the cancel to land. With no invocation running it cancels the tasks and nothing else.
+    await asyncio.to_thread(agent.cancel, cancel_background_tasks=True)
+    logger.info("cancelled the background tasks of a stopped session")
+    return True
 
 
 def _note_abandoned_background_work(

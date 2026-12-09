@@ -152,6 +152,9 @@ _CAPABILITY_BLOCKS: list[tuple[str, str]] = [
         "waiting on and stop — the run waits for it and you continue from the result.\n"
         "  - `strands_manage_background_task(mode=\"list\"|\"get\"|\"cancel\")` is for *managing* "
         "tasks — see what's still in flight; cancel one whose result you no longer need.\n"
+        "  - A new message from the person does not stop your background tasks: their results "
+        "still arrive, so don't start them again. Only a Stop cancels them; their results then "
+        "come back cancelled.\n"
         "  - A background call can't ask you anything mid-run: if it needs approval or input, the "
         "run pauses on that question before your next model call.",
     ),

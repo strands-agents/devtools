@@ -2507,3 +2507,121 @@ async def test_sigterm_marks_an_in_flight_run_failed_and_still_shuts_down(monkey
     finally:
         release.set()
         signal.signal(signal.SIGTERM, original)
+
+
+def _background_policy_run_turn(asks: dict[str, object]):
+    """A turn that waits for its cancel, then records what it would do with background tasks."""
+
+    def fake_run_turn(config, user_input, ctx, *, cancel_signal=None, cancel_background_tasks=None, **_):
+        async def gen():
+            from strandly.core.events import HarnessEvent
+
+            yield HarnessEvent(kind="text", text="working")
+            while not cancel_signal.is_set():
+                await asyncio.sleep(0)
+            asks[user_input] = cancel_background_tasks()
+            yield HarnessEvent(kind="done", data={"stop_reason": "cancelled"})
+
+        return gen()
+
+    return fake_run_turn
+
+
+@pytest.mark.asyncio
+async def test_a_newer_message_leaves_background_tasks_and_a_stop_cancels_them(monkeypatch):
+    pytest.importorskip("bedrock_agentcore")
+    asks: dict[str, object] = {}
+    invoke = _app(monkeypatch, _background_policy_run_turn(asks)).handlers["main"]
+
+    first = await invoke({"prompt": "first", "sessionId": "s-bg-policy"})
+    await _drain_background()
+    second = await invoke({"prompt": "second", "sessionId": "s-bg-policy"})
+    await _wait_status(invoke, first["taskId"], "cancelled")
+    assert asks == {"first": False}
+
+    stop = await invoke({"action": "cancel", "sessionId": "s-bg-policy"})
+    assert stop["status"] == "cancelled"
+    await _wait_status(invoke, second["taskId"], "cancelled")
+    assert asks == {"first": False, "second": True}
+
+
+@pytest.mark.asyncio
+async def test_a_message_after_a_stop_keeps_it_a_stop(monkeypatch):
+    pytest.importorskip("bedrock_agentcore")
+    asks: dict[str, object] = {}
+    gate = asyncio.Event()
+
+    def fake_run_turn(config, user_input, ctx, *, cancel_signal=None, cancel_background_tasks=None, **_):
+        async def gen():
+            from strandly.core.events import HarnessEvent
+
+            yield HarnessEvent(kind="text", text="working")
+            while not cancel_signal.is_set():
+                await asyncio.sleep(0)
+            await gate.wait()  # the newer message lands before this turn ends
+            asks[user_input] = cancel_background_tasks()
+            yield HarnessEvent(kind="done", data={"stop_reason": "cancelled"})
+
+        return gen()
+
+    invoke = _app(monkeypatch, fake_run_turn).handlers["main"]
+    first = await invoke({"prompt": "first", "sessionId": "s-stop-then-ask"})
+    await _drain_background()
+    assert (await invoke({"action": "cancel", "sessionId": "s-stop-then-ask"}))["status"] == "cancelled"
+    await invoke({"prompt": "second", "sessionId": "s-stop-then-ask"})
+    gate.set()
+    await _wait_status(invoke, first["taskId"], "cancelled")
+    assert asks["first"] is True
+
+
+class _AgentWithBackgroundTasks:
+    """A cached session agent with one running background task, as ``Agent.cancel`` sees it."""
+
+    def __init__(self) -> None:
+        self.task = {"tool_use_id": "t1", "status": "working"}
+        self._background_tasks = type("Tasks", (), {"_task_snapshots": lambda _: [self.task]})()
+        self.cancels: list[bool] = []
+
+    def cancel(self, *, cancel_background_tasks: bool = False) -> None:
+        self.cancels.append(cancel_background_tasks)
+        self.task["status"] = "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [False, True])
+async def test_a_stop_on_an_idle_session_cancels_its_background_tasks(monkeypatch, held):
+    """The real idle-Stop path: with the session free the tasks are cancelled before the reply;
+    with a turn holding the session the reply is a fast ``"pending"`` and the cancel lands once
+    the lock frees."""
+    pytest.importorskip("bedrock_agentcore")
+    from strandly.serve import cache, turn
+
+    monkeypatch.setattr(cache, "_CACHE", cache.AgentCache())
+    monkeypatch.setattr(turn, "_IDLE_STOP_REPLY_SECONDS", 0.2)
+    agent = _AgentWithBackgroundTasks()
+
+    async def build():
+        return agent
+
+    await cache.get_cache().get_or_build("s-idle-bg", build, session="s-idle-bg")
+    invoke = _app(monkeypatch, _background_policy_run_turn({})).handlers["main"]
+    lock = await cache.get_cache().lock_for_session("s-idle-bg")
+
+    if held:
+        await lock.acquire()
+    try:
+        began = time.monotonic()
+        stop = await invoke({"action": "cancel", "sessionId": "s-idle-bg"})
+        assert time.monotonic() - began < 2
+        expected = "pending" if held else True
+        assert stop == {"status": "idle", "sessionId": "s-idle-bg", "backgroundCancelled": expected}
+        if held:
+            await asyncio.sleep(0.3)
+            assert agent.cancels == []
+    finally:
+        if lock.locked():
+            lock.release()
+    await _wait_for(lambda: agent.cancels, what="the pending stop to land")
+    assert agent.cancels == [True]
+    again = await invoke({"action": "cancel", "sessionId": "s-idle-bg"})
+    assert again == {"status": "idle", "sessionId": "s-idle-bg"}

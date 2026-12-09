@@ -7,8 +7,10 @@ answer polls from an in-instance sentinel or, after a recycle, from the latest s
 keeps a bounded, sequence-numbered event buffer, so a poll with ``since`` follows progress.
 
 One run per session: a new message supersedes the running turn through its per-run cancel signal
-(``queueStrategy: "reject"`` answers ``rejected`` instead, and a re-dispatch of the running trigger
-is a duplicate no-op); ``{"action": "cancel"}`` stops it. The ping status is ``HEALTHY_BUSY`` while a
+and leaves its background tasks running for the new turn (``queueStrategy: "reject"`` answers
+``rejected`` instead, and a re-dispatch of the running trigger is a duplicate no-op);
+``{"action": "cancel"}`` (Stop) stops the run and cancels the session's background tasks too, also
+when no run is in flight. The ping status is ``HEALTHY_BUSY`` while a
 task runs, so AgentCore does not recycle the instance mid-run. GitHub is an optional reporting sink,
 never a precondition. See docs/architecture.md.
 """
@@ -64,7 +66,7 @@ from strandly.otel_guard import cap_cloudwatch_log_batches
 from strandly.serve import run_receipts
 from strandly.serve.cache import session_key
 from strandly.serve.instance_init import InstanceInit, ReseedRandomnessMiddleware
-from strandly.serve.turn import run_turn
+from strandly.serve.turn import cancel_session_background_tasks, run_turn
 from strandly.serve.work_product_blocks import _MAX_YAML_CHARS as _MAX_YAML_CHARS
 from strandly.serve.work_product_blocks import (
     _coerce_int,
@@ -386,6 +388,9 @@ class _Run:
     trigger_hash: str | None
     prompt_hash: str
     result_id: str | None = None
+    # A newer message cancelled this run: its background tasks carry on into the new run's turn.
+    # Otherwise a cancel is a Stop, which cancels them too.
+    superseded: bool = False
 
 
 def _prompt_hash(prompt: Any) -> str:
@@ -1020,6 +1025,7 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
                     model=model,
                     cancel_signal=run.cancel,
                     outcome=outcome,
+                    cancel_background_tasks=lambda: not run.superseded,
                 ):
                     # Capture the trace id once the turn is underway: the model-call span is
                     # live by the first event, so the OTel context is populated (it isn't yet
@@ -1274,13 +1280,26 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         task.add_done_callback(background.discard)
         return task_id
 
-    def _cancel_session(payload: dict[str, Any]) -> dict[str, Any]:
-        """``{"action": "cancel"}`` — stop the session's run in flight, starting nothing."""
+    async def _cancel_session(payload: dict[str, Any]) -> dict[str, Any]:
+        """``{"action": "cancel"}`` (Stop) — stop the session's run in flight, starting nothing.
+
+        The run's turn cancels the session's background tasks as it ends. With no run in flight,
+        the idle session's background tasks are cancelled here (``backgroundCancelled: true``, or
+        ``"pending"`` when a turn still holds the session: they are cancelled as soon as it ends).
+        """
         key = session_key(_ctx(payload))
         if not key:
             return {"status": "error", "error": "cancel requires a 'sessionId'"}
         run = active.get(key)
-        if run is None or (payload.get("resultId") and run.result_id != payload["resultId"]):
+        if run is None:
+            cancelled = await cancel_session_background_tasks(key)
+            if not cancelled:
+                return {"status": "idle", "sessionId": key}
+            logger.info("stop on idle %s: background tasks cancelled=%s", key, cancelled)
+            return {"status": "idle", "sessionId": key, "backgroundCancelled": cancelled}
+        # A Stop aimed at an older run (e.g. one a newer message superseded) touches nothing: that
+        # run's background tasks now belong to the running turn, which a Stop on it cancels.
+        if payload.get("resultId") and run.result_id != payload["resultId"]:
             return {"status": "idle", "sessionId": key}
         run.cancel.set()
         logger.info("stop requested on %s (task=%s)", key, run.task_id)
@@ -1300,7 +1319,7 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
                 # Cancellation must not depend on availability of the result object. Persist
                 # intent and signal first; a missing/unreadable receipt cannot block Stop.
                 await run_receipts.request_cancel(config, payload)
-                _cancel_session(payload)
+                await _cancel_session(payload)
                 try:
                     receipt = await run_receipts.read(config, payload)
                 except Exception:  # noqa: BLE001 — intent is durable; report pending, never terminal
@@ -1353,7 +1372,7 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
             )
 
         if payload.get("action") == "cancel":
-            return _cancel_session(payload)
+            return await _cancel_session(payload)
 
         # Everything below starts a run. Refuse one with nothing to answer NOW — before it can
         # supersede the session's running turn, write a ledger row or build an agent. Logged at
@@ -1402,6 +1421,9 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         task_id = _start_run(payload)
         if current is not None:
             logger.info("new message on %s supersedes run %s", key, current.task_id)
+            # A run already stopped stays a Stop: its background tasks are still cancelled.
+            if not current.cancel.is_set():
+                current.superseded = True
             current.cancel.set()
         if stream:
             # Subscribing in the same event-loop tick as create_task is race-free: the background
