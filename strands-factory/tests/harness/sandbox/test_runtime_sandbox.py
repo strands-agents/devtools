@@ -1306,6 +1306,28 @@ async def test_a_cold_session_wakes_and_downloads_in_one_call_before_any_hook(sa
     assert "X-Amz-Signature" not in caplog.text and "attachment downloads: files=2 of 2" in caplog.text
 
 
+async def test_a_retried_wake_still_carries_the_downloads(sandbox):
+    client = _client(sandbox)
+    original = client.invoke_agent_runtime
+    failures = [FakeClientError("ThrottlingException")]
+
+    def flaky(**kwargs: Any) -> Any:
+        if failures:
+            client.wake_payloads.append(json.loads(kwargs["payload"].decode()))
+            raise failures.pop()
+        return original(**kwargs)
+
+    client.invoke_agent_runtime = flaky  # type: ignore[method-assign]
+    assert set((await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "a.txt")))).values()) == {"ok"}
+    assert [(p["action"], "downloads" in p) for p in client.wake_payloads] == [("ping", True), ("ping", True)]
+
+
+async def test_files_the_wake_delivered_count_even_if_the_bootstrap_then_fails(sandbox, monkeypatch):
+    monkeypatch.setattr(sandbox, "_bootstrap", lambda **_: (_ for _ in ()).throw(RuntimeError("git config failed")))
+    assert set((await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "a.txt")))).values()) == {"ok"}
+    assert _download_payloads(sandbox)[0]["action"] == "ping"
+
+
 async def test_a_warm_session_downloads_in_one_invoke(sandbox):
     await sandbox.execute("true")
     future = sandbox.start_downloads(_files(sandbox, *(f"{i}.txt" for i in range(10))))
@@ -1349,10 +1371,13 @@ async def test_a_cancel_stops_the_wait_at_the_barrier(sandbox):
 async def test_a_failed_file_is_a_notice_naming_it_without_the_url(sandbox):
     await sandbox.execute("true")
     files = _files(sandbox, "a.txt", "gone.txt", "big.txt")
-    _client(sandbox).download_status = {files[1]["path"]: "failed: HTTP 404", files[2]["path"]: "failed: got 2 bytes, expected 3"}
+    files += _files(sandbox, "late.txt")
+    _client(sandbox).download_status = {files[1]["path"]: "failed: HTTP 404", files[2]["path"]: "failed: got 2 bytes, expected 3",
+                                        files[3]["path"]: "failed: HTTP 403"}
     results = await asyncio.wrap_future(sandbox.start_downloads(files))
     assert list(results.values()) == ["ok", "the upload was not found (it never finished, or it expired)",
-                                      "got 2 bytes, expected 3"]
+                                      "got 2 bytes, expected 3",
+                                      "the download link expired or was refused; attach the file again"]
     [notice], _ = sandbox.notices_since(0)
     assert '"gone.txt"' in notice and '"big.txt"' in notice and '"a.txt"' not in notice
     assert "X-Amz-Signature" not in notice and "Tell the user" in notice

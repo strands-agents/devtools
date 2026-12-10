@@ -121,8 +121,11 @@ def _download(url: str, path: str, size: int) -> str:
     deadline = time.monotonic() + DOWNLOAD_SECONDS
     part = f"{path}.strandly-{secrets.token_hex(6)}.part"
     error = "failed: no attempt"
-    for _attempt in range(3):
+    for attempt in range(3):
         left = deadline - time.monotonic()
+        if attempt:
+            time.sleep(min(0.5 * 2**attempt, max(left - 1, 0)))
+            left = deadline - time.monotonic()
         if left <= 1:
             break
         try:
@@ -132,7 +135,7 @@ def _download(url: str, path: str, size: int) -> str:
                 url, timeout=min(left, 15)
             ) as response:
                 got = 0
-                while chunk := response.read(1 << 20):
+                while chunk := response.read1(1 << 16):  # whatever has arrived, so the deadline holds
                     got += len(chunk)
                     if got > size:
                         return "failed: larger than the upload"
@@ -147,7 +150,7 @@ def _download(url: str, path: str, size: int) -> str:
             error = f"failed: HTTP {e.code}"
             if e.code < 500 and e.code != 429:
                 break
-        except (OSError, ValueError) as e:  # URLError and socket timeouts are OSErrors
+        except Exception as e:  # noqa: BLE001 - URLError, timeouts, http.client errors: name only
             error = f"failed: {type(e).__name__}"
         finally:
             with contextlib.suppress(OSError):
@@ -165,9 +168,10 @@ def download_files(files: Any) -> dict[str, dict[str, Any]]:
     uploads = os.path.join(WORKSPACE, "uploads") + os.sep
     with contextlib.suppress(OSError):  # parts a killed download left
         for entry in os.scandir(uploads):
-            for part in os.scandir(entry.path) if entry.is_dir(follow_symlinks=False) else []:
-                if _PART.search(part.name) and time.time() - part.stat().st_mtime > _STALE_PART_SECONDS:
-                    os.remove(part.path)
+            with contextlib.suppress(OSError):
+                for part in os.scandir(entry.path) if entry.is_dir(follow_symlinks=False) else []:
+                    if _PART.search(part.name) and time.time() - part.stat().st_mtime > _STALE_PART_SECONDS:
+                        os.remove(part.path)
     valid: list[dict[str, Any]] = []
     status: dict[str, dict[str, Any]] = {}
     for item in files if isinstance(files, list) else []:
@@ -251,7 +255,10 @@ def invoke(payload: dict[str, Any]) -> dict[str, Any]:
     if isinstance(token, str) and token:
         response[GIT_CREDENTIAL_STATUS_KEY] = configure_git_credential(token)
     if DOWNLOADS_KEY in payload:
-        response[DOWNLOADS_STATUS_KEY] = download_files(payload[DOWNLOADS_KEY])
+        try:
+            response[DOWNLOADS_STATUS_KEY] = download_files(payload[DOWNLOADS_KEY])
+        except Exception as e:  # noqa: BLE001 - the wake must still answer
+            response[DOWNLOADS_STATUS_KEY] = {"error": f"failed: {type(e).__name__}"}
     return response
 
 

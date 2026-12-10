@@ -99,15 +99,6 @@ def session_bucket(config: Config) -> SessionBucket | None:
     return SessionBucket(config.session_bucket, config) if config.session_bucket else None
 
 
-def _failure(error: BaseException) -> str:
-    from strandly.memory.session_store import aws_error_code
-
-    code = aws_error_code(error)
-    if code in ("NoSuchKey", "404"):
-        return "the upload was not found (it never finished, or it expired)"
-    return f"it could not be copied ({code})"
-
-
 async def copy_attachments(
     raw: Any, session_id: str | None, sandbox: Any, bucket: SessionBucket | None
 ) -> list[dict[str, Any]]:
@@ -146,7 +137,7 @@ async def copy_attachments(
     except Exception as exc:  # noqa: BLE001 - one failure must not fail the turn; reported per file
         logger.warning("attachment downloads could not start", exc_info=True)
         for r in pending:
-            r["error"] = _failure(exc)
+            r["error"] = f"it could not be copied ({type(exc).__name__})"
             r.pop("path")
     return results
 

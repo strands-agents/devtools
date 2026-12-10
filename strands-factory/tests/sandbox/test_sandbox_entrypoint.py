@@ -200,6 +200,18 @@ def https(tmp_path, monkeypatch):
                 self.send_header("Location", "https://localhost/elsewhere")
                 self.end_headers()
                 return
+            if path.startswith("/garbage"):
+                self.wfile.write(b"NONSENSE\r\n\r\n")
+                return
+            if path.startswith("/trickle"):
+                self.send_response(200)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                for _ in range(100):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.2)
+                return
             if path.startswith("/slow"):
                 time.sleep(0.5)
             body = files.get(path)
@@ -262,14 +274,24 @@ def test_a_failed_download_leaves_nothing_and_says_why_without_the_url(sandbox_m
     assert not any((workspace / "uploads").rglob("*.txt*"))
 
 
-def test_a_stuck_download_gives_up_within_its_budget(sandbox_main, https, workspace, monkeypatch):
+@pytest.mark.parametrize("path", ["/stall", "/trickle"])
+def test_a_stuck_or_trickling_download_gives_up_within_its_budget(sandbox_main, https, workspace, monkeypatch, path):
     base, _, _ = https
     monkeypatch.setattr(sandbox_main, "DOWNLOAD_SECONDS", 2)
     started = time.monotonic()
-    status = sandbox_main.download_files([_item(base, 0, "/stall", 5, workspace)])
+    status = sandbox_main.download_files([_item(base, 0, path, 100, workspace)])
     assert time.monotonic() - started < 4
     assert status[_TOKENS[0]]["status"].startswith("failed: ")
     assert not any((workspace / "uploads").rglob("*.txt*"))
+
+
+def test_a_protocol_error_fails_its_file_only(sandbox_main, https, workspace, home):
+    base, files, _ = https
+    files["/good"] = b"hello"
+    response = sandbox_main.invoke({"downloads": [_item(base, 0, "/garbage", 5, workspace),
+                                                  _item(base, 1, "/good", 5, workspace)]})
+    status = response["downloadsStatus"]
+    assert status[_TOKENS[0]]["status"] == "failed: BadStatusLine" and status[_TOKENS[1]]["status"] == "ok"
 
 
 @pytest.mark.parametrize("change", [

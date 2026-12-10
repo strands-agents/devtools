@@ -576,6 +576,8 @@ def _download_status(entry: object) -> str:
         return status
     if status == "failed: HTTP 404":
         return "the upload was not found (it never finished, or it expired)"
+    if status == "failed: HTTP 403":
+        return "the download link expired or was refused; attach the file again"
     return str(status)[:120].removeprefix("failed: ") if isinstance(status, str) else "the sandbox gave no status"
 
 
@@ -904,11 +906,10 @@ class RuntimeSandbox(PosixShellSandbox):
         self._notices: list[str] = []
         self._notices_lock = threading.Lock()
         # Attachment downloads in flight (:meth:`start_downloads`), which the next command waits for;
-        # and a cold session's, carried by its wake (keyed by ``id`` of the list) with the answers.
+        # and a cold session's, for its wake to carry: ``{"items": [...], "answer": <bytes> | None}``.
         self._downloads: list[concurrent.futures.Future[dict[str, str]]] = []
         self._downloads_lock = threading.Lock()
-        self._wake_downloads: list[dict[str, Any]] | None = None
-        self._wake_download_answers: dict[int, Any] = {}
+        self._wake_downloads: dict[str, Any] | None = None
         # Consecutive commands that failed on storage (ENOSPC / EIO), and the lock that makes one
         # caller — not every concurrent subagent — run the recovery.
         self._storage_strikes = 0
@@ -1092,13 +1093,15 @@ class RuntimeSandbox(PosixShellSandbox):
         if self._github_token:
             payload[SANDBOX_GIT_CREDENTIAL_KEY] = self._github_token
         with self._downloads_lock:
-            downloads, self._wake_downloads = self._wake_downloads, None
-        if downloads:
-            payload[SANDBOX_DOWNLOADS_KEY] = downloads
+            carried = self._wake_downloads  # kept until a wake answers, so a retried wake carries it too
+        if carried is not None:
+            payload[SANDBOX_DOWNLOADS_KEY] = carried["items"]
         raw = self._invoke_entrypoint(payload)
-        if downloads:
+        if carried is not None:
             with self._downloads_lock:
-                self._wake_download_answers[id(downloads)] = raw
+                carried["answer"] = raw
+                if self._wake_downloads is carried:
+                    self._wake_downloads = None
         self._note_wake_response(raw)
 
     def _invoke_entrypoint(self, payload: dict[str, Any]) -> Any:
@@ -2807,8 +2810,6 @@ class RuntimeSandbox(PosixShellSandbox):
         ``{path: "ok" | reason}``.
         """
         future: concurrent.futures.Future[dict[str, str]] = concurrent.futures.Future()
-        with self._downloads_lock:
-            self._downloads.append(future)
 
         def run() -> None:
             try:
@@ -2817,6 +2818,8 @@ class RuntimeSandbox(PosixShellSandbox):
                 future.set_exception(e)
 
         threading.Thread(target=run, name="strandly-sandbox-downloads", daemon=True).start()
+        with self._downloads_lock:
+            self._downloads.append(future)
         return future
 
     def _download_sync(self, files: list[dict[str, Any]]) -> dict[str, str]:
@@ -2827,16 +2830,20 @@ class RuntimeSandbox(PosixShellSandbox):
             self._check_circuit()
             raw: Any = None
             if not self._ready:
+                carried: dict[str, Any] = {"items": items, "answer": None}
                 with self._downloads_lock:
                     if self._wake_downloads is None:
-                        self._wake_downloads = items
+                        self._wake_downloads = carried
                 try:
                     self._prepare_once_sync()
+                except Exception:
+                    if carried["answer"] is None:
+                        raise  # a bootstrap failure after the wake delivered the files is not theirs
                 finally:
                     with self._downloads_lock:
-                        if self._wake_downloads is items:
+                        if self._wake_downloads is carried:
                             self._wake_downloads = None
-                        raw = self._wake_download_answers.pop(id(items), None)
+                raw = carried["answer"]
             if raw is None:
                 raw = self._stage_sync({"action": "download", SANDBOX_DOWNLOADS_KEY: items})
             self._bump_ttl()
