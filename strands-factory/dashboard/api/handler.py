@@ -32,7 +32,8 @@ Routes (behind an API Gateway HTTP API with a Cognito JWT authorizer):
     GET  /api/chat/transcribe/{jobId}?session_id=  poll that job: ``{status: running | done |
                                failed}``; ``done`` adds ``text`` and ``languageCode``. A job whose
                                recording is not in that session's uploads is a 404. Both 503 without
-                               ``STRANDLY_TRANSCRIBE_JOB_PREFIX`` and the upload configuration
+                               ``STRANDLY_TRANSCRIBE_JOB_PREFIX``, ``STRANDLY_SESSION_BUCKET`` and
+                               ``STRANDLY_UPLOAD_KMS_KEY_ARN``
     GET  /api/chat             poll a launched run by ``task_id`` + ``session_id``; an optional
                                ``since`` cursor also returns the run's live events from that
                                sequence on (incremental streaming for the session page).
@@ -109,6 +110,7 @@ from strandly.core.uploads import (
     ATTACHMENTS_KEY,
     MAX_UPLOAD_BYTES,
     MAX_VOICE_BYTES,
+    TRANSCRIPT_NAME,
     UPLOAD_URL_TTL_SECONDS,
     VOICE_MEDIA_FORMATS,
     check_attachments,
@@ -1654,6 +1656,8 @@ def _transcribe(event: dict[str, Any], method: str, job_id: str | None,
         upload_id, name = values.get("uploadId"), values.get("name")
         if not is_upload_id(upload_id) or not isinstance(name, str) or sanitize_upload_name(name) != name:
             raise ValueError("transcription requires the upload's 'uploadId' and 'name'")
+        if name == TRANSCRIPT_NAME:
+            raise ValueError(f"a recording named '{TRANSCRIPT_NAME}' would be overwritten by its transcript")
         key = upload_key(session_id, upload_id, name)
     except ValueError as exc:
         return 400, {"error": str(exc)}
@@ -2003,7 +2007,8 @@ def _build_transcriber() -> Transcriber | None:
     """
     prefix = os.environ.get("STRANDLY_TRANSCRIBE_JOB_PREFIX")
     bucket = os.environ.get("STRANDLY_SESSION_BUCKET")
-    kms_key = os.environ.get("STRANDLY_UPLOAD_KMS_KEY")
+    # The key ARN, not the alias ARN the presign uses: Transcribe documents only the key-ARN form.
+    kms_key = os.environ.get("STRANDLY_UPLOAD_KMS_KEY_ARN")
     if not prefix or not bucket or not kms_key:
         return None
     languages = [code.strip() for code in os.environ.get("STRANDLY_VOICE_LANGUAGES", "").split(",") if code.strip()]

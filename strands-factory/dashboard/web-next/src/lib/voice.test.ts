@@ -136,25 +136,16 @@ describe("VoiceRecorder", () => {
     expect(r.state).toEqual({ phase: "idle" });
   });
 
-  it("Escape anywhere on the page cancels the recording", async () => {
-    let press: (key: string) => void = () => {};
-    const unsubscribe = vi.fn();
-    const { env: e, track } = env({
-      onKey: (fn) => {
-        press = fn;
-        return unsubscribe;
-      },
-    });
+  it("Escape in the composer cancels a recording, and is left alone otherwise", async () => {
+    const { env: e, track } = env();
     const recorded = vi.fn();
     const r = new VoiceRecorder(e, () => {}, recorded);
+    expect(r.escape()).toBe(false); // idle: another handler may want the key
     await r.start();
-    press("Enter");
-    expect(r.state.phase).toBe("recording");
-    press("Escape");
+    expect(r.escape()).toBe(true);
     expect(r.state).toEqual({ phase: "idle" });
     expect(recorded).not.toHaveBeenCalled();
     expect(track.stop).toHaveBeenCalled();
-    expect(unsubscribe).toHaveBeenCalled();
   });
 
   it("a cancelled take's late stop event neither breaks nor leaks into the next take", async () => {
@@ -294,7 +285,7 @@ describe("VoiceInput", () => {
     await v.start();
     expect(v.busy).toBe(true);
     v.recorder.stop();
-    expect(v.transcribing).toBe(true);
+    expect(v.stage).toBe("uploading");
     await flush();
     expect(queue.addRecording).toHaveBeenCalledWith(expect.any(File));
     expect(onTranscript).toHaveBeenCalledWith("hello");
@@ -344,7 +335,7 @@ describe("VoiceInput", () => {
     answer({ jobId: "j", status: "done", text: "late" });
     await flush();
     expect(onTranscript).not.toHaveBeenCalled();
-    expect(v.transcribing).toBe(false);
+    expect(v.stage).toBe("idle");
   });
 
   it("skip stops waiting without a notice", async () => {
@@ -354,10 +345,28 @@ describe("VoiceInput", () => {
     await v.start();
     v.recorder.stop();
     await flush();
-    expect(v.transcribing).toBe(true);
+    expect(v.stage).toBe("transcribing");
     v.skip();
     await flush();
-    expect(v.transcribing).toBe(false);
+    expect(v.stage).toBe("idle");
     expect(v.notice).toBeNull();
+  });
+
+  it("shows the upload first, and skip during it takes effect at once and never transcribes", async () => {
+    const { env: e } = env();
+    const api = transcribeApi([]);
+    let uploaded: (a: ChatAttachment | null) => void = () => {};
+    const queue = { addRecording: () => new Promise<ChatAttachment | null>((resolve) => (uploaded = resolve)) };
+    const v = new VoiceInput(api, "s", queue, e, () => {}, vi.fn(), { wait: noWait });
+    await v.start();
+    v.recorder.stop();
+    expect(v.stage).toBe("uploading");
+    v.skip();
+    expect(v.stage).toBe("idle");
+    expect(v.busy).toBe(false);
+    uploaded(recording);
+    await flush();
+    expect(api.startTranscription).not.toHaveBeenCalled();
+    expect(v.stage).toBe("idle");
   });
 });

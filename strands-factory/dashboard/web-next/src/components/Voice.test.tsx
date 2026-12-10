@@ -10,10 +10,9 @@ describe("VoiceButton", () => {
   it("starts a recording, then stops it, with a label for each", () => {
     const idle = wrap(<VoiceButton state={{ phase: "idle" }} transcribing={false} onStart={noop} onStop={noop} />);
     expect(idle).toContain('aria-label="Record a voice message"');
-    expect(idle).toContain('aria-pressed="false"');
+    expect(idle).not.toContain("aria-pressed");
     const recording = wrap(<VoiceButton state={{ phase: "recording", seconds: 3 }} transcribing={false} onStart={noop} onStop={noop} />);
     expect(recording).toContain('aria-label="Stop recording and transcribe"');
-    expect(recording).toContain('aria-pressed="true"');
   });
 
   it("stays focusable while it waits, and is marked unavailable during a transcript", () => {
@@ -26,7 +25,7 @@ describe("VoiceButton", () => {
 
 describe("VoiceStatus", () => {
   const status = (over: Partial<Parameters<typeof VoiceStatus>[0]>) =>
-    wrap(<VoiceStatus state={{ phase: "idle" }} transcribing={false} notice={null} onCancel={noop} onSkip={noop} onDismiss={noop} {...over} />);
+    wrap(<VoiceStatus state={{ phase: "idle" }} stage="idle" notice={null} onCancel={noop} onSkip={noop} onDismiss={noop} {...over} />);
 
   it("shows nothing when idle", () => {
     expect(status({})).not.toContain("Recording");
@@ -38,8 +37,9 @@ describe("VoiceStatus", () => {
     expect(html).toContain('aria-label="Discard the recording"');
   });
 
-  it("shows the wait for the transcript with a skip", () => {
-    const html = status({ transcribing: true });
+  it("shows the upload, then the wait for the transcript, with a skip", () => {
+    expect(status({ stage: "uploading" })).toContain("Uploading your recording");
+    const html = status({ stage: "transcribing" });
     expect(html).toContain("Transcribing your recording");
     expect(html).toContain('aria-label="Stop waiting for the transcript"');
   });

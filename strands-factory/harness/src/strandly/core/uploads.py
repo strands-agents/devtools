@@ -34,8 +34,9 @@ UPLOAD_URL_TTL_SECONDS = 600
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
 #: An attachment's ``source`` when it is the recording the message was dictated from.
 VOICE_SOURCE = "voice"
-#: The longest recording the portal makes (at 64 kbps, ~2.4 MB). The server cannot measure duration,
-#: so it transcribes at most :data:`MAX_VOICE_BYTES`, which bounds a job's length and cost.
+#: The longest recording the portal makes (at 64 kbps, ~2.4 MB). The server cannot measure duration:
+#: it transcribes at most :data:`MAX_VOICE_BYTES` per upload, a bound on size only (low-bitrate Opus
+#: fits about 2 hours in it). Transcribe bills per audio second, and the number of jobs is not capped.
 MAX_VOICE_SECONDS = 5 * 60
 MAX_VOICE_BYTES = 5 * 1024 * 1024
 #: Amazon Transcribe's transcript of a voice upload, next to it: ``uploads/<session>/<upload>/<this>``.

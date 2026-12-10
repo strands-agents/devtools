@@ -584,17 +584,18 @@ def session_upload_statements(
 
 
 def voice_transcription_statements(
-    bucket: str, naming: Naming, region: str, account: str
+    bucket: str, naming: Naming, region: str, account: str, key_arn: str
 ) -> list[iam.PolicyStatement]:
     """IAM for the dashboard API's Amazon Transcribe jobs over voice uploads.
 
     Transcribe reads the recording and writes the transcript with the caller's credentials, so
     this role needs GetObject under ``uploads/`` (it already has PutObject there and the session
     key via S3 from :func:`session_upload_statements` and :func:`session_store_statements`).
-    ``StartTranscriptionJob`` has no resource type, so it is conditioned on the output location;
+    ``StartTranscriptionJob`` has no resource type, so it is conditioned on the output location
+    and on ``key_arn``, the session key's ARN the handler passes as the output key;
     ``GetTranscriptionJob`` is scoped to this deployment's job names. Transcribe requires the
-    caller to be allowed to use the output encryption key: Encrypt and GenerateDataKey on the
-    session key, via Transcribe only.
+    caller to be allowed to use the output encryption key: DescribeKey, Encrypt and GenerateDataKey
+    on the session key, via Transcribe only.
     """
     from aws_cdk import aws_iam as iam
 
@@ -609,7 +610,10 @@ def voice_transcription_statements(
             actions=["transcribe:StartTranscriptionJob"],
             resources=["*"],
             conditions={
-                "StringEquals": {"transcribe:OutputBucketName": bucket},
+                "StringEquals": {
+                    "transcribe:OutputBucketName": bucket,
+                    "transcribe:OutputEncryptionKMSKeyId": key_arn,
+                },
                 "StringLike": {"transcribe:OutputKey": f"{SESSION_UPLOADS_PREFIX}/*"},
             },
         ),
@@ -620,7 +624,7 @@ def voice_transcription_statements(
         ),
         iam.PolicyStatement(
             sid="VoiceTranscribeKey",
-            actions=["kms:Encrypt", "kms:GenerateDataKey"],
+            actions=["kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey"],
             resources=[f"arn:aws:kms:{region}:{account}:key/*"],
             conditions={
                 "ForAnyValue:StringEquals": {"kms:ResourceAliases": naming.session_key_alias},

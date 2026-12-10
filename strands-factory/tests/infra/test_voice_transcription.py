@@ -52,13 +52,16 @@ def test_transcribe_grants_are_scoped(dashboard: Template):
     assert voice["VoiceUploadsRead"]["Resource"] == f"arn:aws:s3:::{_BUCKET}/uploads/*"
     start = voice["VoiceTranscribeStart"]
     assert start["Action"] == "transcribe:StartTranscriptionJob"  # it has no resource type: "*" + conditions
-    assert start["Condition"] == {"StringEquals": {"transcribe:OutputBucketName": _BUCKET},
-                                  "StringLike": {"transcribe:OutputKey": "uploads/*"}}
+    key_arn = {"Fn::GetAtt": [_lookup_id(dashboard), "KeyMetadata.Arn"]}
+    assert start["Condition"] == {
+        "StringEquals": {"transcribe:OutputBucketName": _BUCKET, "transcribe:OutputEncryptionKMSKeyId": key_arn},
+        "StringLike": {"transcribe:OutputKey": "uploads/*"},
+    }
     read = voice["VoiceTranscribeRead"]
     assert read["Action"] == "transcribe:GetTranscriptionJob"
     assert read["Resource"] == "arn:aws:transcribe:us-west-2:111111111111:transcription-job/example-agent-preview-voice-*"
     key = voice["VoiceTranscribeKey"]
-    assert key["Action"] == ["kms:Encrypt", "kms:GenerateDataKey"]
+    assert key["Action"] == ["kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey"]
     assert key["Condition"] == {
         "ForAnyValue:StringEquals": {"kms:ResourceAliases": "alias/example-agent-preview-sessions"},
         "StringEquals": {"kms:ViaService": "transcribe.us-west-2.amazonaws.com"},
@@ -69,12 +72,30 @@ def test_transcribe_grants_are_scoped(dashboard: Template):
         "transcribe:StartTranscriptionJob", "transcribe:GetTranscriptionJob"}
 
 
+def _lookup_id(t: Template) -> str:
+    (lookup,) = [i for i, r in t.find_resources("Custom::AWS").items() if "describeKey" in json.dumps(r)]
+    return lookup
+
+
+def test_the_session_key_arn_is_looked_up_by_its_alias(dashboard: Template):
+    lookup = dashboard.find_resources("Custom::AWS")[_lookup_id(dashboard)]
+    create = json.dumps(lookup["Properties"]["Create"])
+    assert '\\"KeyId\\":\\"alias/example-agent-preview-sessions\\"' in create
+    assert "Delete" not in lookup["Properties"]
+    grants = [st for st in _statements(dashboard) if st.get("Action") == "kms:DescribeKey"]
+    assert grants == [{
+        "Action": "kms:DescribeKey", "Effect": "Allow", "Resource": "arn:aws:kms:us-west-2:111111111111:key/*",
+        "Condition": {"ForAnyValue:StringEquals": {"kms:ResourceAliases": "alias/example-agent-preview-sessions"}},
+    }]
+
+
 def test_the_routes_and_environment(dashboard: Template):
     routes = {r["Properties"]["RouteKey"] for r in dashboard.find_resources("AWS::ApiGatewayV2::Route").values()}
     assert {"POST /api/chat/transcribe", "GET /api/chat/transcribe/{jobId}"} <= routes
     (fn,) = dashboard.find_resources("AWS::Lambda::Function", {"Properties": {"Handler": "handler.lambda_handler"}}).values()
     env = fn["Properties"]["Environment"]["Variables"]
     assert env["STRANDLY_TRANSCRIBE_JOB_PREFIX"] == "example-agent-preview-voice"
+    assert env["STRANDLY_UPLOAD_KMS_KEY_ARN"] == {"Fn::GetAtt": [_lookup_id(dashboard), "KeyMetadata.Arn"]}
     assert "STRANDLY_VOICE_LANGUAGES" not in env
 
 

@@ -93,7 +93,9 @@ then starts a job named `<deployment>-<env>-voice-<uploadId>` that reads the rec
 `uploads/<session_id>/<uploadId>/transcript.json` with the session key; a repeat for the same upload
 returns the same job, so a failed one stays failed until the user records again. The portal polls `GET /api/chat/transcribe/{jobId}` every 2 seconds. A job
 whose recording is outside the named session's uploads is a `404`, and an AWS error is a `502`. The
-routes need `STRANDLY_TRANSCRIBE_JOB_PREFIX` besides the upload settings, else `503`;
+routes need `STRANDLY_TRANSCRIBE_JOB_PREFIX`, `STRANDLY_SESSION_BUCKET`, and `STRANDLY_UPLOAD_KMS_KEY_ARN`
+(the session key's ARN, which the stack looks up from its alias at deploy time and passes to
+Transcribe as the output key), else `503`. A recording named `transcript.json` is a `400`.
 `STRANDLY_VOICE_LANGUAGES` (from `-c voice_languages`) fixes or limits the language.
 
 **Titles.** Both session routes return `title` (`null` when untitled). A title is one run-ledger

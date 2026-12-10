@@ -19,7 +19,7 @@ SID = "portal-alice-20300101-abcdef"
 UID = "0123456789abcdef0123456789abcdef"
 SUB = "12345678-1234-1234-1234-123456789abc"
 BUCKET = "example-agent-preview-sessions-111111111111"
-KMS = "arn:aws:kms:us-west-2:111111111111:alias/example-agent-preview-sessions"
+KMS = "arn:aws:kms:us-west-2:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 PREFIX = "example-agent-preview-voice"
 KEY = f"uploads/{SID}/{UID}/voice.webm"
 JOB = f"{PREFIX}-{UID}"
@@ -170,6 +170,7 @@ def test_start_and_poll_require_a_verified_cognito_user(claims):
         {"session_id": SID, "uploadId": UID, "name": "../voice.webm"},
         {"session_id": SID, "uploadId": UID},
         {"session_id": "../portal-bob", "uploadId": UID, "name": "voice.webm"},
+        {"session_id": SID, "uploadId": UID, "name": "transcript.json"},  # its own transcript would overwrite it
     ],
 )
 def test_start_refuses_anything_outside_the_sessions_uploads(body):
@@ -212,12 +213,14 @@ def test_an_aws_failure_is_a_502_not_a_crash():
 def test_transcription_off_without_its_configuration(monkeypatch):
     assert handler.route(_event("POST", "/api/chat/transcribe", body={}, claims=_claims()), None)[0] == 503
     monkeypatch.setenv("STRANDLY_SESSION_BUCKET", BUCKET)
-    monkeypatch.setenv("STRANDLY_UPLOAD_KMS_KEY", KMS)
-    assert handler._build_transcriber() is None
     monkeypatch.setenv("STRANDLY_TRANSCRIBE_JOB_PREFIX", PREFIX)
+    # The presign's alias ARN is not enough: Transcribe gets the key ARN.
+    monkeypatch.setenv("STRANDLY_UPLOAD_KMS_KEY", "arn:aws:kms:us-west-2:111111111111:alias/example-agent-preview-sessions")
+    assert handler._build_transcriber() is None
+    monkeypatch.setenv("STRANDLY_UPLOAD_KMS_KEY_ARN", KMS)
     monkeypatch.setenv("STRANDLY_VOICE_LANGUAGES", " en-US, de-DE ,")
     built = handler._build_transcriber()
-    assert built.job_prefix == PREFIX and built._languages == ["en-US", "de-DE"]
+    assert built.job_prefix == PREFIX and built._languages == ["en-US", "de-DE"] and built._kms_key == KMS
 
 
 def test_wrong_methods():

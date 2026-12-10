@@ -42,8 +42,6 @@ export interface RecorderEnv {
   now: () => number;
   setInterval: (fn: () => void, ms: number) => unknown;
   clearInterval: (id: unknown) => void;
-  /** Call `fn` with each key pressed anywhere on the page; returns the unsubscribe. */
-  onKey?: (fn: (key: string) => void) => () => void;
 }
 
 export function browserRecorderEnv(): RecorderEnv {
@@ -53,11 +51,6 @@ export function browserRecorderEnv(): RecorderEnv {
     now: () => Date.now(),
     setInterval: (fn, ms) => window.setInterval(fn, ms),
     clearInterval: (id) => window.clearInterval(id as number),
-    onKey: (fn) => {
-      const listener = (e: KeyboardEvent) => fn(e.key);
-      document.addEventListener("keydown", listener);
-      return () => document.removeEventListener("keydown", listener);
-    },
   };
 }
 
@@ -88,13 +81,12 @@ interface Take {
 
 /**
  * One recording at a time: `start` asks for the microphone and records; `stop` hands the recording
- * to `onRecorded`; `cancel` (or Escape) discards it. It stops by itself at `MAX_RECORDING_SECONDS`.
+ * to `onRecorded`; `cancel` (or `escape`) discards it. It stops by itself at `MAX_RECORDING_SECONDS`.
  * The microphone is released whenever recording ends.
  */
 export class VoiceRecorder {
   state: RecorderState = { phase: "idle" };
   private take: Take | null = null;
-  private unlisten: (() => void) | null = null;
   private startedAt = 0;
 
   constructor(
@@ -115,7 +107,6 @@ export class VoiceRecorder {
       return;
     }
     this.set({ phase: "starting" });
-    this.unlisten = this.env.onKey?.((key) => key === "Escape" && this.cancel()) ?? null;
     let stream: MediaStream;
     try {
       stream = await getUserMedia({ audio: true });
@@ -171,6 +162,13 @@ export class VoiceRecorder {
     this.set({ phase: "idle" });
   }
 
+  /** Escape in the composer: cancels a recording (true), else leaves the key to others (false). */
+  escape(): boolean {
+    if (this.state.phase !== "starting" && this.state.phase !== "recording") return false;
+    this.cancel();
+    return true;
+  }
+
   dispose(): void {
     const take = this.take;
     this.release();
@@ -194,8 +192,6 @@ export class VoiceRecorder {
   }
 
   private release(): void {
-    this.unlisten?.();
-    this.unlisten = null;
     if (this.take) {
       this.env.clearInterval(this.take.timer);
       this.take.stream.getTracks().forEach((t) => t.stop());
@@ -261,7 +257,8 @@ export function withTranscript(draft: string, transcript: string): string {
  */
 export class VoiceInput {
   readonly recorder: VoiceRecorder;
-  transcribing = false;
+  /** After a recording: `uploading` it, then `transcribing` it. */
+  stage: "idle" | "uploading" | "transcribing" = "idle";
   notice: string | null = null;
   private waiting: AbortController | null = null;
 
@@ -280,7 +277,7 @@ export class VoiceInput {
   /** Recording, or waiting for a transcript: the message should not go yet. */
   get busy(): boolean {
     const { phase } = this.recorder.state;
-    return phase === "starting" || phase === "recording" || this.transcribing;
+    return phase === "starting" || phase === "recording" || this.stage !== "idle";
   }
 
   async start(): Promise<void> {
@@ -288,8 +285,10 @@ export class VoiceInput {
     await this.recorder.start();
   }
 
+  /** Stop waiting at once; an upload in flight still finishes, and the recording stays attached. */
   skip(): void {
     this.waiting?.abort();
+    this.set("idle", null);
   }
 
   /** Close the notice or the recorder's error. */
@@ -306,24 +305,25 @@ export class VoiceInput {
   private async recorded(file: File): Promise<void> {
     const waiting = new AbortController();
     this.waiting = waiting;
-    this.set(true, null);
+    this.set("uploading", null);
     const recording = await this.queue.addRecording(file);
-    if (waiting.signal.aborted) return this.set(false, null);
-    if (!recording) return this.set(false, "The recording could not be attached.");
+    if (waiting.signal.aborted) return;
+    if (!recording) return this.set("idle", "The recording could not be attached.");
+    this.set("transcribing", null);
     try {
       const text = await transcribeRecording(this.api, this.sessionId, recording, { ...this.opts, signal: waiting.signal });
-      if (waiting.signal.aborted) return this.set(false, null);
+      if (waiting.signal.aborted) return;
       if (text) this.onTranscript(text);
-      this.set(false, text ? null : "No speech was found in the recording. It is attached; type your message.");
+      this.set("idle", text ? null : "No speech was found in the recording. It is attached; type your message.");
     } catch (e) {
-      if (waiting.signal.aborted) return this.set(false, null);
+      if (waiting.signal.aborted) return;
       const why = e instanceof Error ? e.message : String(e);
-      this.set(false, `Couldn't transcribe the recording (${why}). It is still attached; type your message.`);
+      this.set("idle", `Couldn't transcribe the recording (${why}). It is still attached; type your message.`);
     }
   }
 
-  private set(transcribing: boolean, notice: string | null): void {
-    this.transcribing = transcribing;
+  private set(stage: VoiceInput["stage"], notice: string | null): void {
+    this.stage = stage;
     this.notice = notice;
     this.onChange();
   }

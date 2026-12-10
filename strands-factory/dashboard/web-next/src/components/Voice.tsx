@@ -32,7 +32,6 @@ export function VoiceButton({
         onClick={transcribing ? undefined : recording ? onStop : onStart}
         aria-disabled={transcribing}
         aria-label={label}
-        aria-pressed={recording}
       >
         {recording ? <IconPlayerStopFilled size={16} /> : <IconMicrophone size={18} />}
       </ActionIcon>
@@ -42,14 +41,14 @@ export function VoiceButton({
 
 export function VoiceStatus({
   state,
-  transcribing,
+  stage,
   notice,
   onCancel,
   onSkip,
   onDismiss,
 }: {
   state: RecorderState;
-  transcribing: boolean;
+  stage: "idle" | "uploading" | "transcribing";
   notice: string | null;
   onCancel: () => void;
   onSkip: () => void;
@@ -70,11 +69,11 @@ export function VoiceStatus({
       </div>
     );
   }
-  if (transcribing) {
+  if (stage !== "idle") {
     return (
       <div className={classes.bar} role="status">
         <Loader size="xs" aria-hidden />
-        <span>Transcribing your recording…</span>
+        <span>{stage === "uploading" ? "Uploading your recording…" : "Transcribing your recording…"}</span>
         <Button size="compact-xs" variant="subtle" color="gray" onClick={onSkip} aria-label="Stop waiting for the transcript">
           Skip
         </Button>

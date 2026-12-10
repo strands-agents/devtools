@@ -886,7 +886,13 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
         </div>
       ) : null}
 
-      <div className={classes.composer}>
+      <div
+        className={classes.composer}
+        onKeyDown={(e) => {
+          // Escape cancels a recording only from the composer, and only when it is recording.
+          if (e.key === "Escape" && voice.recorder.escape()) e.preventDefault();
+        }}
+      >
         <div className={classes.composerInner}>
           {error ? (
             <Alert color="red" variant="light" p="xs" radius="md">
@@ -905,7 +911,7 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
           ) : null}
           <VoiceStatus
             state={voice.recorder.state}
-            transcribing={voice.transcribing}
+            stage={voice.stage}
             notice={voice.notice}
             onCancel={() => voice.recorder.cancel()}
             onSkip={() => voice.skip()}
@@ -937,7 +943,7 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
             </Tooltip>
             <VoiceButton
               state={voice.recorder.state}
-              transcribing={voice.transcribing}
+              transcribing={voice.stage !== "idle"}
               onStart={() => void voice.start()}
               onStop={() => voice.recorder.stop()}
             />

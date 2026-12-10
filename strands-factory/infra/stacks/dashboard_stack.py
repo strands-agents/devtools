@@ -100,6 +100,7 @@ class DashboardStack(Stack):
         self._schedules_enabled = schedules_enabled
         self._schedules_cap = schedules_cap_environment(schedules_max_active)
         self._voice_env = voice_environment(naming, voice_languages or [])
+        self._cr_logs: logs.LogGroup | None = None
         self._actions = actions
         # Chat attachments go from the browser straight to this bucket (presigned POST).
         self._upload_origin = f"https://{naming.session_bucket(self.account)}.s3.{self.region}.amazonaws.com"
@@ -468,10 +469,15 @@ class DashboardStack(Stack):
             session_bucket, naming, self.region, self.account, write=True
         ):
             fn.add_to_role_policy(statement)
-        # Voice messages (/api/chat/transcribe): Amazon Transcribe jobs over those uploads.
+        # Voice messages (/api/chat/transcribe): Amazon Transcribe jobs over those uploads. Transcribe
+        # takes the output key as a key ARN, not the alias.
+        key_arn = self._session_key_arn(naming)
+        fn.add_environment("STRANDLY_UPLOAD_KMS_KEY_ARN", key_arn)
         for name, value in self._voice_env.items():
             fn.add_environment(name, value)
-        for statement in voice_transcription_statements(session_bucket, naming, self.region, self.account):
+        for statement in voice_transcription_statements(
+            session_bucket, naming, self.region, self.account, key_arn
+        ):
             fn.add_to_role_policy(statement)
 
         # Chat is gated on a deployed runtime arn: when provided, the read Lambda may also invoke
@@ -564,6 +570,40 @@ class DashboardStack(Stack):
             self._actions_api(http_api, runtime_arn, sdk_layer, self._actions)
         return http_api
 
+    def _session_key_arn(self, naming: Naming) -> str:
+        """The session key's ARN, looked up by its alias at deploy time (``DescribeKey``).
+
+        The Data stack owns the key; a lookup instead of an import keeps Data free of exports, like
+        the by-name table references. The key never changes under its alias, so the value is stable.
+        """
+        lookup = cr.AwsSdkCall(
+            service="KMS", action="describeKey", parameters={"KeyId": naming.session_key_alias},
+            physical_resource_id=cr.PhysicalResourceId.of(f"{naming.session_key_alias}-arn"),
+            output_paths=["KeyMetadata.Arn"],
+        )
+        key = cr.AwsCustomResource(
+            self,
+            "SessionKeyArnLookup",
+            on_create=lookup,
+            on_update=lookup,
+            policy=cr.AwsCustomResourcePolicy.from_statements([
+                iam.PolicyStatement(
+                    actions=["kms:DescribeKey"],
+                    resources=[f"arn:aws:kms:{self.region}:{self.account}:key/*"],
+                    conditions={"ForAnyValue:StringEquals": {"kms:ResourceAliases": naming.session_key_alias}},
+                ),
+            ]),
+            install_latest_aws_sdk=False,
+            log_group=self._custom_resource_logs(),
+        )
+        return key.get_response_field("KeyMetadata.Arn")
+
+    def _custom_resource_logs(self) -> logs.LogGroup:
+        # The stack's AwsCustomResources share one provider function, so they share its log group.
+        if self._cr_logs is None:
+            self._cr_logs = bounded_log_group(self, "UploadCorsLogGroup")
+        return self._cr_logs
+
     def _upload_cors(self, bucket: str, origins: list[str]) -> None:
         """The session bucket's CORS rule: the portal may POST a presigned upload, nothing else.
 
@@ -602,7 +642,7 @@ class DashboardStack(Stack):
                 iam.PolicyStatement(actions=["s3:PutBucketCORS"], resources=[bucket_arn]),
             ]),
             install_latest_aws_sdk=False,
-            log_group=bounded_log_group(self, "UploadCorsLogGroup"),
+            log_group=self._custom_resource_logs(),
         )
 
     def _actions_api(
