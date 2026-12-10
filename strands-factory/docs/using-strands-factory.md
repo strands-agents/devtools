@@ -89,19 +89,7 @@ To give the agent files with your message, drop them on the chat, pick them with
 | Files in one message | 10 |
 | Total size of one message's files | 25 MB |
 
-The agent finds each file in its sandbox at `/mnt/workspace/uploads/<upload id>/<file name>`, and the turn tells it each file's name, size, type, and path. Before the agent starts, the sandbox downloads each file from the session bucket with one command. The chat shows **Copying N attached files into the sandbox…** meanwhile, **Stop** ends the copy, and a new message takes the files not yet copied into its own turn. The agent reads files with its own tools; only images go into the prompt (see below). The message whose turn copied the files keeps a line with their paths, so later turns can find them again. A file that does not reach the sandbox is named in the turn, and the agent tells you. Characters in a file name that are unsafe in a path become `_`. Attachments are kept like the rest of the session ([What a deployment stores](security.md#what-a-deployment-stores)).
-
-The agent also sees PNG, JPEG, GIF, and WebP images directly, without a tool call: the runtime adds each image within these limits to your message.
-
-| Image limit | Value |
-|---|---|
-| Size of one image | 3.75 MB |
-| Width or height of one image | 8,000 px |
-| Total size of one message's images | 7.5 MB |
-| Images in one conversation, including images that tools return | 20 |
-| Total size of a conversation's images | 10 MB |
-
-The first two rows are Amazon Bedrock's limits; the deployment sets the rest so that every model call stays within the provider's request limits. An image over a limit, or whose contents do not match its type, still reaches the sandbox, and the turn tells the agent why the model did not see it. An image stays in your message, so every later model call in the session sends it again and pays for its input tokens.
+The agent finds each file in its sandbox at `/mnt/workspace/uploads/<upload id>/<file name>`, and the turn tells it each file's name, size, type, and path. The sandbox downloads the files while the agent starts, and the agent's first sandbox command waits until they arrive. A turn that a new message supersedes before it starts hands its files to that message's turn. The agent reads the files with its own tools; they do not go into the prompt. The message whose turn copied the files keeps a line with their paths, so later turns can find them again. A file that does not reach the sandbox is named in the turn, and the agent tells you. Characters in a file name that are unsafe in a path become `_`. Attachments are kept like the rest of the session ([What a deployment stores](security.md#what-a-deployment-stores)).
 
 ### Send a voice message
 

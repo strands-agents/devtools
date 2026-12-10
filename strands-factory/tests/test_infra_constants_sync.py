@@ -302,10 +302,9 @@ def test_sandbox_entrypoint_mirrors_the_git_credential_protocol():
         ("GIT_CREDENTIAL_KEY", constants.SANDBOX_GIT_CREDENTIAL_KEY),
         ("GIT_CREDENTIAL_STATUS_KEY", constants.SANDBOX_GIT_CREDENTIAL_STATUS_KEY),
         ("GIT_CREDENTIAL_WRITTEN", constants.SANDBOX_GIT_CREDENTIAL_WRITTEN),
-        ("DOWNLOAD_URLS_KEY", constants.SANDBOX_DOWNLOAD_URLS_KEY),
-        ("DOWNLOAD_URLS_STATUS_KEY", constants.SANDBOX_DOWNLOAD_URLS_STATUS_KEY),
-        ("DOWNLOAD_URLS_STAGED", constants.SANDBOX_DOWNLOAD_URLS_STAGED),
-        ("DOWNLOAD_CONFIG_DIR", constants.SANDBOX_DOWNLOAD_CONFIG_DIR),
+        ("DOWNLOADS_KEY", constants.SANDBOX_DOWNLOADS_KEY),
+        ("DOWNLOADS_STATUS_KEY", constants.SANDBOX_DOWNLOADS_STATUS_KEY),
+        ("DOWNLOAD_OK", constants.SANDBOX_DOWNLOAD_OK),
     ):
         assert found.get(name) == expected, (
             f"sandbox_main.py {name}={found.get(name)!r} drifted from {expected!r}; the harness would "

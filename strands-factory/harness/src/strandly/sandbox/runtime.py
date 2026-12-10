@@ -23,7 +23,6 @@ import json
 import logging
 import os
 import random
-import re
 import shlex
 import threading
 import time
@@ -48,13 +47,9 @@ from strandly.core.constants import (
     SANDBOX_COMMAND_TIMEOUT_DEFAULT,
     SANDBOX_COMMAND_TIMEOUT_MAX,
     SANDBOX_COMMAND_TIMEOUT_MIN,
-    SANDBOX_DOWNLOAD_ATTEMPT_SECONDS,
-    SANDBOX_DOWNLOAD_CONFIG_DIR,
-    SANDBOX_DOWNLOAD_RETRY_SECONDS,
-    SANDBOX_DOWNLOAD_TIMEOUT_SECONDS,
-    SANDBOX_DOWNLOAD_URLS_KEY,
-    SANDBOX_DOWNLOAD_URLS_STAGED,
-    SANDBOX_DOWNLOAD_URLS_STATUS_KEY,
+    SANDBOX_DOWNLOAD_OK,
+    SANDBOX_DOWNLOADS_KEY,
+    SANDBOX_DOWNLOADS_STATUS_KEY,
     SANDBOX_GIT_COMMIT_EMAIL,
     SANDBOX_GIT_COMMIT_NAME,
     SANDBOX_GIT_CREDENTIAL_KEY,
@@ -568,6 +563,22 @@ def _error_code(error: BaseException) -> str:
     return type(error).__name__
 
 
+#: A download's reason when the sandbox answered without any download status.
+SANDBOX_OUTDATED = (
+    "the sandbox image is older than the runtime: redeploy the Sandbox stack or start a new session"
+)
+
+
+def _download_status(entry: object) -> str:
+    """One file's status from the sandbox's answer: ``"ok"``, or a short reason (data from another process)."""
+    status = entry.get("status") if isinstance(entry, dict) else None
+    if status == SANDBOX_DOWNLOAD_OK:
+        return status
+    if status == "failed: HTTP 404":
+        return "the upload was not found (it never finished, or it expired)"
+    return str(status)[:120].removeprefix("failed: ") if isinstance(status, str) else "the sandbox gave no status"
+
+
 def _sleep(seconds: float) -> None:
     """``time.sleep``, behind a seam so tests can skip retry delays without patching ``time``."""
     time.sleep(seconds)
@@ -892,6 +903,12 @@ class RuntimeSandbox(PosixShellSandbox):
         # so no internal call (skills push, environment probe) can swallow one.
         self._notices: list[str] = []
         self._notices_lock = threading.Lock()
+        # Attachment downloads in flight (:meth:`start_downloads`), which the next command waits for;
+        # and a cold session's, carried by its wake (keyed by ``id`` of the list) with the answers.
+        self._downloads: list[concurrent.futures.Future[dict[str, str]]] = []
+        self._downloads_lock = threading.Lock()
+        self._wake_downloads: list[dict[str, Any]] | None = None
+        self._wake_download_answers: dict[int, Any] = {}
         # Consecutive commands that failed on storage (ENOSPC / EIO), and the lock that makes one
         # caller — not every concurrent subagent — run the recovery.
         self._storage_strikes = 0
@@ -1071,10 +1088,18 @@ class RuntimeSandbox(PosixShellSandbox):
         not on the persistent mount, so a session whose instance was stopped and started again needs it
         written again.
         """
-        payload = dict(WAKE_PAYLOAD)
+        payload: dict[str, Any] = dict(WAKE_PAYLOAD)
         if self._github_token:
             payload[SANDBOX_GIT_CREDENTIAL_KEY] = self._github_token
-        self._note_wake_response(self._invoke_entrypoint(payload))
+        with self._downloads_lock:
+            downloads, self._wake_downloads = self._wake_downloads, None
+        if downloads:
+            payload[SANDBOX_DOWNLOADS_KEY] = downloads
+        raw = self._invoke_entrypoint(payload)
+        if downloads:
+            with self._downloads_lock:
+                self._wake_download_answers[id(downloads)] = raw
+        self._note_wake_response(raw)
 
     def _invoke_entrypoint(self, payload: dict[str, Any]) -> Any:
         """Send ``payload`` to this session's ``sandbox_main.py`` (blocking) and return its answer's bytes.
@@ -2368,6 +2393,7 @@ class RuntimeSandbox(PosixShellSandbox):
             )
         )
         try:
+            await self._await_downloads(cancel_signal)
             # The generation this command is readied in; a send in any other one is refused.
             while True:
                 generation = self._restart_generation
@@ -2772,32 +2798,75 @@ class RuntimeSandbox(PosixShellSandbox):
                     self._error_context(),
                 )
 
-    async def stage_download_urls(self, urls: list[str]) -> list[str]:
-        """Hand presigned URLs to the sandbox in an invoke payload, which the service does not log.
+    def start_downloads(self, files: list[dict[str, Any]]) -> concurrent.futures.Future[dict[str, str]]:
+        """Download ``files`` (``{name, url, path, size}``) into the sandbox, in a background thread.
 
-        A command's text is logged, so :meth:`download` names only the returned token for each URL.
-
-        Raises:
-            OSError: If the turn is cancelled first or the sandbox does not confirm it staged them.
+        The URLs travel in an invoke payload, never a (logged) command: with the wake on a cold
+        session, so both are one call, without running the first-use hooks. The next command waits
+        for this. A file that fails is reported to the model as a notice. Resolves to
+        ``{path: "ok" | reason}``.
         """
-        tokens = [uuid.uuid4().hex for _ in urls]
+        future: concurrent.futures.Future[dict[str, str]] = concurrent.futures.Future()
+        with self._downloads_lock:
+            self._downloads.append(future)
+
+        def run() -> None:
+            try:
+                future.set_result(self._download_sync(files))
+            except BaseException as e:  # noqa: BLE001 - surfaced to whoever awaits the future
+                future.set_exception(e)
+
+        threading.Thread(target=run, name="strandly-sandbox-downloads", daemon=True).start()
+        return future
+
+    def _download_sync(self, files: list[dict[str, Any]]) -> dict[str, str]:
+        """:meth:`start_downloads`' work. **Worker thread.**"""
+        started = time.monotonic()
+        items = [{"token": uuid.uuid4().hex, **{k: f[k] for k in ("url", "path", "size")}} for f in files]
         try:
-            await self._ensure_ready(_COMMAND_CANCEL_SIGNAL.get() or self._cancel_signal)
-        except _CommandCancelled:
-            raise OSError("cancelled before the downloads were staged") from None
-        payload = {"action": "stageDownloads", SANDBOX_DOWNLOAD_URLS_KEY: dict(zip(tokens, urls, strict=True))}
-        raw = await asyncio.to_thread(self._stage_sync, payload)
-        try:
-            answer = json.loads(raw) if raw else None
-        except (TypeError, ValueError, UnicodeDecodeError):
-            answer = None
-        status = answer.get(SANDBOX_DOWNLOAD_URLS_STATUS_KEY) if isinstance(answer, dict) else None
-        if status != SANDBOX_DOWNLOAD_URLS_STAGED:
-            raise OSError(
-                f"the sandbox did not stage the downloads (status={str(status)[:60]!r}) "
-                f"{self._error_context()}; is the sandbox image built from the current Dockerfile.sandbox?"
+            self._check_circuit()
+            raw: Any = None
+            if not self._ready:
+                with self._downloads_lock:
+                    if self._wake_downloads is None:
+                        self._wake_downloads = items
+                try:
+                    self._prepare_once_sync()
+                finally:
+                    with self._downloads_lock:
+                        if self._wake_downloads is items:
+                            self._wake_downloads = None
+                        raw = self._wake_download_answers.pop(id(items), None)
+            if raw is None:
+                raw = self._stage_sync({"action": "download", SANDBOX_DOWNLOADS_KEY: items})
+            self._bump_ttl()
+            try:
+                answer = json.loads(raw) if raw else None
+            except (TypeError, ValueError, UnicodeDecodeError):
+                answer = None
+            statuses = answer.get(SANDBOX_DOWNLOADS_STATUS_KEY) if isinstance(answer, dict) else None
+            if not isinstance(statuses, dict):
+                reasons = {i["token"]: SANDBOX_OUTDATED for i in items}
+            else:
+                reasons = {i["token"]: _download_status(statuses.get(i["token"])) for i in items}
+        except Exception as e:  # noqa: BLE001 - every file is reported instead
+            logger.warning("attachment downloads failed %s", self._error_context(), exc_info=True)
+            reasons = {i["token"]: f"the sandbox was unavailable ({_error_code(e)})" for i in items}
+        results = {i["path"]: reasons[i["token"]] for i in items}
+        for f in files:
+            logger.info("attachment download: path=%s bytes=%d status=%s", f["path"], f["size"], results[f["path"]])
+        logger.info("attachment downloads: files=%d of %d seconds=%.2f %s",
+                    sum(r == SANDBOX_DOWNLOAD_OK for r in results.values()), len(files),
+                    time.monotonic() - started, self._error_context())
+        failed = [f for f in files if results[f["path"]] != SANDBOX_DOWNLOAD_OK]
+        if failed:
+            self._add_notice(
+                "These attached files did not arrive in the sandbox: "
+                + "; ".join(f"{json.dumps(f['name'], ensure_ascii=False)} at {json.dumps(f['path'], ensure_ascii=False)}: "
+                            f"{results[f['path']]}" for f in failed)
+                + ". Tell the user; they can attach them again."
             )
-        return tokens
+        return results
 
     def _stage_sync(self, payload: dict[str, Any]) -> Any:
         """:meth:`_invoke_entrypoint`, retried on throttling and conflicts. **Worker thread.**"""
@@ -2810,34 +2879,13 @@ class RuntimeSandbox(PosixShellSandbox):
                 _sleep(_backoff(attempt))
         return None
 
-    async def download(self, token: str, path: str, size: int) -> None:
-        """Fetch a URL staged by :meth:`stage_download_urls` to ``path`` in one command.
-
-        The file lands only if it is exactly ``size`` bytes; the staged URL is deleted either way.
-
-        Raises:
-            OSError: If the download fails or has the wrong size.
-        """
-        if not re.fullmatch(r"[0-9a-f]{32}", token):
-            raise ValueError("invalid download token")
-        quoted = shlex.quote(path)
-        part = shlex.quote(f"{path}.strandly-{uuid.uuid4().hex[:12]}.part")
-        command = (
-            f'cfg="$HOME/{SANDBOX_DOWNLOAD_CONFIG_DIR}/{token}.curlrc"; dest={quoted}; part={part}; '
-            """trap 'rm -f "$cfg" "$part"' EXIT; """
-            'mkdir -p "$(dirname "$dest")" && curl -fsS --proto =https --connect-timeout 10 --retry 2 '
-            f"--max-time {SANDBOX_DOWNLOAD_ATTEMPT_SECONDS} --retry-max-time {SANDBOX_DOWNLOAD_RETRY_SECONDS} "
-            f'--max-filesize {int(size)} -K "$cfg" -o "$part"; rc=$?; rm -f "$cfg"; '
-            'if [ $rc -ne 0 ]; then echo "download failed (exit $rc)" >&2; false; '
-            f'elif [ "$(wc -c < "$part")" -ne {int(size)} ]; then '
-            f'echo "downloaded $(wc -c < "$part") bytes, expected {int(size)}" >&2; false; '
-            'else mv "$part" "$dest"; fi'
-        )
-        result = await self.execute(command, timeout=SANDBOX_DOWNLOAD_TIMEOUT_SECONDS)
-        if result.exit_code != 0:
-            # curl's own messages name hosts, never the signed URL; strip any URL regardless.
-            detail = re.sub(r"https?://\S+", "<url>", result.stderr.strip()) or f"exit code {result.exit_code}"
-            raise OSError(f"Failed to download {path} {self._error_context()}: {detail}")
+    async def _await_downloads(self, cancel_signal: threading.Event | None) -> None:
+        """Wait for the attachment downloads in flight, so a command finds the files in place."""
+        with self._downloads_lock:
+            self._downloads = [f for f in self._downloads if not f.done()]
+            pending = list(self._downloads)
+        for future in pending:
+            await _wait_or_cancel(asyncio.wrap_future(future), cancel_signal)
 
     async def _write_step(self, path: str, what: str, command: str) -> None:
         """Run one step of :meth:`write_file`, raising ``OSError`` with real detail on failure."""

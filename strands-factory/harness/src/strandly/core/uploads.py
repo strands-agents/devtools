@@ -18,7 +18,7 @@ from typing import Any, TypeGuard
 ATTACHMENTS_KEY = "attachments"
 #: Session-bucket prefix every upload lives under: ``uploads/<session_id>/<upload_id>/<name>``.
 UPLOADS_PREFIX = "uploads"
-#: Limits per file and per message. The sandbox downloads each file with one command.
+#: Limits per file and per message.
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_ATTACHMENTS_PER_MESSAGE = 10
 MAX_ATTACHMENT_BYTES_PER_MESSAGE = 25 * 1024 * 1024
@@ -32,16 +32,6 @@ ATTACHED_NOTE_PREFIX = "[Attached files] "
 UPLOAD_URL_TTL_SECONDS = 600
 #: How long the presigned download the runtime hands the sandbox for one attachment stays valid.
 ATTACHMENT_URL_TTL_SECONDS = 300
-#: Images the model sees with the message: the formats both Bedrock and Anthropic take, and
-#: Bedrock's 3.75 MB and 8000 px per image. Every later call resends them, so a conversation holds
-#: at most 20 (above that, Anthropic lowers the size limit to 2000 px) and 10 MB of them (Bedrock
-#: takes 20 MB per request, and base64 adds a third).
-IMAGE_FORMATS = ("png", "jpeg", "gif", "webp")
-MAX_IMAGE_BYTES = 3_750_000
-MAX_IMAGE_SIDE_PX = 8000
-MAX_IMAGE_BYTES_PER_MESSAGE = 2 * MAX_IMAGE_BYTES
-MAX_IMAGES_IN_CONVERSATION = 20
-MAX_IMAGE_BYTES_IN_CONVERSATION = 10_000_000
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
 #: An attachment's ``source`` when it is the recording the message was dictated from.
 VOICE_SOURCE = "voice"
