@@ -91,6 +91,16 @@ To give the agent files with your message, drop them on the chat, pick them with
 
 The agent finds each file in its sandbox at `/mnt/workspace/uploads/<upload id>/<file name>`, and the turn tells it each file's name, size, type, and path. The runtime copies the files into the sandbox before the agent starts, about 30 KB per sandbox command, so a message with several megabytes of files can wait minutes for its first reply. The chat shows **Copying N attached files into the sandbox…** meanwhile, **Stop** ends the copy, and a new message takes the files not yet copied into its own turn. The agent reads the files with its own tools; they do not go into the prompt. The message whose turn copied the files keeps a line with their paths, so later turns can find them again. A file that does not reach the sandbox is named in the turn, and the agent tells you. Characters in a file name that are unsafe in a path become `_`. Attachments are kept like the rest of the session ([What a deployment stores](security.md#what-a-deployment-stores)).
 
+### Send a voice message
+
+To dictate a message, select the microphone button next to the paperclip and allow the browser to use your microphone. The line above the message box shows the recording time. Select the button again to stop, or **Cancel** to discard the recording. Escape also discards it while the focus is in the message area. A recording stops by itself after 5 minutes.
+
+The recording then uploads as an attachment, and Amazon Transcribe turns it into text; the line above the message box shows each step. The text goes into the message box after anything you already typed, so you can correct it before you select **Send**. **Send** stays off while you record and while the portal waits for the text; **Skip** stops the wait. When transcription fails or finds no speech, the recording stays attached and you type the message yourself.
+
+The agent receives the text as your message and the recording as an attached file, marked as the recording you dictated from, so it can check the audio when the text looks wrong. A recording counts against the [attachment limits](#attach-files). The portal records at most 5 minutes at 64 kbps. The server cannot check duration, only size: it transcribes no upload over 5 MB, which holds about 2 hours of low-bitrate audio sent through the API. Amazon Transcribe bills per second of audio, and any signed-in portal user can start jobs, with no cap on how many.
+
+Amazon Transcribe identifies the language of each recording among [the languages it supports](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html). To fix the language, or to limit the choice to a few, set [`voice_languages`](deploy.md#stack-switches). The portal records in the browser's own format: WebM in Chrome, Edge, and Firefox, and MP4 in Safari. A browser without `MediaRecorder` shows an error instead of recording.
+
 ## CLI
 
 The client CLI has the same commands for every deployment. Replace `strandly-example` with your deployment's command name.

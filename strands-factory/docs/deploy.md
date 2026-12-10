@@ -246,6 +246,7 @@ Set these in the profile's `context` or pass them with `-c key=value`.
 | `traces_sampler` | `always_on` | The agent's OpenTelemetry sampler (`OTEL_TRACES_SAMPLER`): `always_on`, `always_off`, `traceidratio`, or a `parentbased_` variant. See [Traces](operations.md#traces) |
 | `traces_sampler_arg` | unset | The sampled fraction (`OTEL_TRACES_SAMPLER_ARG`, `0` to `1`) that the `traceidratio` samplers need |
 | `actions_schedule_repositories` | unset | Comma-separated repositories whose workflow runs may create or change scheduled jobs |
+| `voice_languages` | unset (identify the language) | Comma-separated language codes, such as `en-US,de-DE`, for portal voice messages. One code fixes the language; several limit language identification to them. See [Send a voice message](using-strands-factory.md#send-a-voice-message) |
 | `dev_callbacks` | `true` when `env` is `dev`, else `false` | Adds `http://localhost:5173` and `http://localhost:5174` to the portal's sign-in redirects and the Dashboard API's CORS origins, so `npm run dev` can sign in against this deployment. See [Sign-in](security.md#sign-in) before you turn it on outside `dev` |
 
 ## Extend it

@@ -2,7 +2,9 @@
 
 A client asks the dashboard API for a presigned upload, sends the file straight to the session
 bucket under :func:`upload_key`, then names it in a chat message's ``attachments``. The runtime
-copies each one into the sandbox. Stdlib only: it ships with the dashboard Lambda.
+copies each one into the sandbox. A voice message is one such upload, an audio recording, which
+the dashboard API also has Amazon Transcribe turn into text. Stdlib only: it ships with the
+dashboard Lambda.
 """
 
 from __future__ import annotations
@@ -10,7 +12,7 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
-from typing import Any
+from typing import Any, TypeGuard
 
 #: Payload key of a chat message's attachments (dashboard body and runtime invoke payload alike).
 ATTACHMENTS_KEY = "attachments"
@@ -30,6 +32,27 @@ ATTACHED_NOTE_PREFIX = "[Attached files] "
 #: How long a presigned upload stays valid.
 UPLOAD_URL_TTL_SECONDS = 600
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
+#: An attachment's ``source`` when it is the recording the message was dictated from.
+VOICE_SOURCE = "voice"
+#: The longest recording the portal makes (at 64 kbps, ~2.4 MB). The server cannot measure duration:
+#: it transcribes at most :data:`MAX_VOICE_BYTES` per upload, a bound on size only (low-bitrate Opus
+#: fits about 2 hours in it). Transcribe bills per audio second, and the number of jobs is not capped.
+MAX_VOICE_SECONDS = 5 * 60
+MAX_VOICE_BYTES = 5 * 1024 * 1024
+#: Amazon Transcribe's transcript of a voice upload, next to it: ``uploads/<session>/<upload>/<this>``.
+TRANSCRIPT_NAME = "transcript.json"
+#: The audio types a voice upload may have, each with its Amazon Transcribe batch ``MediaFormat``.
+#: Browsers record ``audio/webm`` (Chrome, Firefox, Edge), ``audio/mp4`` (Safari) or ``audio/ogg``.
+VOICE_MEDIA_FORMATS = {
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "audio/mp4": "mp4",
+    "audio/x-m4a": "m4a",
+    "audio/mpeg": "mp3",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/flac": "flac",
+}
 
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 _SESSION_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}")
@@ -94,17 +117,27 @@ def upload_key(session_id: str, upload_id: str, name: str) -> str:
     return f"{session_upload_prefix(session_id)}{upload_id}/{name}"
 
 
+def is_upload_id(raw: Any) -> TypeGuard[str]:
+    """Whether ``raw`` is an upload id as the dashboard API mints them (32 hex digits)."""
+    return isinstance(raw, str) and _UPLOAD_ID.fullmatch(raw) is not None
+
+
+def transcript_key(session_id: str, upload_id: str) -> str:
+    """Where Amazon Transcribe writes a voice upload's transcript."""
+    return upload_key(session_id, upload_id, TRANSCRIPT_NAME)
+
+
 def check_attachment(item: Any, session_id: str) -> dict[str, Any]:
-    """One attachment, normalized to ``{uploadId, name, size, contentType, key}``.
+    """One attachment, normalized to ``{uploadId, name, size, contentType, key}`` (+ ``source``).
 
     Raises:
-        ValueError: If any field is malformed, over :data:`MAX_UPLOAD_BYTES`, or the key is not the
-            one :func:`upload_key` gives for this session.
+        ValueError: If any field is malformed, over :data:`MAX_UPLOAD_BYTES`, the key is not the
+            one :func:`upload_key` gives for this session, or a voice ``source`` is not audio.
     """
     if not isinstance(item, dict):
         raise ValueError("an attachment must be an object")
     upload_id = item.get("uploadId")
-    if not isinstance(upload_id, str) or not _UPLOAD_ID.fullmatch(upload_id):
+    if not is_upload_id(upload_id):
         raise ValueError("invalid 'uploadId'")
     name = item.get("name")
     if not isinstance(name, str) or sanitize_upload_name(name) != name:
@@ -115,8 +148,14 @@ def check_attachment(item: Any, session_id: str) -> dict[str, Any]:
     key = upload_key(session_id, upload_id, name)
     if item.get("key", key) != key:
         raise ValueError("attachment is outside this session's uploads")
-    return {"uploadId": upload_id, "name": name, "size": size,
-            "contentType": content_type_of(item.get("contentType")), "key": key}
+    checked = {"uploadId": upload_id, "name": name, "size": size,
+               "contentType": content_type_of(item.get("contentType")), "key": key}
+    source = item.get("source")
+    if source is not None:
+        if source != VOICE_SOURCE or checked["contentType"] not in VOICE_MEDIA_FORMATS:
+            raise ValueError(f"an attachment's 'source' may only be '{VOICE_SOURCE}', on audio")
+        checked["source"] = source
+    return checked
 
 
 def check_attachments(raw: Any, session_id: str) -> list[dict[str, Any]]:

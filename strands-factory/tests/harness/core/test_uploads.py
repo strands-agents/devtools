@@ -101,11 +101,30 @@ def test_check_attachment_normalizes_and_adds_the_key():
         {"contentType": "text/plain; x=y"},
         {"key": f"uploads/portal-bob/{UID}/a.txt"},
         {"key": f"uploads/{SID}/../portal-bob/{UID}/a.txt"},
+        {"source": "voice"},
+        {"source": "dictation", "contentType": "audio/webm"},
     ],
 )
 def test_check_attachment_refuses(over):
     with pytest.raises(ValueError):
         check_attachment(_item(**over), SID)
+
+
+def test_voice_limits_and_types():
+    assert uploads.MAX_VOICE_SECONDS == 300
+    assert uploads.MAX_VOICE_BYTES == 5 * 1024 * 1024 < uploads.MAX_UPLOAD_BYTES
+    # What browsers' MediaRecorder produces, each mapped to an Amazon Transcribe batch MediaFormat.
+    assert {uploads.VOICE_MEDIA_FORMATS[t] for t in ("audio/webm", "audio/mp4", "audio/ogg")} == {"webm", "mp4", "ogg"}
+    assert set(uploads.VOICE_MEDIA_FORMATS.values()) <= {"mp3", "mp4", "wav", "flac", "ogg", "amr", "webm", "m4a"}
+    assert all(content_type_of(t) == t for t in uploads.VOICE_MEDIA_FORMATS)
+    assert uploads.transcript_key(SID, UID) == f"uploads/{SID}/{UID}/transcript.json"
+    assert uploads.is_upload_id(UID) and not uploads.is_upload_id(UID.upper()) and not uploads.is_upload_id(None)
+
+
+def test_a_voice_attachment_keeps_its_source():
+    voice = check_attachment(_item(name="voice.webm", contentType="audio/webm", source="voice"), SID)
+    assert voice["source"] == "voice"
+    assert "source" not in check_attachment(_item(), SID)
 
 
 def test_check_attachments_caps_count_total_and_repeats():

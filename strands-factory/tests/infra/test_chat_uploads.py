@@ -67,7 +67,7 @@ def test_uploads_expire_with_the_session_data():
 
 
 def test_the_bucket_cors_rule_names_the_portal_origin_only(dashboard: Template):
-    (cors,) = dashboard.find_resources("Custom::AWS").values()
+    (cors,) = [r for r in dashboard.find_resources("Custom::AWS").values() if "putBucketCors" in json.dumps(r)]
     create = json.dumps(cors["Properties"]["Create"])
     assert "putBucketCors" in create and _BUCKET in create
     assert "PortalDistribution" in create  # the origin is the portal's own distribution
