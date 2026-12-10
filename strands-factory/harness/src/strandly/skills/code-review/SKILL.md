@@ -101,10 +101,13 @@ establish behavior outside their tested conditions.
 
 If the delta since your last review only fixes findings you filed, review it yourself — no fan-out.
 Verify each fix against the diff, re-run any repro, and attack the fix itself (a fix that trades one
-bug for another is the common failure). Lead the post with the status of previous findings (fixed /
-fixed-but-introduced-X / still open / withdrawn). For each thread *you* opened whose fix you
-verified, reply one line and `resolveReviewThread` it — leave still-open, withdrawn, and
-human-opened threads alone. New behaviour, a touched public surface, or ~300+ lines → full pipeline.
+bug for another is the common failure). Lead the post with the status of previous findings, marked
+by status, not by their old tier: ✅ fixed, ⚠️ fixed but introduced X, 🔴/🟡 still open (the tier
+stays only while the finding is open), ↩️ withdrawn. Never put 🔴 or 🟡 on a finding that is no
+longer open: a reader skimming the markers must see only what still needs work. For each thread
+*you* opened whose fix you verified, reply one line and `resolveReviewThread` it — leave
+still-open, withdrawn, and human-opened threads alone. New behaviour, a touched public surface, or
+~300+ lines → full pipeline.
 
 ## What we care about
 
