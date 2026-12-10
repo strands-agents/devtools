@@ -23,7 +23,8 @@ Verify with tools: transcript `subagent` calls, the posted review, one finding c
 - Behavioral reviews (runtime-protecting test changes too) cover affected-package suites,
   boundaries, failures, sequences and counted stability/concurrency runs. Claims stay within what
   ran; user limits, blocked checks and untested configurations are stated.
-- Updates don't re-nag; a fixes-only follow-up leads with previous-finding status.
+- Updates don't re-nag; a fixes-only follow-up leads with previous-finding status, marked by status
+  (✅ fixed), never with 🔴/🟡 on a finding that is no longer open.
 - Posting to a repo the agent doesn't own was confirmed first.
 - Exactly one valid `work-product` block last: `kind: "review"`, posted and suppressed findings,
   `evidence_ledger`.
