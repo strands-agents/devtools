@@ -201,8 +201,9 @@ def test_runtime_invoker_puts_attachments_on_the_payload():
 
 def test_the_runtimes_attached_files_line_renders_as_context_not_the_users_words():
     note = f'[Attached files] ["/mnt/workspace/uploads/{UID}/a.txt"]'
-    parsed = handler._parse_content([{"text": "read this"}, {"text": note}])
+    parsed = handler._parse_content([{"text": "read this"}, {"text": note}], "user")
     assert parsed["text"] == "read this"
     assert parsed["blocks"][1] == {"kind": "context", "source": "attachments", "text": note}
     # A message that only starts with the prefix is the user's own text.
-    assert handler._parse_content([{"text": note}])["text"] == note
+    assert handler._parse_content([{"text": note}], "user")["text"] == note
+    assert handler._parse_content([{"text": "x"}, {"text": note}], "assistant")["text"].endswith(note)

@@ -879,7 +879,7 @@ def _tool_use_id(block: dict[str, Any]) -> dict[str, str]:
     return {"id": str(tid)} if isinstance(tid, (str, int)) and str(tid) else {}
 
 
-def _parse_content(content: Any) -> dict[str, Any]:
+def _parse_content(content: Any, role: str = "") -> dict[str, Any]:
     """An SDK message's ``content`` list → ``{text, blocks, tools, tool_results}``.
 
     ``blocks`` is the content IN ITS ORIGINAL ORDER — each text block, each ``toolUse`` (name +
@@ -897,7 +897,8 @@ def _parse_content(content: Any) -> dict[str, Any]:
         if not isinstance(b, dict):
             continue
         # The runtime's line of attached-file paths on a stored ask (never its first block).
-        if blocks and isinstance(b.get("text"), str) and b["text"].startswith(ATTACHED_NOTE_PREFIX):
+        if (role == "user" and blocks and isinstance(b.get("text"), str)
+                and b["text"].startswith(ATTACHED_NOTE_PREFIX)):
             blocks.append({"kind": "context", "source": "attachments", "text": _clip(b["text"], _TOOL_RESULT_LIMIT) or ""})
         elif "text" in b:
             blocks.append({"kind": "text", "text": str(b["text"] if b["text"] is not None else "")})
@@ -947,7 +948,7 @@ def _store_messages(
     for identity, message, ts in items:
         role = str(message.get("role") or "").lower()
         try:
-            parsed = _parse_content(message.get("content"))
+            parsed = _parse_content(message.get("content"), role)
         except TypeError:
             continue
         text = parsed["text"]
