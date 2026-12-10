@@ -18,6 +18,12 @@ Routes (behind an API Gateway HTTP API with a Cognito JWT authorizer):
                                answers the new message with the whole conversation in view.
                                ``{"action": "cancel"}`` instead of ``message`` stops the session's
                                in-flight run.
+    POST /api/chat/uploads     presign one chat attachment: ``{session_id, name, size, contentType}``
+                               → ``{uploadId, name, key, url, fields, ...}``. The client POSTs the
+                               file to ``url`` with ``fields``, then lists ``{uploadId, name, size,
+                               contentType}`` in the chat launch's ``attachments`` (limits in
+                               ``strandly.core.uploads``). Verified Cognito users only; 503 without
+                               ``STRANDLY_SESSION_BUCKET`` + ``STRANDLY_UPLOAD_KMS_KEY``
     GET  /api/chat             poll a launched run by ``task_id`` + ``session_id``; an optional
                                ``since`` cursor also returns the run's live events from that
                                sequence on (incremental streaming for the session page).
@@ -58,6 +64,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -87,6 +94,16 @@ from strandly.core.session_ids import (
 )
 from strandly.core.session_ids import (
     store_session_id as _store_session_id,  # noqa: F401 — compatibility
+)
+from strandly.core.uploads import (
+    ATTACHED_NOTE_PREFIX,
+    ATTACHMENTS_KEY,
+    MAX_UPLOAD_BYTES,
+    UPLOAD_URL_TTL_SECONDS,
+    check_attachments,
+    content_type_of,
+    sanitize_upload_name,
+    upload_key,
 )
 from strandly.ops.people import (
     PEOPLE_TABLE_ENV,
@@ -527,6 +544,7 @@ class RuntimeInvoker:
         portal_issuer: str | None = None,
         person: dict[str, Any] | None = None,
         model: tuple[str | None, str | None] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Start a fire-and-forget chat turn on the session; returns ``{status, taskId}``.
 
@@ -548,6 +566,9 @@ class RuntimeInvoker:
         ``model`` is the ``(model, effort)`` the user chose for this turn (:func:`_chat_model`),
         each forwarded as ``model`` / ``effort`` when set; ``None`` runs the deployment's default.
 
+        ``attachments`` are the message's checked uploads (:func:`check_attachments`), forwarded as
+        the payload's ``attachments``; the runtime copies them into the sandbox.
+
         ``invocation_context`` is the caller's ambient UI state — what the human is currently
         viewing in the portal (issue/PR of the triage/review pane) — forwarded as the payload's
         ``invocationContext`` key. The runtime injects it per turn as a labeled block; it gates
@@ -565,6 +586,8 @@ class RuntimeInvoker:
             payload["portalIssuer"] = portal_issuer
         if person:
             payload.update(person)
+        if attachments:
+            payload[ATTACHMENTS_KEY] = attachments
         if model is not None:
             for key, value in zip((CHAT_MODEL_KEY, CHAT_EFFORT_KEY), model, strict=True):
                 if value is not None:
@@ -856,15 +879,15 @@ def _tool_use_id(block: dict[str, Any]) -> dict[str, str]:
     return {"id": str(tid)} if isinstance(tid, (str, int)) and str(tid) else {}
 
 
-def _parse_content(content: Any) -> dict[str, Any]:
+def _parse_content(content: Any, role: str = "") -> dict[str, Any]:
     """An SDK message's ``content`` list → ``{text, blocks, tools, tool_results}``.
 
     ``blocks`` is the content IN ITS ORIGINAL ORDER — each text block, each ``toolUse`` (name +
     clipped input) and each ``toolResult`` (status + clipped output) as ``{"kind": "text" | "tool" |
     "result", ...}`` — so a transcript renders the message exactly as the model produced it.
     ``text`` (the text blocks joined), ``tools`` and ``tool_results`` are the same content split by
-    kind, for flat renderers. Text the agent added to a turn (an SDK ``injected`` block, or a
-    ``summary`` of earlier history) is a ``"context"`` block with its ``source``, only in ``blocks``,
+    kind, for flat renderers. Text the agent added to a turn (an SDK ``injected`` block, a
+    ``summary`` of earlier history, or the runtime's attached-files line) is a ``"context"`` block with its ``source``, only in ``blocks``,
     so it never reads as the user's or the model's words. Raises ``TypeError`` for a non-list so
     callers can treat a malformed message uniformly."""
     if not isinstance(content, list):
@@ -873,7 +896,11 @@ def _parse_content(content: Any) -> dict[str, Any]:
     for b in content:
         if not isinstance(b, dict):
             continue
-        if "text" in b:
+        # The runtime's line of attached-file paths on a stored ask (never its first block).
+        if (role == "user" and blocks and isinstance(b.get("text"), str)
+                and b["text"].startswith(ATTACHED_NOTE_PREFIX)):
+            blocks.append({"kind": "context", "source": "attachments", "text": _clip(b["text"], _TOOL_RESULT_LIMIT) or ""})
+        elif "text" in b:
             blocks.append({"kind": "text", "text": str(b["text"] if b["text"] is not None else "")})
         elif isinstance(b.get("injected"), dict):
             source = str(b["injected"].get("source") or "")
@@ -921,7 +948,7 @@ def _store_messages(
     for identity, message, ts in items:
         role = str(message.get("role") or "").lower()
         try:
-            parsed = _parse_content(message.get("content"))
+            parsed = _parse_content(message.get("content"), role)
         except TypeError:
             continue
         text = parsed["text"]
@@ -1381,6 +1408,10 @@ def _chat(event: dict[str, Any], method: str, invoker: RuntimeInvoker | None,
             model = _chat_model(body)
         except ValueError as exc:
             return 400, {"error": str(exc)}
+        try:
+            attachments = check_attachments(body.get(ATTACHMENTS_KEY), session_id)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
         invocation_context = _invocation_context(body)
         user, issuer = _portal_identity(event)
         person = person_fields(event, people)
@@ -1396,6 +1427,7 @@ def _chat(event: dict[str, Any], method: str, invoker: RuntimeInvoker | None,
             **({"person": person} if person else {}),
             **({"portal_user": user, "portal_issuer": issuer} if user and issuer else {}),
             **({"model": model} if model is not None else {}),
+            **({"attachments": attachments} if attachments else {}),
         )
         # The runtime refuses a model choice its harness cannot build in a 200 body (AgentCore
         # hides a 4xx body); it is the caller's error, so it is ours to answer as a 400.
@@ -1423,6 +1455,83 @@ def _chat(event: dict[str, Any], method: str, invoker: RuntimeInvoker | None,
                 since = None
         return 200, invoker.poll(session_id, task_id, since=since)
     return 405, {"error": "method not allowed"}
+
+
+class UploadSigner:
+    """Presigns one chat attachment's S3 POST into the session bucket.
+
+    The POST policy pins the exact key, the content type, the byte length, and SSE-KMS with the
+    session key, so the browser can store only the file it described, only where it was told.
+    """
+
+    def __init__(self, bucket: str, kms_key: str, region: str | None, *, client: Any | None = None):
+        self._bucket = bucket
+        self._kms_key = kms_key
+        self._region = region
+        self._client = client
+
+    def client(self) -> Any:
+        if self._client is None:
+            import boto3
+            from botocore.config import Config as BotocoreConfig
+
+            # The regional virtual-hosted endpoint: the URL the portal's CSP and the bucket's
+            # CORS rule expect (infra/stacks/dashboard_stack.py).
+            self._client = boto3.client(
+                "s3", region_name=self._region,
+                endpoint_url=f"https://s3.{self._region}.amazonaws.com",
+                config=BotocoreConfig(signature_version="s3v4", s3={"addressing_style": "virtual"}),
+            )
+        return self._client
+
+    def presign(self, key: str, content_type: str, size: int) -> dict[str, Any]:
+        """``{url, fields}`` for a browser form POST of exactly ``size`` bytes to ``key``."""
+        fields = {
+            "Content-Type": content_type,
+            "x-amz-server-side-encryption": "aws:kms",
+            "x-amz-server-side-encryption-aws-kms-key-id": self._kms_key,
+        }
+        conditions: list[Any] = [{name: value} for name, value in fields.items()]
+        conditions.append(["content-length-range", size, size])
+        post = self.client().generate_presigned_post(
+            Bucket=self._bucket, Key=key, Fields=fields, Conditions=conditions,
+            ExpiresIn=UPLOAD_URL_TTL_SECONDS,
+        )
+        return {"url": post["url"], "fields": post["fields"]}
+
+
+def _upload(event: dict[str, Any], method: str, signer: UploadSigner | None) -> tuple[int, dict[str, Any]]:
+    """POST /api/chat/uploads: presign one attachment for a session the caller can chat on."""
+    if method != "POST":
+        return 405, {"error": "method not allowed"}
+    if signer is None:
+        return 503, {"error": "uploads not configured (STRANDLY_SESSION_BUCKET or STRANDLY_UPLOAD_KMS_KEY unset)"}
+    subject, _issuer = _portal_identity(event)
+    if not subject:
+        return 401, {"error": "verified access-token context required"}
+    try:
+        values = _session_values(_parse_body(event))
+        session_id = values.get("session_id", "")
+        if not session_id or session_id.startswith("acp-"):
+            raise ValueError("upload requires the 'session_id' of a portal chat")
+        raw_name = values.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError("upload requires a file 'name'")
+        size = values.get("size")
+        if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+            raise ValueError("upload requires the file's 'size' in bytes")
+        content_type = content_type_of(values.get("contentType"))
+        name = sanitize_upload_name(raw_name)
+        upload_id = uuid.uuid4().hex
+        key = upload_key(session_id, upload_id, name)
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+    if size > MAX_UPLOAD_BYTES:
+        return 413, {"error": f"files are limited to {MAX_UPLOAD_BYTES} bytes", "maxBytes": MAX_UPLOAD_BYTES}
+    post = signer.presign(key, content_type, size)
+    logger.info("presigned upload: sub=%s session_id=%s key=%s size=%d", subject, session_id, key, size)
+    return 200, {"uploadId": upload_id, "name": name, "size": size, "contentType": content_type,
+                 "key": key, "method": "POST", **post, "expiresIn": UPLOAD_URL_TTL_SECONDS}
 
 
 def _work_products(
@@ -1465,6 +1574,7 @@ def route(
     work_products: WorkProductReader | None = None,
     titles: SessionTitleStore | None = None,
     people: PeopleDirectory | None = None,
+    uploads: UploadSigner | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Pure router: (status_code, body) for an HTTP API v2 event. No AWS unless a reader is used."""
     http = (event.get("requestContext") or {}).get("http") or {}
@@ -1480,6 +1590,9 @@ def route(
             return _chat(event, method, invoker, people)
         except RuntimeStarting:
             return 504, dict(RUNTIME_STARTING)
+
+    if segments == ["api", "chat", "uploads"]:
+        return _upload(event, method, uploads)
 
     if segments == ["api", "workproducts"]:
         return _work_products(event, method, work_products)
@@ -1695,6 +1808,15 @@ def _build_transcript_reader() -> SessionStoreReader | None:
     return SessionStoreReader(bucket, os.environ.get("AWS_REGION"), fallback=_build_memory_reader())
 
 
+def _build_upload_signer() -> UploadSigner | None:
+    """The attachment presigner when the session bucket and its KMS key are wired, else ``None``."""
+    bucket = os.environ.get("STRANDLY_SESSION_BUCKET")
+    kms_key = os.environ.get("STRANDLY_UPLOAD_KMS_KEY")
+    if not bucket or not kms_key:
+        return None
+    return UploadSigner(bucket, kms_key, os.environ.get("AWS_REGION"))
+
+
 def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     """AWS Lambda entrypoint: route, then serialize to an HTTP API v2 proxy response."""
     try:
@@ -1706,6 +1828,7 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
             _build_work_product_reader(),
             _build_title_store(),
             _build_people(),
+            _build_upload_signer(),
         )
     finally:
         _report_unknown_payload_members()

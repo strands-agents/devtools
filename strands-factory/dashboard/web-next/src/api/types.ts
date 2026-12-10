@@ -9,6 +9,7 @@ import type { WorkProduct } from "../types/workProduct";
  *   - "tool_input"  — the call's COMPLETE arguments, keyed by the same `toolUseId`
  *   - "tool_result" — `data.status` + `data.content` (a list of `{text}` blocks)
  *   - "retry"       — a transient model error; the turn is being re-run
+ *   - "status"      — `text`: a runtime step before the agent's output (copying attachments)
  */
 export interface ChatEvent {
   kind: string;
@@ -101,6 +102,24 @@ export interface StartChatOptions {
   model?: string;
   /** This turn's harness effort, passed through; omitted runs the model's default effort. */
   effort?: string;
+  /** Files already uploaded with `createUpload` + `uploadFile`; the agent gets them in its sandbox. */
+  attachments?: ChatAttachment[];
+}
+
+/** One uploaded file a chat message carries (POST /api/chat `attachments`). */
+export interface ChatAttachment {
+  uploadId: string;
+  /** The server-sanitized file name: what the agent sees under `uploads/<uploadId>/`. */
+  name: string;
+  size: number;
+  contentType: string;
+}
+
+/** A presigned upload (POST /api/chat/uploads): form-POST `fields` + the file to `url`. */
+export interface UploadTicket extends ChatAttachment {
+  key: string;
+  url: string;
+  fields: Record<string, string>;
 }
 
 /** One run of a session as the ledger recorded it: which model and effort answered. */
@@ -161,6 +180,8 @@ export interface ChatMessage {
   noteFailed?: boolean;
   /** Panel-local identity so a caption can be updated after an async launch resolves. */
   id?: number;
+  /** Files this (user) message carried, shown as chips under it. */
+  attachments?: ChatAttachment[];
   /**
    * The server's stable message id (paginated GET /api/sessions/{id}) — what an older page is
    * deduplicated against when it is prepended. Absent on live-streamed bubbles and legacy loads.
@@ -403,6 +424,10 @@ export interface PortalApi {
   pollChat(taskId: string, sessionId: string, since?: number): Promise<ChatPoll>;
   /** Stop the session's in-flight turn (POST /api/chat `action: "cancel"`). */
   cancelChat(sessionId: string): Promise<{ status: string }>;
+  /** Presign one attachment for this session (POST /api/chat/uploads); 400/413 name what is wrong. */
+  createUpload(sessionId: string, file: { name: string; size: number; contentType: string }): Promise<UploadTicket>;
+  /** Send the file to its presigned URL, reporting progress as a 0..1 fraction. Rejects on failure or abort. */
+  uploadFile(ticket: UploadTicket, file: Blob, onProgress?: (fraction: number) => void, signal?: AbortSignal): Promise<void>;
   /**
    * The transcript PLUS the session's in-flight run (if any) in one read (GET /api/sessions/{id}) —
    * what AgentChat mounts on, so a session whose agent is mid-run attaches and streams instead of

@@ -399,7 +399,7 @@
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  padding: 4px 4px 4px 12px;
+  padding: 4px;
   border-radius: 24px;
   background: var(--portal-surface);
 }

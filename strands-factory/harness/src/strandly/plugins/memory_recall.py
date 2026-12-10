@@ -16,6 +16,8 @@ from strands.memory import MemorySearchOptions
 from strands.plugins import Plugin
 from strands.vended_plugins.context_injector import ContextInjector
 
+from strandly.core.uploads import ATTACHED_NOTE_PREFIX
+
 if TYPE_CHECKING:
     from strands.agent.agent import Agent
     from strands.memory import MemoryEntry, MemoryManager
@@ -52,7 +54,9 @@ class MemoryRecall(Plugin):
     async def _render(self, context: InjectionContext) -> str | None:
         """The ``<memory>`` block for the latest user message, or ``None`` when nothing matches."""
         ask = next((m for m in reversed(context.messages) if m["role"] == "user"), None)
-        query = "\n".join(b["text"] for b in ask["content"] if "text" in b).strip() if ask else ""
+        # The runtime's attached-files line is paths, not words to search on.
+        texts = [b["text"] for b in ask["content"] if "text" in b] if ask else []
+        query = "\n".join(t for t in texts if not t.startswith(ATTACHED_NOTE_PREFIX)).strip()
         if not query:
             return None
         options = MemorySearchOptions(max_search_results=self._max_entries)

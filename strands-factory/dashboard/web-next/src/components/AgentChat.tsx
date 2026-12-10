@@ -46,6 +46,8 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
 } from "react";
 import { ActionIcon, Alert, Badge, Loader, Text, Textarea, Tooltip, UnstyledButton } from "@mantine/core";
@@ -54,9 +56,11 @@ import {
   IconArrowUp,
   IconChevronDown,
   IconChevronRight,
+  IconPaperclip,
   IconPlayerStopFilled,
 } from "@tabler/icons-react";
 import type {
+  ChatAttachment,
   ChatEvent,
   ChatMessage,
   ChatPoll,
@@ -70,6 +74,9 @@ import { ApiError, CursorExpiredError } from "../api/errors";
 import { useUser } from "../auth/auth";
 import { relTime } from "../lib/format";
 import { getUserContext } from "../lib/userContext";
+import { attachmentsReady } from "../lib/attachments";
+import { useAttachments } from "../lib/useAttachments";
+import { ComposerAttachments, DropOverlay, SentAttachments } from "./Attachments";
 import {
   loadModelSelection,
   saveModelSelection,
@@ -233,6 +240,11 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
   const msgIdRef = useRef(0);
   const viewportRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Files for the next message: dropped on the chat, picked with the paperclip, or pasted.
+  const files = useAttachments(sessionId);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
   // The initial message is read when the transcript lands, and remembered per session so it goes
   // out once — a StrictMode remount or a prop re-render must not re-send it.
   const initialRef = useRef(initialMessage);
@@ -498,6 +510,7 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
    */
   async function streamTurn(taskId: string, gen: number, tail: boolean): Promise<void> {
     let live: LiveTurn = emptyTurn();
+    let phase: string | null = null; // a runtime status (copying attachments) shown until output arrives
     let turns = tail ? 1 : 0; // a tail join never saw the first turn_start — the next one IS a rollover
     let reuseTurn = false; // a transient retry's turn_start continues THIS turn (older runtimes name no reason)
     let joined = tail; // the live bubble holds only what arrived after we attached — caption it
@@ -546,6 +559,14 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
         say("Starting the next turn…");
         return;
       }
+      if (ev.kind === "status") {
+        // A runtime step before the agent's first output (copying attachments): it holds the status
+        // line until the agent shows something.
+        phase = ev.text || null;
+        if (phase) say(phase);
+        return;
+      }
+      if (ev.kind !== "turn_start" && ev.kind !== "done") phase = null;
       if (ev.kind === "retry") {
         // Transient model error, the model call re-runs: the partial draft is being re-generated.
         // (An older runtime re-ran the whole turn, whose turn_start continues this bubble.)
@@ -623,7 +644,7 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
       } else {
         unknownStreak = 0;
       }
-      say(`Agent is working — streaming live (${stStatus || "running"})…`);
+      say(phase ?? `Agent is working — streaming live (${stStatus || "running"})…`);
     }
     closeLive(
       live.text
@@ -635,12 +656,12 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
   // new run streams into this panel once the superseded one has closed.
   function send() {
     const text = input.trim();
-    if (!text) return;
+    if (!text || !attachmentsReady(files.pending)) return;
     setInput("");
-    void sendText(text);
+    void sendText(text, files.take());
   }
 
-  async function sendText(text: string) {
+  async function sendText(text: string, attachments: ChatAttachment[] = []) {
     if (!text) return;
     setError(null);
     const gen = genRef.current;
@@ -650,7 +671,13 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
     setPin({ pinned: true, unseen: false }); // your own message always scrolls into view
     setMessages((prev) => [
       ...prev,
-      { role: "user", text, id, note: midRun ? "sending — this replaces the turn in progress…" : "sending…" },
+      {
+        role: "user",
+        text,
+        id,
+        note: midRun ? "sending — this replaces the turn in progress…" : "sending…",
+        ...(attachments.length ? { attachments } : {}),
+      },
     ]);
 
     let launch;
@@ -668,6 +695,7 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
         triggerSource: "portal:chat",
         invocationContext: context,
         ...selectionForTurn(selection),
+        ...(attachments.length ? { attachments } : {}),
       });
     } catch (e) {
       if (genRef.current !== gen) return;
@@ -743,7 +771,39 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
   }
 
   const fill = layout === "fill";
-  const canSend = input.trim().length > 0 && !launching;
+  const canSend = input.trim().length > 0 && !launching && attachmentsReady(files.pending);
+  const uploading = files.pending.some((a) => a.status === "uploading");
+
+  // Drag and drop over the whole chat. Enter/leave fire for every child, so count the depth.
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
+  const onDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth.current += 1;
+    setDragging(true);
+  };
+  const onDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (hasFiles(e)) e.preventDefault();
+  };
+  const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragging(false);
+  };
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDragging(false);
+    files.add(Array.from(e.dataTransfer.files));
+  };
+  // Pasted files attach; a paste that also carries text (a copied document) stays text.
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = Array.from(e.clipboardData.files);
+    if (pasted.length === 0 || e.clipboardData.types.includes("text/plain")) return;
+    e.preventDefault();
+    files.add(pasted);
+  };
 
   const onComposerKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter sends, Shift+Enter inserts a newline. An IME composition's Enter is left alone.
@@ -754,7 +814,14 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
   };
 
   return (
-    <div className={`${classes.root} ${fill ? classes.fill : classes.panel}`}>
+    <div
+      className={`${classes.root} ${fill ? classes.fill : classes.panel}`}
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      {dragging ? <DropOverlay /> : null}
       {!fill ? (
         <div className={classes.panelHeader}>
           <Text size="sm" fw={600} className="truncate">
@@ -823,16 +890,51 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
               {status}
             </div>
           ) : null}
+          {files.notice ? (
+            <Alert color="orange" variant="light" p="xs" radius="md" role="alert">
+              {files.notice}
+            </Alert>
+          ) : null}
+          <ComposerAttachments items={files.pending} onRemove={(id) => files.remove(id)} />
           <div className={classes.inputRow}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                files.add(Array.from(e.currentTarget.files ?? []));
+                e.currentTarget.value = "";
+              }}
+            />
+            <Tooltip label="Attach files" withArrow>
+              <ActionIcon
+                size={40}
+                radius="xl"
+                variant="subtle"
+                color="gray"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Attach files"
+              >
+                <IconPaperclip size={18} />
+              </ActionIcon>
+            </Tooltip>
             <Textarea
               ref={textareaRef}
               className={classes.textarea}
               variant="unstyled"
-              placeholder={busy ? "Reply — it reaches the running agent at its next step…" : "Message Strandly…"}
+              placeholder={
+                busy
+                  ? "Reply — it reaches the running agent at its next step…"
+                  : files.pending.length
+                    ? "Say what to do with the files…"
+                    : "Message Strandly…"
+              }
               aria-label="Message"
               value={input}
               onChange={(e) => setInput(e.currentTarget.value)}
               onKeyDown={onComposerKey}
+              onPaste={onPaste}
               autosize
               minRows={1}
               maxRows={6}
@@ -860,7 +962,7 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
               onClick={send}
               disabled={!canSend}
               loading={launching}
-              aria-label="Send"
+              aria-label={uploading ? "Send (waiting for uploads)" : "Send"}
             >
               <IconArrowUp size={18} stroke={2.5} />
             </ActionIcon>
@@ -949,6 +1051,7 @@ const Message = memo(function Message({ message }: { message: ChatMessage }) {
           <Bubble text={message.text} isUser={isUser} failed={message.failed} />
         ) : null}
         {thinking ? <Dots /> : null}
+        {message.attachments?.length ? <SentAttachments items={message.attachments} /> : null}
       </div>
       {message.note ? (
         <div className={`${classes.caption} ${message.noteFailed ? classes.captionFailed : ""}`}>{message.note}</div>

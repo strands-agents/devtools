@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LiveApi } from "./client";
+import { LiveApi, presignedPost } from "./client";
 import { ApiError, CursorExpiredError, errorCode } from "./errors";
 import { MockApi, MOCK_TRANSCRIPT_LENGTH } from "./mock";
 import { MOCK_WORK_PRODUCTS } from "./fixtures";
@@ -318,5 +318,63 @@ describe("session titles", () => {
     await expect(mock.renameSession(first.session_id, "x".repeat(81))).rejects.toBeInstanceOf(ApiError);
     await expect(mock.renameSession(first.session_id, "")).resolves.toBeNull();
     expect((await mock.listSessions())[0].title).toBeNull();
+  });
+});
+
+describe("chat attachments", () => {
+  const ticket = {
+    uploadId: "a".repeat(32),
+    name: "a.txt",
+    size: 3,
+    contentType: "text/plain",
+    key: "uploads/s/aaa/a.txt",
+    url: "https://bucket.s3.us-west-2.amazonaws.com/",
+    fields: { key: "uploads/s/aaa/a.txt", policy: "p" },
+  };
+
+  it("presigns with the file's name, size and type", async () => {
+    const fetch = respond(ticket);
+    await api.createUpload("s", { name: "a.txt", size: 3, contentType: "text/plain" });
+    expect(url(fetch)).toBe("https://portal.test/api/chat/uploads");
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ session_id: "s", name: "a.txt", size: 3, contentType: "text/plain" });
+  });
+
+  it("sends a message's attachments, and none when it has none", async () => {
+    const fetch = respond({ status: "accepted", taskId: "t" });
+    const attachment = { uploadId: ticket.uploadId, name: "a.txt", size: 3, contentType: "text/plain" };
+    await api.startChat("s", "look", { attachments: [attachment] });
+    await api.startChat("s", "plain");
+    expect(JSON.parse(fetch.mock.calls[0][1].body).attachments).toEqual([attachment]);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).not.toHaveProperty("attachments");
+  });
+
+  it("form-POSTs the policy fields before the file and reports progress and S3 errors", async () => {
+    const sent: { url?: string; form?: FormData } = {};
+    class FakeXhr {
+      status = 0;
+      responseText = "";
+      upload: { onprogress?: (e: { lengthComputable: boolean; loaded: number; total: number }) => void } = {};
+      onload?: () => void;
+      open(_m: string, u: string) {
+        sent.url = u;
+      }
+      send(form: FormData) {
+        sent.form = form;
+        this.upload.onprogress?.({ lengthComputable: true, loaded: 1, total: 2 });
+        this.status = FakeXhr.next;
+        this.responseText = "<Error><Code>AccessDenied</Code></Error>";
+        this.onload?.();
+      }
+      abort() {}
+      static next = 204;
+    }
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    const progress: number[] = [];
+    await presignedPost(ticket, new Blob(["abc"]), (f) => progress.push(f));
+    expect(sent.url).toBe(ticket.url);
+    expect([...sent.form!.keys()]).toEqual(["key", "policy", "file"]);
+    expect(progress).toEqual([0.5]);
+    FakeXhr.next = 403;
+    await expect(presignedPost(ticket, new Blob(["abc"]))).rejects.toThrow("upload failed (403 AccessDenied)");
   });
 });

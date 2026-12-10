@@ -22,6 +22,7 @@ from strandly.core.agent import build_agent
 from strandly.core.config import Config
 from strandly.core.context import RUN_CONTEXT_STATE_KEY, RuntimeContext
 from strandly.core.events import HarnessEvent, translate
+from strandly.core.uploads import ATTACHMENTS_KEY
 from strandly.plugins.caller_context import CALLER_CONTEXT_STATE_KEY
 from strandly.plugins.goal import (
     has_a_pending_cancel,
@@ -119,6 +120,13 @@ async def run_turn(
         invocation_state[CALLER_CONTEXT_STATE_KEY] = caller_context
     if outcome is not None:
         invocation_state[RUN_OUTCOME_STATE_KEY] = outcome
+    attachments = (ctx.event or {}).get(ATTACHMENTS_KEY)
+    if isinstance(attachments, list) and attachments:
+        # The copy (plugins/attachments.py) runs before the first model call and can take minutes.
+        count = len(attachments)
+        yield HarnessEvent(
+            kind="status", text=f"Copying {count} attached file{'s' if count > 1 else ''} into the sandbox…"
+        )
     if key is None:
         # Sessionless: a fresh agent, never cached — nothing to clear.
         agent = await build_agent(config, ctx, model=model)

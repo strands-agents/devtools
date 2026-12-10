@@ -29,6 +29,7 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_deployment as s3deploy
+from aws_cdk import custom_resources as cr
 from constructs import Construct
 
 from .common import (
@@ -42,6 +43,7 @@ from .common import (
     dynamodb_table_arn,
     schedules_cap_environment,
     session_store_statements,
+    session_upload_statements,
 )
 from .lambda_sdk import TZDATA_REQUIREMENT, sdk_layer_dir
 from .runtime_common import bounded_log_group
@@ -95,6 +97,8 @@ class DashboardStack(Stack):
         self._schedules_enabled = schedules_enabled
         self._schedules_cap = schedules_cap_environment(schedules_max_active)
         self._actions = actions
+        # Chat attachments go from the browser straight to this bucket (presigned POST).
+        self._upload_origin = f"https://{naming.session_bucket(self.account)}.s3.{self.region}.amazonaws.com"
         # The Vite dev server origins (web-next uses 5174; 5173 is Vite's default). They are Cognito
         # callback/logout URLs and CORS origins only in a development deployment: any local process
         # on those ports could otherwise receive a production sign-in redirect.
@@ -212,7 +216,7 @@ class DashboardStack(Stack):
         """Browser hardening headers for the portal: CSP, HSTS, no framing, no MIME sniffing.
 
         ``connect-src`` names every origin the SPA fetches: its own ``config.json``, the dashboard
-        API, the Hosted UI token endpoint and the GitHub API. The API is matched by the regional
+        API, the Hosted UI token endpoint, the GitHub API and the session bucket (chat uploads). The API is matched by the regional
         execute-api wildcard because naming its id here would be a dependency cycle (the API's CORS
         list names this distribution). ``style-src 'unsafe-inline'`` is for Mantine's runtime
         ``<style>`` tags and the inline paint style in ``index.html``; scripts stay ``'self'``.
@@ -226,7 +230,7 @@ class DashboardStack(Stack):
                 "img-src 'self' data: blob: https://github.com https://*.githubusercontent.com",
                 "font-src 'self' data:",
                 "connect-src 'self' https://api.github.com "
-                f"https://*.execute-api.{self.region}.amazonaws.com {hosted_ui}",
+                f"https://*.execute-api.{self.region}.amazonaws.com {hosted_ui} {self._upload_origin}",
                 "worker-src 'self'",
                 "manifest-src 'self'",
                 "object-src 'none'",
@@ -451,6 +455,15 @@ class DashboardStack(Stack):
             session_bucket, naming, self.region, self.account, write=False
         ):
             fn.add_to_role_policy(statement)
+        # Chat attachments (POST /api/chat/uploads): presign PutObject under uploads/ only, encrypted
+        # with the session CMK, which the presigned POST names by its alias ARN.
+        fn.add_environment(
+            "STRANDLY_UPLOAD_KMS_KEY", f"arn:aws:kms:{self.region}:{self.account}:{naming.session_key_alias}"
+        )
+        for statement in session_upload_statements(
+            session_bucket, naming, self.region, self.account, write=True
+        ):
+            fn.add_to_role_policy(statement)
 
         # Chat is gated on a deployed runtime arn: when provided, the read Lambda may also invoke
         # the AgentCore runtime (fire-and-forget launch + poll) so the portal's chat can continue a
@@ -482,6 +495,7 @@ class DashboardStack(Stack):
         # The portal is served from its own CloudFront origin, so browser calls to this API are
         # cross-origin — its URL must be in the CORS allow-list or every fetch fails the preflight.
         allow_origins = [*self._dev_origins, portal_url]
+        self._upload_cors(session_bucket, allow_origins)
         http_api = apigw.HttpApi(
             self,
             "ReadApi",
@@ -520,19 +534,61 @@ class DashboardStack(Stack):
             integration=integration,
             authorizer=authorizer,
         )
-        # Chat launch / cancel.
-        http_api.add_routes(
-            path="/api/chat",
-            methods=[apigw.HttpMethod.POST],
-            integration=integration,
-            authorizer=authorizer,
-        )
+        # Chat launch / cancel, and the presign for a chat attachment.
+        for path in ("/api/chat", "/api/chat/uploads"):
+            http_api.add_routes(
+                path=path,
+                methods=[apigw.HttpMethod.POST],
+                integration=integration,
+                authorizer=authorizer,
+            )
         # Scheduled jobs live in the Scheduler stack, which exists only with a runtime.
         if runtime_arn:
             self._schedules_api(http_api, authorizer, naming, runtime_arn, table, user_pool)
         if runtime_arn and self._actions is not None:
             self._actions_api(http_api, runtime_arn, sdk_layer, self._actions)
         return http_api
+
+    def _upload_cors(self, bucket: str, origins: list[str]) -> None:
+        """The session bucket's CORS rule: the portal may POST a presigned upload, nothing else.
+
+        The bucket belongs to the Data stack, which deploys before the portal's distribution exists,
+        so this stack sets the rule (``PutBucketCors``) and removes it on delete. Both calls replace
+        or remove the bucket's WHOLE CORS configuration: this resource owns it, so add any other
+        rule here. The Data stack's template sets no CORS, so its updates never touch the rule. A
+        bucket already gone (``NoSuchBucket``) does not fail the delete. The bucket stays private: CORS
+        lets the browser read the POST's response, while the presigned policy authorizes the write.
+        """
+        cors = {"CORSRules": [{
+            "AllowedOrigins": origins,
+            "AllowedMethods": ["POST"],
+            "AllowedHeaders": ["content-type"],
+            "MaxAgeSeconds": 3600,
+        }]}
+        bucket_arn = f"arn:aws:s3:::{bucket}"
+        cr.AwsCustomResource(
+            self,
+            "SessionBucketUploadCors",
+            on_create=cr.AwsSdkCall(
+                service="S3", action="putBucketCors",
+                parameters={"Bucket": bucket, "CORSConfiguration": cors},
+                physical_resource_id=cr.PhysicalResourceId.of(f"{bucket}-upload-cors"),
+            ),
+            on_update=cr.AwsSdkCall(
+                service="S3", action="putBucketCors",
+                parameters={"Bucket": bucket, "CORSConfiguration": cors},
+                physical_resource_id=cr.PhysicalResourceId.of(f"{bucket}-upload-cors"),
+            ),
+            on_delete=cr.AwsSdkCall(
+                service="S3", action="deleteBucketCors", parameters={"Bucket": bucket},
+                ignore_error_codes_matching="NoSuchBucket",
+            ),
+            policy=cr.AwsCustomResourcePolicy.from_statements([
+                iam.PolicyStatement(actions=["s3:PutBucketCORS"], resources=[bucket_arn]),
+            ]),
+            install_latest_aws_sdk=False,
+            log_group=bounded_log_group(self, "UploadCorsLogGroup"),
+        )
 
     def _actions_api(
         self,
@@ -752,9 +808,12 @@ class DashboardStack(Stack):
 _ROOT = Path(__file__).resolve().parents[2]
 
 
-# The other stdlib-only harness modules the handler imports: the people directory (ops/people.py)
-# and the constants it reads.
-_SHARED_MODULES = ("strandly/core/constants.py", "strandly/ops/__init__.py", "strandly/ops/people.py")
+# The other stdlib-only harness modules the handler imports: the people directory (ops/people.py),
+# the constants it reads and the chat upload contract (core/uploads.py).
+_SHARED_MODULES = (
+    "strandly/core/constants.py", "strandly/core/uploads.py", "strandly/ops/__init__.py",
+    "strandly/ops/people.py",
+)
 
 
 def dashboard_api_dir(

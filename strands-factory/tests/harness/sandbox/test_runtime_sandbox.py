@@ -354,6 +354,27 @@ async def test_writes_leave_no_scratch_files_behind(sandbox):
     assert listed == {"mod.py"}
 
 
+async def test_a_write_stops_between_pieces_once_cancelled(sandbox):
+    """A long copy (a chat attachment) must not hold a Stop for the whole file."""
+    content = bytes(range(256)) * 800
+    path = f"{sandbox.workdir}/big.bin"
+    checks: list[int] = []
+
+    def cancelled() -> bool:
+        checks.append(1)
+        return len(checks) > 2
+
+    with pytest.raises(OSError, match="cancelled"):
+        await sandbox.write_file(path, content, cancelled=cancelled)
+    assert len(_append_commands(sandbox)) == 2
+    assert not any(e.name.startswith("big.bin") for e in await sandbox.list_files(sandbox.workdir))
+
+
+async def test_an_empty_write_creates_an_empty_file(sandbox):
+    await sandbox.write_file(f"{sandbox.workdir}/empty", b"")
+    assert await sandbox.read_file(f"{sandbox.workdir}/empty") == b""
+
+
 async def test_write_chunk_size_leaves_room_for_the_wrapper():
     """The chunk size must be comfortably under the limit, since each chunk is wrapped + quoted."""
     assert SANDBOX_WRITE_CHUNK_CHARS < SANDBOX_COMMAND_MAX_BYTES

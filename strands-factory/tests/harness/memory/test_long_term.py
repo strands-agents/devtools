@@ -307,3 +307,19 @@ def test_the_agent_cache_key_carries_the_personal_scope():
     dm = RuntimeContext(session_id="slack-T-D1-1", event=DM_EVENT)
     assert agent_cache_key(dm) == "slack-T-D1-1#slack-user-U0ABC"
     assert agent_cache_key(RuntimeContext(session_id="gh-o-r-1")) == "gh-o-r-1"
+
+
+def test_recall_does_not_search_on_the_attached_files_line():
+    from types import SimpleNamespace
+
+    queries: list[str] = []
+
+    class Memory:
+        async def search(self, query, options):
+            queries.append(query)
+            return []
+
+    ask = {"role": "user", "content": [{"text": "summarize the report"},
+                                       {"text": '[Attached files] ["/mnt/workspace/uploads/x/r.pdf"]'}]}
+    asyncio.run(MemoryRecall(Memory())._render(SimpleNamespace(messages=[ask])))
+    assert queries == ["summarize the report"]

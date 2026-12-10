@@ -22,6 +22,7 @@ EventKind = Literal[
     "done",
     "error",
     "retry",
+    "status",
 ]
 
 # The invocation-state key a resume writer stamps on the turn it opens, so the turn boundary says WHY

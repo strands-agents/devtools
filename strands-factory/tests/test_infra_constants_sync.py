@@ -480,3 +480,20 @@ def test_transcript_payloads_live_under_the_stash_prefix_both_readers_are_grante
     assert shared.SESSION_STORE_CONTEXT_PREFIX == constants.SESSION_STORE_CONTEXT_PREFIX == ARCHIVE_PREFIX
     assert shared.SESSION_STORE_CONTEXT_PREFIX in found["SESSION_STORE_PREFIXES"]
     assert shared.transcript_payload_key("portal-a", "1-2") == "context/portal-a/transcript/1-2.json"
+
+
+def test_chat_uploads_share_one_prefix_and_one_set_of_limits():
+    """The bucket's uploads prefix, its retention, and the portal's limits mirror core/uploads.py."""
+    from strandly.core import uploads
+
+    found = _module_constants(_COMMON)
+    assert found["SESSION_UPLOADS_PREFIX"] == uploads.UPLOADS_PREFIX
+    assert uploads.UPLOADS_PREFIX in found["SESSION_RETENTION_PREFIXES"]
+    portal = (_ROOT / "dashboard" / "web-next" / "src" / "lib" / "attachments.ts").read_text()
+    for name in ("MAX_UPLOAD_BYTES", "MAX_ATTACHMENTS_PER_MESSAGE", "MAX_ATTACHMENT_BYTES_PER_MESSAGE"):
+        m = re.search(rf"^export const {name} = ([\d *]+);$", portal, re.MULTILINE)
+        assert m, f"{name} missing from attachments.ts"
+        value = 1
+        for factor in m.group(1).split("*"):
+            value *= int(factor)
+        assert value == getattr(uploads, name), name

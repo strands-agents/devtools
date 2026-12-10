@@ -22,6 +22,7 @@ from .common import (
     sandbox_ttl_statements,
     schedules_statements,
     session_store_statements,
+    session_upload_statements,
 )
 
 
@@ -113,6 +114,10 @@ class RuntimeIamStack(Stack):
         if session_bucket:
             statements.extend(session_store_statements(
                     session_bucket, naming, self.region, self.account, write=True
+                ))
+            # Chat attachments: read-only, so the runtime can copy them into the sandbox.
+            statements.extend(session_upload_statements(
+                    session_bucket, naming, self.region, self.account, write=False
                 ))
         if config_secret_arn:
             # Let the runtime read the config secret at startup (Config.load with STRANDLY_SECRETS_ARN)

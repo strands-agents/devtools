@@ -145,6 +145,9 @@ MANAGED_NAME_PREFIX = "strandly-managed"  # S3 bucket name prefix the agent must
 # Session store (DataStack sessions bucket). Top-level key prefixes the runtime writes — mirrors
 # strandly.core.constants SESSION_STORE_*_PREFIX (guarded by tests/test_infra_constants_sync).
 SESSION_STORE_PREFIXES = ("session", "context")
+# Chat attachments (``uploads/<session_id>/<upload_id>/<name>``): the dashboard API presigns the
+# browser's upload, the runtime reads it into the sandbox. Mirrors strandly.core.uploads.UPLOADS_PREFIX.
+SESSION_UPLOADS_PREFIX = "uploads"
 # Idle expiration of a session's SNAPSHOT (``session/<surface>-…``, rewritten on every message, so
 # S3's age-since-last-write is the session's idle time), in days, by session-id surface; "*" is the
 # default (GitHub ``gh-…`` threads get revisited weeks later). Surfaces are the id builders' prefixes
@@ -157,8 +160,9 @@ SESSION_RETENTION_DAYS: dict[str, int] = {"*": 90, "slack": 30, "portal": 30, "m
 # session's idle time) and the context-manager stash (one object per offloaded tool result, keyed by
 # session id the same way). A stash object expires by its own age, so a session active for longer
 # than its retention loses the originals of results offloaded before that window: the previews in
-# its history stay, and retrieve_context reports the original as gone.
-SESSION_RETENTION_PREFIXES = ("session", "context")
+# its history stay, and retrieve_context reports the original as gone. A chat attachment is written
+# once too, so it goes that many days after its upload.
+SESSION_RETENTION_PREFIXES = ("session", "context", "uploads")
 # Noncurrent versions of overwritten snapshots: a short clobber-undo window, not an archive.
 SESSION_NONCURRENT_DAYS = 3
 
@@ -538,6 +542,39 @@ def session_store_statements(
             },
         ),
     ]
+
+
+def session_upload_statements(
+    bucket: str, naming: Naming, region: str, account: str, *, write: bool
+) -> list[iam.PolicyStatement]:
+    """IAM for chat attachments under ``uploads/`` in the session bucket, and nothing else there.
+
+    ``write`` (the dashboard API, which presigns the browser's POST): PutObject, plus generating
+    data keys on the session CMK via S3, which an SSE-KMS upload needs. Otherwise (the runtime,
+    which copies attachments into the sandbox): GetObject; its session-store grant already decrypts.
+    """
+    from aws_cdk import aws_iam as iam
+
+    statements = [
+        iam.PolicyStatement(
+            sid="SessionUploadsWrite" if write else "SessionUploadsRead",
+            actions=["s3:PutObject"] if write else ["s3:GetObject"],
+            resources=[f"arn:aws:s3:::{bucket}/{SESSION_UPLOADS_PREFIX}/*"],
+        )
+    ]
+    if write:
+        statements.append(
+            iam.PolicyStatement(
+                sid="SessionUploadsKey",
+                actions=["kms:GenerateDataKey"],
+                resources=[f"arn:aws:kms:{region}:{account}:key/*"],
+                conditions={
+                    "ForAnyValue:StringEquals": {"kms:ResourceAliases": naming.session_key_alias},
+                    "StringEquals": {"kms:ViaService": f"s3.{region}.amazonaws.com"},
+                },
+            )
+        )
+    return statements
 
 
 def memory_arn(region: str, account: str, naming: Naming, memory_id: str | None = None) -> str:

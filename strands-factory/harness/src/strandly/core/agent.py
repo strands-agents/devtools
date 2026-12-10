@@ -40,6 +40,7 @@ from strandly.memory.session import build_session_manager, session_id_for
 from strandly.memory.session_store import build_storage
 from strandly.memory.stash import ReadableStash
 from strandly.memory.transcript import build_transcript_recorder
+from strandly.plugins.attachments import Attachments, session_object_reader
 from strandly.plugins.caller_context import CallerContext
 from strandly.plugins.environment import SandboxEnvironment
 from strandly.plugins.github_threads.plugin import GitHubContextInjector
@@ -160,7 +161,11 @@ def assemble_agent(
     # The top agent owns convergence on a subagent's output, and a subagent returns only its final
     # text, so a goal loop inside a subagent would cost critic passes nobody sees.
     if spawn_depth == 0:
-        plugins += [SkillGoals(goals=builtin_goals(skill_root)), build_goal_loop()]
+        plugins += [
+            SkillGoals(goals=builtin_goals(skill_root)),
+            build_goal_loop(),
+            Attachments(sandbox, session_object_reader(config)),
+        ]
 
     # Only the top agent of a named session persists. Subagents are built with a session-less
     # context: a shared session would interleave concurrent children's histories into one.

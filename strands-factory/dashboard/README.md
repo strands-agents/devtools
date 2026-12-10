@@ -38,6 +38,7 @@ dashboard/
 | Route | Used by | What it does |
 |---|---|---|
 | `POST /api/chat` | portal, MCP | Launch a turn on the runtime for a session (detached; returns a `taskId`), or `{"action": "cancel"}`. An optional `model` (a harness model string) and `effort` go to the runtime's harness model resolution; a choice it refuses, or one that is not a short string, is a 400 with the reason |
+| `POST /api/chat/uploads` | portal | `{session_id, name, size, contentType}`: presign one chat attachment; returns `{uploadId, name, key, url, fields}` |
 | `GET /api/chat?task_id&session_id&since` | portal, MCP | Poll the run's live events from cursor `since` |
 | `GET /api/chat?whoami=1` | portal, MCP, CLI | The person bound to the caller |
 | `GET /api/sessions` | portal, MCP, internal site (invokes the Lambda directly) | Recent sessions from the run-ledger, newest-active first |
@@ -66,6 +67,20 @@ Stop cancels the run and those background tasks, also when no turn is running (a
 `resultId` of a superseded run answers `idle` and cancels nothing: stop the current run instead).
 Chat needs `STRANDLY_RUNTIME_ARN` on the Lambda (`-c runtime_arn=`); without it the chat routes
 return `503`.
+
+**Attachments.** The portal sends a file in three steps. `POST /api/chat/uploads` checks the
+request and returns a presigned S3 POST for `uploads/<session_id>/<uploadId>/<name>` in the session
+bucket; the name comes back sanitized. The browser form-POSTs `fields` and the file to `url`. Then
+`POST /api/chat` lists the uploads in `attachments: [{uploadId, name, size, contentType}]`, and the
+runtime copies each one into the sandbox before the turn's model call. The presign pins the exact
+key, the byte length, the content type, and SSE-KMS with the session key, and expires after 10
+minutes. Only a verified Cognito user may presign, for a session they may post to (not `acp-`).
+Limits: 10 MB per file, 10 files and 25 MB per message (`strandly.core.uploads`); an oversized file
+gets `413`, any other bad request or attachment `400`. The route needs `STRANDLY_SESSION_BUCKET`
+and `STRANDLY_UPLOAD_KMS_KEY` on the Lambda; without them it returns `503`. Deploy the Data, Dashboard
+and RuntimeIam stacks and the runtime together: an older runtime accepts the message and ignores
+its files. Nothing in the request shape is portal-specific, so the CLI and MCP clients can adopt it
+later.
 
 **Titles.** Both session routes return `title` (`null` when untitled). A title is one run-ledger
 row per session, `task_id = session-title#<sid>`, outside the `recent` GSI, so run listings never
