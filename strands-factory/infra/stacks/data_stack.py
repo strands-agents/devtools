@@ -179,7 +179,8 @@ class DataStack(Stack):
         - **Versioning, short noncurrent retention:** ``snapshot_latest`` is overwritten on every
           message, so versions are a clobber-undo during rollout, not an archive — noncurrent
           versions go after :data:`SESSION_NONCURRENT_DAYS`.
-        - **Retention by surface** (``SESSION_RETENTION_DAYS`` on ``session/`` and ``context/``): S3
+        - **Retention by surface** (``SESSION_RETENTION_DAYS`` on ``session/``, ``context/`` and the
+          chat attachments under ``uploads/``, each written once like the stash): S3
           counts from the object's last write. ``snapshot_latest`` is rewritten on every message, so
           an active session's snapshot never expires — an idle TTL. A stash object (``context/``) is
           written once, so it expires that many days after it was written: an idle session's stash

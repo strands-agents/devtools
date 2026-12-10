@@ -43,7 +43,7 @@ One Cognito user pool serves the portal, CLI, ACP, and MCP.
 - Cognito redirects a sign-in only to the portal or the CLI's `http://localhost:8765/callback`. The portal accepts a redirect only with the OAuth `state` and PKCE verifier it started.
 - Refresh tokens last 30 days. Signing out of the portal or the CLI revokes them.
 - [`dev_callbacks`](deploy.md#stack-switches) adds the Vite dev server ports to the redirects, so any local process on those ports can receive a sign-in redirect.
-- The portal's Content Security Policy loads scripts only from the portal, connects only to its API, Cognito, and `api.github.com`, loads images only from the portal and GitHub, and forbids framing. The portal also sends HSTS and `nosniff`.
+- The portal's Content Security Policy loads scripts only from the portal, connects only to its API, Cognito, `api.github.com`, and the session bucket (for chat attachments), loads images only from the portal and GitHub, and forbids framing. The portal also sends HSTS and `nosniff`.
 
 ## What a deployment stores
 
@@ -53,11 +53,14 @@ A deployment stores what people send the agent and what it reads and writes whil
 |---|---|---|
 | Session snapshot, the conversation a run resumes from | S3 session bucket, KMS-encrypted | 30 days idle (Slack, portal, MCP), 15 days (scheduled runs), 90 days (GitHub, CLI, ACP, and everything else). Overwritten versions: 3 days |
 | Full tool results and oversized transcript events | The same bucket, under `context/` | The same number of days, counted from when each object was written |
+| Chat attachments | The same bucket, under `uploads/<session id>/`, and a copy in the sandbox workspace | The same number of days, counted from the upload. The sandbox copy lasts as long as the workspace |
 | Transcript, one event per message | AgentCore Memory | 90 days |
 | Long-term memory: team facts and preferences, and personal facts per person | AgentCore Memory | Until you delete it |
 | Run ledger: each run's status, timing, token counts, and the first 4,000 characters of its prompt and result | DynamoDB | Until you delete it |
 | Agent, sandbox, and Lambda logs, including prompts, tool output, and command text | CloudWatch Logs | 30 days |
 | Sandbox workspace: clones and build output | One EBS volume per sandbox session | 5 days after last use |
+
+Portal users attach files straight to the session bucket. The dashboard API presigns each upload for one exact key, size, content type, and the session KMS key, and the presign expires after 10 minutes. The bucket stays private, and its CORS rule lets only the portal's origin send that upload. The dashboard API may only write under `uploads/`, and the agent runtime may only read there. The sandbox has no access to the bucket: the runtime copies each file into the sandbox, where every command the agent runs can read it. Any signed-in user can attach files to any session they can post to, and an upload no message names stays until session retention deletes it.
 
 Retention is set in code, not in the profile. Change `SESSION_RETENTION_DAYS`, `SESSION_NONCURRENT_DAYS`, or `MEMORY_EVENT_EXPIRY_DAYS` in `infra/stacks/common.py` and redeploy the Data and Backend stacks. Log retention lives in `infra/stacks/runtime_common.py`, and the sandbox deletion time in `harness/src/strandly/core/constants.py`.
 

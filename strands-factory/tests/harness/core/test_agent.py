@@ -156,6 +156,19 @@ async def test_subagent_has_no_goal_loop(fake_model, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_attachments_only_at_top_level(fake_model, tmp_path):
+    # A turn's uploads are copied once, by the top agent; a subagent shares its sandbox.
+    from strandly.plugins.attachments import Attachments
+
+    def has(agent) -> bool:
+        return any(isinstance(p, Attachments) for p in agent._plugin_registry._plugins.values())
+
+    ctx = RuntimeContext(cwd=str(tmp_path))
+    assert has(await build_agent(Config(values={}), ctx, model=fake_model))
+    assert not has(await build_agent(Config(values={}), ctx, model=fake_model, spawn_depth=1))
+
+
+@pytest.mark.asyncio
 async def test_session_manager_only_at_top_level(fake_model, tmp_path):
     from strands.session import RepositorySessionManager, SnapshotSessionManager
     from strands.storage import InMemoryStorage

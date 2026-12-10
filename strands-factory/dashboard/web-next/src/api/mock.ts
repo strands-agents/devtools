@@ -25,6 +25,7 @@ import type {
   SessionSnapshot,
   SessionSummary,
   StartChatOptions,
+  UploadTicket,
 } from "./types";
 import {
   MOCK_DEFAULT_MODEL,
@@ -37,6 +38,7 @@ import {
 import { ApiError, CursorExpiredError } from "./errors";
 import { presetFor } from "../features/schedules/schedule";
 import { cleanTitle, SESSION_TITLE_MAX_LEN } from "../lib/sessionTitle";
+import { MAX_UPLOAD_BYTES } from "../lib/attachments";
 
 const delay = (ms = 180) => new Promise((r) => setTimeout(r, ms));
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
@@ -358,6 +360,25 @@ export class MockApi implements PortalApi {
   async cancelChat(sessionId: string): Promise<{ status: string }> {
     await delay(80);
     return { status: this.cancelRunning(sessionId) ? "cancelled" : "idle" };
+  }
+
+  async createUpload(sessionId: string, file: { name: string; size: number; contentType: string }): Promise<UploadTicket> {
+    await delay(80);
+    if (file.size > MAX_UPLOAD_BYTES) {
+      const error = `files are limited to ${MAX_UPLOAD_BYTES} bytes`;
+      throw new ApiError(`POST /api/chat/uploads → 413: ${JSON.stringify({ error })}`, 413, undefined, error);
+    }
+    const uploadId = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+    const name = file.name.replace(/[\\/]/g, "_");
+    return { ...file, uploadId, name, key: `uploads/${sessionId}/${uploadId}/${name}`, url: "mock://uploads", fields: {} };
+  }
+
+  async uploadFile(_ticket: UploadTicket, _file: Blob, onProgress?: (fraction: number) => void, signal?: AbortSignal): Promise<void> {
+    for (let step = 1; step <= 5; step++) {
+      if (signal?.aborted) throw new DOMException("Upload cancelled", "AbortError");
+      await delay(150);
+      onProgress?.(step / 5);
+    }
   }
 
   /**

@@ -23,6 +23,7 @@ import type {
   SessionSnapshot,
   SessionSummary,
   StartChatOptions,
+  UploadTicket,
 } from "./types";
 import { getDashboardToken, isDashboardAuthEnabled } from "../auth/dashboardToken";
 import { sessionDetailActiveRun, sessionDetailRuns, sessionDetailToMessages, type SessionDetail } from "../lib/chat";
@@ -43,6 +44,38 @@ function qs(params: Record<string, string | number | undefined>): string {
  * of 50 full work products (each carrying findings + drafted text) is far more than those cards need.
  */
 const WORK_PRODUCT_LOOKUP_LIMIT = 20;
+
+/**
+ * Form-POST a file to its presigned S3 URL. XMLHttpRequest, not fetch: only it reports upload
+ * progress. The bucket answers 204; anything else carries S3's XML error.
+ */
+export function presignedPost(
+  ticket: UploadTicket,
+  file: Blob,
+  onProgress?: (fraction: number) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException("Upload cancelled", "AbortError"));
+    const form = new FormData();
+    for (const [k, v] of Object.entries(ticket.fields)) form.append(k, v);
+    form.append("file", file); // S3 ignores every field after `file`, so it goes last.
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", ticket.url);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) return resolve();
+      const code = /<Code>([^<]+)<\/Code>/.exec(xhr.responseText || "")?.[1];
+      reject(new Error(`upload failed (${xhr.status}${code ? ` ${code}` : ""})`));
+    };
+    xhr.onerror = () => reject(new Error("upload failed (network error)"));
+    xhr.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"));
+    signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(form);
+  });
+}
 
 export class LiveApi implements PortalApi {
   constructor(private readonly apiBase: string) {}
@@ -116,8 +149,20 @@ export class LiveApi implements PortalApi {
         // Passed through: the runtime's harness model resolution decides (a 400 with its reason).
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.effort ? { effort: opts.effort } : {}),
+        ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
       }),
     });
+  }
+
+  createUpload(sessionId: string, file: { name: string; size: number; contentType: string }): Promise<UploadTicket> {
+    return this.req<UploadTicket>(`/api/chat/uploads`, {
+      method: "POST",
+      body: JSON.stringify({ session_id: sessionId, name: file.name, size: file.size, contentType: file.contentType }),
+    });
+  }
+
+  uploadFile(ticket: UploadTicket, file: Blob, onProgress?: (fraction: number) => void, signal?: AbortSignal): Promise<void> {
+    return presignedPost(ticket, file, onProgress, signal);
   }
 
   pollChat(taskId: string, sessionId: string, since?: number): Promise<ChatPoll> {

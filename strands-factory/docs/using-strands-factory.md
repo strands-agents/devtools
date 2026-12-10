@@ -79,6 +79,18 @@ A chat turn can run for many minutes. The portal launches it detached and polls 
 
 The model field under the chat input chooses the model and effort for your next turns. Leave it empty to run the deployment's model, or type any [harness model string](architecture.md#models); the suggestions are examples, not a list. Leave **Effort** empty for the model's default. When the harness cannot build your choice, the chat shows its reason and no turn starts. The browser remembers your choice. You can switch models between turns of one session: the next turn replays the conversation to the new model, which starts with a cold prompt cache. Each run records its model and effort, and the chat shows the newest run's model.
 
+### Attach files
+
+To give the agent files with your message, drop them on the chat, pick them with the paperclip button, or paste them into the message box. Each file uploads as soon as you add it and shows its progress under the box. **Send** stays off while a file uploads and while a failed one is listed; remove a file with its **x**. A message needs text to go with its files.
+
+| Limit | Value |
+|---|---|
+| Size of one file | 25 MB |
+| Files in one message | 10 |
+| Total size of one message's files | 50 MB |
+
+The agent finds each file in its sandbox at `/mnt/workspace/uploads/<upload id>/<file name>`, and the turn tells it each file's name, size, type, and path. The runtime copies the files before the agent starts, so large ones delay its first step. The agent reads them with its own tools; the files do not go into the prompt. A file that does not reach the sandbox is named in the turn, and the agent tells you. Characters in a file name that are unsafe in a path become `_`. Attachments are kept like the rest of the session ([What a deployment stores](security.md#what-a-deployment-stores)).
+
 ## CLI
 
 The client CLI has the same commands for every deployment. Replace `strandly-example` with your deployment's command name.
