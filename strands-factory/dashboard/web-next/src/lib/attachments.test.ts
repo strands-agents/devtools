@@ -164,6 +164,31 @@ describe("AttachmentQueue", () => {
     expect(attachmentsReady(q.pending)).toBe(true);
   });
 
+  it("attaches a recording marked voice and resolves to it", async () => {
+    const { api, uploads } = fakeApi();
+    const q = new AttachmentQueue(api, "s", () => {});
+    const recording = q.addRecording(new File(["ogg"], "voice.webm", { type: "audio/webm;codecs=opus" }));
+    await flush();
+    uploads[0].resolve();
+    await expect(recording).resolves.toMatchObject({ name: "voice.webm", contentType: "audio/webm", source: "voice" });
+    expect(q.take()).toEqual([expect.objectContaining({ source: "voice" })]);
+  });
+
+  it("resolves a refused, failed or removed recording to null", async () => {
+    const { api, uploads } = fakeApi();
+    const q = new AttachmentQueue(api, "s", () => {});
+    await expect(q.addRecording(new File([], "voice.webm", { type: "audio/webm" }))).resolves.toBeNull();
+    expect(q.notice).toBe("Recording not attached (it is empty)");
+    const failed = q.addRecording(new File(["x"], "voice.webm", { type: "audio/webm" }));
+    await flush();
+    uploads[0].reject(new Error("upload failed (403)"));
+    await expect(failed).resolves.toBeNull();
+    const removed = q.addRecording(new File(["x"], "voice.webm", { type: "audio/webm" }));
+    await flush();
+    q.remove(q.pending[1].localId);
+    await expect(removed).resolves.toBeNull();
+  });
+
   it("remove and dispose cancel uploads without leaving an error behind", async () => {
     const { api, uploads } = fakeApi();
     const q = new AttachmentQueue(api, "s", () => {});

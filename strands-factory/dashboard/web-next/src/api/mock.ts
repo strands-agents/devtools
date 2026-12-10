@@ -5,6 +5,7 @@
  */
 import type { WorkProduct } from "../types/workProduct";
 import type {
+  ChatAttachment,
   ChatEvent,
   ChatLaunch,
   ChatMessage,
@@ -25,6 +26,7 @@ import type {
   SessionSnapshot,
   SessionSummary,
   StartChatOptions,
+  TranscriptionJob,
   UploadTicket,
 } from "./types";
 import {
@@ -379,6 +381,28 @@ export class MockApi implements PortalApi {
       await delay(150);
       onProgress?.(step / 5);
     }
+  }
+
+  private readonly transcriptions = new Map<string, number>();
+
+  /** A mock transcript: two polls "running", then a canned sentence (audio only; others are a 415). */
+  async startTranscription(_sessionId: string, recording: ChatAttachment): Promise<TranscriptionJob> {
+    await delay(80);
+    if (!recording.contentType.startsWith("audio/")) {
+      const error = "not an audio upload Amazon Transcribe accepts";
+      throw new ApiError(`POST /api/chat/transcribe → 415: ${JSON.stringify({ error })}`, 415, undefined, error);
+    }
+    const jobId = `mock-voice-${recording.uploadId}`;
+    this.transcriptions.set(jobId, 0);
+    return { jobId, status: "running" };
+  }
+
+  async pollTranscription(_sessionId: string, jobId: string): Promise<TranscriptionJob> {
+    await delay(80);
+    const polls = (this.transcriptions.get(jobId) ?? 0) + 1;
+    this.transcriptions.set(jobId, polls);
+    if (polls < 3) return { jobId, status: "running" };
+    return { jobId, status: "done", text: "Can you check why the nightly build failed?", languageCode: "en-US" };
   }
 
   /**

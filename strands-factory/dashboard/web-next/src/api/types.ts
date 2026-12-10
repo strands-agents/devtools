@@ -113,6 +113,18 @@ export interface ChatAttachment {
   name: string;
   size: number;
   contentType: string;
+  /** `"voice"`: the recording this message was dictated from. */
+  source?: "voice";
+}
+
+/** An Amazon Transcribe job over a voice upload (POST /api/chat/transcribe, GET /api/chat/transcribe/{jobId}). */
+export interface TranscriptionJob {
+  jobId: string;
+  status: "running" | "done" | "failed";
+  /** The transcript, once `done` (empty when no speech was found). */
+  text?: string;
+  languageCode?: string | null;
+  error?: string;
 }
 
 /** A presigned upload (POST /api/chat/uploads): form-POST `fields` + the file to `url`. */
@@ -428,6 +440,10 @@ export interface PortalApi {
   createUpload(sessionId: string, file: { name: string; size: number; contentType: string }): Promise<UploadTicket>;
   /** Send the file to its presigned URL, reporting progress as a 0..1 fraction. Rejects on failure or abort. */
   uploadFile(ticket: UploadTicket, file: Blob, onProgress?: (fraction: number) => void, signal?: AbortSignal): Promise<void>;
+  /** Start transcribing an uploaded recording (POST /api/chat/transcribe); 404/415 name what is wrong. */
+  startTranscription(sessionId: string, recording: ChatAttachment): Promise<TranscriptionJob>;
+  /** Poll a transcription (GET /api/chat/transcribe/{jobId}). */
+  pollTranscription(sessionId: string, jobId: string): Promise<TranscriptionJob>;
   /**
    * The transcript PLUS the session's in-flight run (if any) in one read (GET /api/sessions/{id}) —
    * what AgentChat mounts on, so a session whose agent is mid-run attaches and streams instead of

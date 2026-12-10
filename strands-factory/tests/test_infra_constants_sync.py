@@ -497,3 +497,12 @@ def test_chat_uploads_share_one_prefix_and_one_set_of_limits():
         for factor in m.group(1).split("*"):
             value *= int(factor)
         assert value == getattr(uploads, name), name
+
+
+def test_the_portal_records_at_most_the_voice_limit():
+    from strandly.core import uploads
+
+    voice = (_ROOT / "dashboard" / "web-next" / "src" / "lib" / "voice.ts").read_text()
+    m = re.search(r"^export const MAX_RECORDING_SECONDS = (\d+) \* (\d+);$", voice, re.MULTILINE)
+    assert m, "MAX_RECORDING_SECONDS missing from voice.ts"
+    assert int(m.group(1)) * int(m.group(2)) == uploads.MAX_VOICE_SECONDS

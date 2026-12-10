@@ -114,30 +114,48 @@ export class AttachmentQueue {
   add(files: File[]): void {
     const { accepted, rejected } = checkFiles(this.pending, files);
     this.notice = rejected.length ? "Not attached: " + rejected.map((r) => `${r.name} (${r.reason})`).join(", ") : null;
-    for (const i of accepted) {
-      const file = files[i];
-      const localId = ++this.nextId;
-      this.pending = [
-        ...this.pending,
-        { localId, name: file.name, size: file.size, contentType: contentTypeOf(file.type), status: "uploading", progress: 0 },
-      ];
-      const upload = new AbortController();
-      this.uploads.set(localId, upload);
-      const onProgress = (progress: number) => {
-        const item = this.pending.find((a) => a.localId === localId);
-        if (item && Math.floor(progress * 100) !== Math.floor(item.progress * 100)) this.patch(localId, { progress });
-      };
-      uploadAttachment(this.api, this.sessionId, file, file.name, onProgress, upload.signal)
-        .then((attachment) => this.patch(localId, { status: "done", progress: 1, name: attachment.name, attachment }))
-        .catch((e: unknown) => {
-          if (upload.signal.aborted) return;
-          const reason =
-            e instanceof ApiError ? (e.serverError ?? `upload failed (${e.status})`) : e instanceof Error ? e.message : String(e);
-          this.patch(localId, { status: "error", error: reason });
-        })
-        .finally(() => this.uploads.delete(localId));
-    }
+    for (const i of accepted) void this.upload(files[i]);
     this.onChange();
+  }
+
+  /**
+   * Attach a voice recording: checked and uploaded like a file, marked `source: "voice"`. Resolves
+   * to the uploaded attachment, or `null` when it was refused, failed, or removed.
+   */
+  addRecording(file: File): Promise<ChatAttachment | null> {
+    const { rejected } = checkFiles(this.pending, [file]);
+    this.notice = rejected.length ? `Recording not attached (${rejected[0].reason})` : null;
+    const uploaded = rejected.length ? Promise.resolve(null) : this.upload(file, "voice");
+    this.onChange();
+    return uploaded;
+  }
+
+  private upload(file: File, source?: "voice"): Promise<ChatAttachment | null> {
+    const localId = ++this.nextId;
+    this.pending = [
+      ...this.pending,
+      { localId, name: file.name, size: file.size, contentType: contentTypeOf(file.type), status: "uploading", progress: 0 },
+    ];
+    const upload = new AbortController();
+    this.uploads.set(localId, upload);
+    const onProgress = (progress: number) => {
+      const item = this.pending.find((a) => a.localId === localId);
+      if (item && Math.floor(progress * 100) !== Math.floor(item.progress * 100)) this.patch(localId, { progress });
+    };
+    return uploadAttachment(this.api, this.sessionId, file, file.name, onProgress, upload.signal)
+      .then((uploaded) => {
+        const attachment = source ? { ...uploaded, source } : uploaded;
+        this.patch(localId, { status: "done", progress: 1, name: attachment.name, attachment });
+        return this.pending.some((a) => a.localId === localId) ? attachment : null;
+      })
+      .catch((e: unknown) => {
+        if (upload.signal.aborted) return null;
+        const reason =
+          e instanceof ApiError ? (e.serverError ?? `upload failed (${e.status})`) : e instanceof Error ? e.message : String(e);
+        this.patch(localId, { status: "error", error: reason });
+        return null;
+      })
+      .finally(() => this.uploads.delete(localId));
   }
 
   remove(localId: number): void {

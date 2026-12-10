@@ -54,6 +54,7 @@ A deployment stores what people send the agent and what it reads and writes whil
 | Session snapshot, the conversation a run resumes from | S3 session bucket, KMS-encrypted | 30 days idle (Slack, portal, MCP), 15 days (scheduled runs), 90 days (GitHub, CLI, ACP, and everything else). Overwritten versions: 3 days |
 | Full tool results and oversized transcript events | The same bucket, under `context/` | The same number of days, counted from when each object was written |
 | Chat attachments | The same bucket, under `uploads/<session id>/`, and a copy in the sandbox workspace | The same number of days, counted from the upload. The sandbox copy lasts as long as the workspace |
+| Voice messages: the recording and its Amazon Transcribe transcript (`transcript.json`, with word timings) | The recording is a chat attachment; the transcript sits next to it in the same bucket, encrypted with the session KMS key | Like chat attachments. Amazon Transcribe keeps each job's name, status, and S3 locations in the account |
 | Transcript, one event per message | AgentCore Memory | 90 days |
 | Long-term memory: team facts and preferences, and personal facts per person | AgentCore Memory | Until you delete it |
 | Run ledger: each run's status, timing, token counts, and the first 4,000 characters of its prompt and result | DynamoDB | Until you delete it |
@@ -61,6 +62,8 @@ A deployment stores what people send the agent and what it reads and writes whil
 | Sandbox workspace: clones and build output | One EBS volume per sandbox session | 5 days after last use |
 
 Portal users attach files straight to the session bucket. The dashboard API presigns each upload for one exact key, size, content type, and the session KMS key, and the presign expires after 10 minutes. The bucket stays private, and its CORS rule lets only the portal's origin send that upload. The Dashboard stack owns the bucket's whole CORS configuration: it replaces it whenever its rule is created or changes and removes it on delete, so add any other CORS rule there. The dashboard API may only write under `uploads/`, and the agent runtime may only read there. The sandbox has no access to the bucket: the runtime copies each file into the sandbox, where every command the agent runs can read it. Any signed-in user can attach files to any session they can post to, and an upload no message names stays until session retention deletes it.
+
+Voice messages use Amazon Transcribe, the one AWS service the portal adds. The dashboard API starts each job with its own role, and Amazon Transcribe reads the recording and writes the transcript with that role's permissions; no Transcribe role exists. That role may start jobs only with output under `uploads/` in the session bucket, read only this deployment's jobs, and use the session key through Amazon Transcribe. It starts a job only for an audio upload in the caller's session, and returns a job's text only to a caller who names the session the recording belongs to. A job name holds the deployment name and the upload id, nothing a user typed or said. The agent runtime and the sandbox get no Transcribe access: the agent sees the transcript as the message text and the recording as an attachment. Any signed-in user who can post to a session can read the transcript of its recordings. AWS AI services, Amazon Transcribe among them, may store and use content to improve the service unless your organization sets an [AI services opt-out policy](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_ai-opt-out.html).
 
 Retention is set in code, not in the profile. Change `SESSION_RETENTION_DAYS`, `SESSION_NONCURRENT_DAYS`, or `MEMORY_EVENT_EXPIRY_DAYS` in `infra/stacks/common.py` and redeploy the Data and Backend stacks. Log retention lives in `infra/stacks/runtime_common.py`, and the sandbox deletion time in `harness/src/strandly/core/constants.py`.
 
@@ -70,6 +73,7 @@ Retention is set in code, not in the profile. Change `SESSION_RETENTION_DAYS`, `
 |---|---|---|
 | The model in `STRANDLY_MODEL` | The prompt, the conversation, and tool output | Every model call |
 | Anthropic, OpenAI, or Google Vertex AI | Whatever sandbox test code sends them | Only with `sandbox_provider_federation` set ([Direct model providers](operations.md#direct-model-providers)) |
+| Amazon Transcribe in the deployment's Region | Portal voice recordings | When a portal user sends a voice message |
 | Web search | The search queries the agent writes | Only with `STRANDLY_SEARCH_MCP_URL` in the config secret. The WebSearch stack's gateway uses the AgentCore Web Search connector |
 | strandsagents.com | Requests for Strands documentation pages and the integrations catalog | When the agent uses its `strands_` tools |
 | Any website | Pages `web_fetch` requests, and anything sandbox code sends | Always, through the sandbox's NAT gateway |

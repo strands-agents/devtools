@@ -44,6 +44,8 @@ from .common import (
     schedules_cap_environment,
     session_store_statements,
     session_upload_statements,
+    voice_environment,
+    voice_transcription_statements,
 )
 from .lambda_sdk import TZDATA_REQUIREMENT, sdk_layer_dir
 from .runtime_common import bounded_log_group
@@ -91,11 +93,13 @@ class DashboardStack(Stack):
         portal_identity: dict[str, object] | None = None,
         actions: ActionsIngress | None = None,
         dev_callbacks: bool = False,
+        voice_languages: list[str] | None = None,
         **kwargs: object,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
         self._schedules_enabled = schedules_enabled
         self._schedules_cap = schedules_cap_environment(schedules_max_active)
+        self._voice_env = voice_environment(naming, voice_languages or [])
         self._actions = actions
         # Chat attachments go from the browser straight to this bucket (presigned POST).
         self._upload_origin = f"https://{naming.session_bucket(self.account)}.s3.{self.region}.amazonaws.com"
@@ -464,6 +468,11 @@ class DashboardStack(Stack):
             session_bucket, naming, self.region, self.account, write=True
         ):
             fn.add_to_role_policy(statement)
+        # Voice messages (/api/chat/transcribe): Amazon Transcribe jobs over those uploads.
+        for name, value in self._voice_env.items():
+            fn.add_environment(name, value)
+        for statement in voice_transcription_statements(session_bucket, naming, self.region, self.account):
+            fn.add_to_role_policy(statement)
 
         # Chat is gated on a deployed runtime arn: when provided, the read Lambda may also invoke
         # the AgentCore runtime (fire-and-forget launch + poll) so the portal's chat can continue a
@@ -534,14 +543,20 @@ class DashboardStack(Stack):
             integration=integration,
             authorizer=authorizer,
         )
-        # Chat launch / cancel, and the presign for a chat attachment.
-        for path in ("/api/chat", "/api/chat/uploads"):
+        # Chat launch / cancel, the presign for a chat attachment, and a voice message's transcript.
+        for path in ("/api/chat", "/api/chat/uploads", "/api/chat/transcribe"):
             http_api.add_routes(
                 path=path,
                 methods=[apigw.HttpMethod.POST],
                 integration=integration,
                 authorizer=authorizer,
             )
+        http_api.add_routes(
+            path="/api/chat/transcribe/{jobId}",
+            methods=[apigw.HttpMethod.GET],
+            integration=integration,
+            authorizer=authorizer,
+        )
         # Scheduled jobs live in the Scheduler stack, which exists only with a runtime.
         if runtime_arn:
             self._schedules_api(http_api, authorizer, naming, runtime_arn, table, user_pool)

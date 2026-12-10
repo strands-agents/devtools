@@ -8,6 +8,7 @@
  */
 import type { WorkProduct, WorkProductKind } from "../types/workProduct";
 import type {
+  ChatAttachment,
   ChatLaunch,
   ChatPoll,
   PortalApi,
@@ -23,6 +24,7 @@ import type {
   SessionSnapshot,
   SessionSummary,
   StartChatOptions,
+  TranscriptionJob,
   UploadTicket,
 } from "./types";
 import { getDashboardToken, isDashboardAuthEnabled } from "../auth/dashboardToken";
@@ -163,6 +165,17 @@ export class LiveApi implements PortalApi {
 
   uploadFile(ticket: UploadTicket, file: Blob, onProgress?: (fraction: number) => void, signal?: AbortSignal): Promise<void> {
     return presignedPost(ticket, file, onProgress, signal);
+  }
+
+  startTranscription(sessionId: string, recording: ChatAttachment): Promise<TranscriptionJob> {
+    return this.req<TranscriptionJob>(`/api/chat/transcribe`, {
+      method: "POST",
+      body: JSON.stringify({ session_id: sessionId, uploadId: recording.uploadId, name: recording.name }),
+    });
+  }
+
+  pollTranscription(sessionId: string, jobId: string): Promise<TranscriptionJob> {
+    return this.req<TranscriptionJob>(`/api/chat/transcribe/${encodeURIComponent(jobId)}${qs({ session_id: sessionId })}`);
   }
 
   pollChat(taskId: string, sessionId: string, since?: number): Promise<ChatPoll> {

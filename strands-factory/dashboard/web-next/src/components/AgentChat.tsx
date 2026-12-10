@@ -76,7 +76,10 @@ import { relTime } from "../lib/format";
 import { getUserContext } from "../lib/userContext";
 import { attachmentsReady } from "../lib/attachments";
 import { useAttachments } from "../lib/useAttachments";
+import { useVoiceInput } from "../lib/useVoiceInput";
+import { withTranscript } from "../lib/voice";
 import { ComposerAttachments, DropOverlay, SentAttachments } from "./Attachments";
+import { VoiceButton, VoiceStatus } from "./Voice";
 import {
   loadModelSelection,
   saveModelSelection,
@@ -242,6 +245,11 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Files for the next message: dropped on the chat, picked with the paperclip, or pasted.
   const files = useAttachments(sessionId);
+  // A voice message: the recording attaches like a file, and its transcript fills the input to edit.
+  const voice = useVoiceInput(sessionId, files, (text) => {
+    setInput((draft) => withTranscript(draft, text));
+    textareaRef.current?.focus();
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -656,7 +664,7 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
   // new run streams into this panel once the superseded one has closed.
   function send() {
     const text = input.trim();
-    if (!text || !attachmentsReady(files.pending)) return;
+    if (!text || !attachmentsReady(files.pending) || voice.busy) return;
     setInput("");
     void sendText(text, files.take());
   }
@@ -771,7 +779,7 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
   }
 
   const fill = layout === "fill";
-  const canSend = input.trim().length > 0 && !launching && attachmentsReady(files.pending);
+  const canSend = input.trim().length > 0 && !launching && attachmentsReady(files.pending) && !voice.busy;
   const uploading = files.pending.some((a) => a.status === "uploading");
 
   // Drag and drop over the whole chat. Enter/leave fire for every child, so count the depth.
@@ -895,6 +903,14 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
               {files.notice}
             </Alert>
           ) : null}
+          <VoiceStatus
+            state={voice.recorder.state}
+            transcribing={voice.transcribing}
+            notice={voice.notice}
+            onCancel={() => voice.recorder.cancel()}
+            onSkip={() => voice.skip()}
+            onDismiss={() => voice.dismiss()}
+          />
           <ComposerAttachments items={files.pending} onRemove={(id) => files.remove(id)} />
           <div className={classes.inputRow}>
             <input
@@ -919,6 +935,12 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
                 <IconPaperclip size={18} />
               </ActionIcon>
             </Tooltip>
+            <VoiceButton
+              state={voice.recorder.state}
+              transcribing={voice.transcribing}
+              onStart={() => void voice.start()}
+              onStop={() => voice.recorder.stop()}
+            />
             <Textarea
               ref={textareaRef}
               className={classes.textarea}
@@ -962,7 +984,7 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
               onClick={send}
               disabled={!canSend}
               loading={launching}
-              aria-label={uploading ? "Send (waiting for uploads)" : "Send"}
+              aria-label={voice.busy ? "Send (waiting for the voice message)" : uploading ? "Send (waiting for uploads)" : "Send"}
             >
               <IconArrowUp size={18} stroke={2.5} />
             </ActionIcon>

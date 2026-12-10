@@ -180,6 +180,8 @@ dashboard = DashboardStack(
     # transcript falls back to the ledger reconstruction.
     memory_id=ctx("memory_id"),
     actions=actions_ingress,
+    # Languages voice messages are in (comma-separated codes); unset identifies the language.
+    voice_languages=ctx_list("voice_languages"),
     env=env,
 )
 # Deploy order only (no exports): the Dashboard stack sets the sessions bucket's CORS rule, so it

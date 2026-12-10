@@ -24,6 +24,15 @@ Routes (behind an API Gateway HTTP API with a Cognito JWT authorizer):
                                contentType}`` in the chat launch's ``attachments`` (limits in
                                ``strandly.core.uploads``). Verified Cognito users only; 503 without
                                ``STRANDLY_SESSION_BUCKET`` + ``STRANDLY_UPLOAD_KMS_KEY``
+    POST /api/chat/transcribe  start an Amazon Transcribe job over one voice upload: ``{session_id,
+                               uploadId, name}`` → ``{jobId, status}``. Authorized like the upload
+                               route; the object must be in the session's ``uploads/`` prefix and of
+                               an audio type in ``VOICE_MEDIA_FORMATS`` (415 otherwise, 404 when
+                               absent). Repeating it for the same upload returns the same job
+    GET  /api/chat/transcribe/{jobId}?session_id=  poll that job: ``{status: running | done |
+                               failed}``; ``done`` adds ``text`` and ``languageCode``. A job whose
+                               recording is not in that session's uploads is a 404. Both 503 without
+                               ``STRANDLY_TRANSCRIBE_JOB_PREFIX`` and the upload configuration
     GET  /api/chat             poll a launched run by ``task_id`` + ``session_id``; an optional
                                ``since`` cursor also returns the run's live events from that
                                sequence on (incremental streaming for the session page).
@@ -100,9 +109,13 @@ from strandly.core.uploads import (
     ATTACHMENTS_KEY,
     MAX_UPLOAD_BYTES,
     UPLOAD_URL_TTL_SECONDS,
+    VOICE_MEDIA_FORMATS,
     check_attachments,
     content_type_of,
+    is_upload_id,
     sanitize_upload_name,
+    session_upload_prefix,
+    transcript_key,
     upload_key,
 )
 from strandly.ops.people import (
@@ -1534,6 +1547,166 @@ def _upload(event: dict[str, Any], method: str, signer: UploadSigner | None) -> 
                  "key": key, "method": "POST", **post, "expiresIn": UPLOAD_URL_TTL_SECONDS}
 
 
+# A transcript JSON is ~200 bytes per spoken word: a five-minute recording is well under this.
+_TRANSCRIPT_MAX_BYTES = 4 * 1024 * 1024
+_TRANSCRIBE_RUNNING = frozenset({"QUEUED", "IN_PROGRESS"})
+
+
+class Transcriber:
+    """Amazon Transcribe batch jobs over voice uploads in the session bucket.
+
+    The job reads the recording and writes its transcript next to it (:func:`transcript_key`),
+    encrypted with the session key, using this Lambda's own grants. Job names are
+    ``<prefix>-<uploadId>``: unique per upload, and free of user data.
+    """
+
+    def __init__(self, bucket: str, kms_key: str, region: str | None, job_prefix: str,
+                 languages: list[str], *, s3: Any | None = None, transcribe: Any | None = None):
+        self.bucket = bucket
+        self.job_prefix = job_prefix
+        self._kms_key = kms_key
+        self._region = region
+        self._languages = languages
+        self._s3 = s3
+        self._transcribe = transcribe
+
+    def _client(self, service: str) -> Any:
+        import boto3
+
+        return boto3.client(service, region_name=self._region)
+
+    def head(self, key: str) -> dict[str, Any] | None:
+        """``{contentType, size}`` of an object, ``None`` when it does not exist."""
+        self._s3 = self._s3 or self._client("s3")
+        try:
+            head = self._s3.head_object(Bucket=self.bucket, Key=key)
+        except Exception as exc:  # noqa: BLE001 - only a missing object is an answer; the rest re-raise
+            if _aws_code(exc) in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+        return {"contentType": str(head.get("ContentType") or ""), "size": int(head.get("ContentLength") or 0)}
+
+    def start(self, job_name: str, key: str, media_format: str, output_key: str) -> None:
+        """Start the job; one that already exists under this name (a repeated request) is kept."""
+        self._transcribe = self._transcribe or self._client("transcribe")
+        language: dict[str, Any] = {"IdentifyLanguage": True}
+        if len(self._languages) == 1:
+            language = {"LanguageCode": self._languages[0]}
+        elif self._languages:
+            language["LanguageOptions"] = self._languages
+        try:
+            self._transcribe.start_transcription_job(
+                TranscriptionJobName=job_name,
+                Media={"MediaFileUri": f"s3://{self.bucket}/{key}"},
+                MediaFormat=media_format,
+                OutputBucketName=self.bucket,
+                OutputKey=output_key,
+                OutputEncryptionKMSKeyId=self._kms_key,
+                **language,
+            )
+        except Exception as exc:  # noqa: BLE001 - a name conflict means the job exists; the rest re-raise
+            if _aws_code(exc) != "ConflictException":
+                raise
+
+    def job(self, job_name: str) -> dict[str, Any] | None:
+        """The job's description, ``None`` when Transcribe does not know it."""
+        self._transcribe = self._transcribe or self._client("transcribe")
+        try:
+            return dict(self._transcribe.get_transcription_job(TranscriptionJobName=job_name)["TranscriptionJob"])
+        except Exception as exc:  # noqa: BLE001 - an unknown job is an answer; the rest re-raise
+            if _aws_code(exc) in ("BadRequestException", "NotFoundException"):
+                return None
+            raise
+
+    def transcript(self, key: str) -> str:
+        """The transcript text a finished job wrote to ``key``."""
+        self._s3 = self._s3 or self._client("s3")
+        body = self._s3.get_object(Bucket=self.bucket, Key=key)["Body"].read(_TRANSCRIPT_MAX_BYTES + 1)
+        if len(body) > _TRANSCRIPT_MAX_BYTES:
+            raise ValueError("transcript too large")
+        results = json.loads(body).get("results") or {}
+        return " ".join(str(t.get("transcript") or "") for t in results.get("transcripts") or []).strip()
+
+
+def _aws_code(exc: BaseException) -> str:
+    return str((getattr(exc, "response", None) or {}).get("Error", {}).get("Code", ""))
+
+
+def _transcribe(event: dict[str, Any], method: str, job_id: str | None,
+                transcriber: Transcriber | None) -> tuple[int, dict[str, Any]]:
+    """POST /api/chat/transcribe starts a voice upload's job; GET .../{jobId} polls it."""
+    if method != ("POST" if job_id is None else "GET"):
+        return 405, {"error": "method not allowed"}
+    if transcriber is None:
+        return 503, {"error": "voice transcription not configured (STRANDLY_TRANSCRIBE_JOB_PREFIX unset)"}
+    subject, _issuer = _portal_identity(event)
+    if not subject:
+        return 401, {"error": "verified access-token context required"}
+    raw = _parse_body(event) if job_id is None else (event.get("queryStringParameters") or {})
+    try:
+        values = _session_values(raw)
+        session_id = values.get("session_id", "")
+        if not session_id or session_id.startswith("acp-"):
+            raise ValueError("transcription requires the 'session_id' of a portal chat")
+        if job_id is not None:
+            return _transcription_status(transcriber, session_id, job_id)
+        upload_id, name = values.get("uploadId"), values.get("name")
+        if not is_upload_id(upload_id) or not isinstance(name, str) or sanitize_upload_name(name) != name:
+            raise ValueError("transcription requires the upload's 'uploadId' and 'name'")
+        key = upload_key(session_id, upload_id, name)
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+    try:
+        head = transcriber.head(key)
+    except Exception as exc:  # noqa: BLE001 - an AWS error is the route's 502, never a Lambda crash
+        logger.warning("voice upload head failed: key=%s", key, exc_info=True)
+        return 502, {"error": f"the upload could not be read ({_aws_code(exc) or type(exc).__name__})"}
+    if head is None:
+        return 404, {"error": "upload not found (it never finished, or it expired)"}
+    media_format = VOICE_MEDIA_FORMATS.get(head["contentType"].split(";")[0].strip().lower())
+    if media_format is None:
+        return 415, {"error": "not an audio upload Amazon Transcribe accepts", "contentTypes": sorted(VOICE_MEDIA_FORMATS)}
+    if head["size"] > MAX_UPLOAD_BYTES:
+        return 413, {"error": f"files are limited to {MAX_UPLOAD_BYTES} bytes", "maxBytes": MAX_UPLOAD_BYTES}
+    job_name = f"{transcriber.job_prefix}-{upload_id}"
+    try:
+        transcriber.start(job_name, key, media_format, transcript_key(session_id, upload_id))
+    except Exception as exc:  # noqa: BLE001 - as above
+        logger.warning("transcription start failed: job=%s", job_name, exc_info=True)
+        return 502, {"error": f"Amazon Transcribe refused the job ({_aws_code(exc) or type(exc).__name__})"}
+    logger.info("transcription started: sub=%s session_id=%s job=%s", subject, session_id, job_name)
+    return 200, {"jobId": job_name, "status": "running"}
+
+
+def _transcription_status(transcriber: Transcriber, session_id: str, job_id: str) -> tuple[int, dict[str, Any]]:
+    not_found = (404, {"error": "transcription job not found"})
+    prefix = f"{transcriber.job_prefix}-"
+    upload_id = job_id[len(prefix):] if job_id.startswith(prefix) else ""
+    if not is_upload_id(upload_id):
+        return not_found
+    # The job is this session's only when its recording is in this session's uploads.
+    folder = f"s3://{transcriber.bucket}/{session_upload_prefix(session_id)}{upload_id}/"
+    try:
+        job = transcriber.job(job_id)
+    except Exception as exc:  # noqa: BLE001 - as above
+        logger.warning("transcription poll failed: job=%s", job_id, exc_info=True)
+        return 502, {"error": f"Amazon Transcribe did not answer ({_aws_code(exc) or type(exc).__name__})"}
+    if job is None or not str((job.get("Media") or {}).get("MediaFileUri") or "").startswith(folder):
+        return not_found
+    status = job.get("TranscriptionJobStatus")
+    if status in _TRANSCRIBE_RUNNING:
+        return 200, {"jobId": job_id, "status": "running"}
+    if status != "COMPLETED":
+        logger.warning("transcription failed: job=%s reason=%s", job_id, job.get("FailureReason"))
+        return 200, {"jobId": job_id, "status": "failed", "error": "Amazon Transcribe could not transcribe the recording"}
+    try:
+        text = transcriber.transcript(transcript_key(session_id, upload_id))
+    except Exception:  # noqa: BLE001 - reported as a failed transcription, never a 500
+        logger.warning("transcript read failed: job=%s", job_id, exc_info=True)
+        return 200, {"jobId": job_id, "status": "failed", "error": "the transcript could not be read"}
+    return 200, {"jobId": job_id, "status": "done", "text": text, "languageCode": job.get("LanguageCode")}
+
+
 def _work_products(
     event: dict[str, Any], method: str, reader: WorkProductReader | None
 ) -> tuple[int, dict[str, Any]]:
@@ -1575,6 +1748,7 @@ def route(
     titles: SessionTitleStore | None = None,
     people: PeopleDirectory | None = None,
     uploads: UploadSigner | None = None,
+    transcriber: Transcriber | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Pure router: (status_code, body) for an HTTP API v2 event. No AWS unless a reader is used."""
     http = (event.get("requestContext") or {}).get("http") or {}
@@ -1593,6 +1767,9 @@ def route(
 
     if segments == ["api", "chat", "uploads"]:
         return _upload(event, method, uploads)
+
+    if segments[:3] == ["api", "chat", "transcribe"] and len(segments) <= 4:
+        return _transcribe(event, method, segments[3] if len(segments) == 4 else None, transcriber)
 
     if segments == ["api", "workproducts"]:
         return _work_products(event, method, work_products)
@@ -1817,6 +1994,21 @@ def _build_upload_signer() -> UploadSigner | None:
     return UploadSigner(bucket, kms_key, os.environ.get("AWS_REGION"))
 
 
+def _build_transcriber() -> Transcriber | None:
+    """Voice transcription when its job prefix and the upload configuration are wired, else ``None``.
+
+    ``STRANDLY_VOICE_LANGUAGES``: one language code fixes the language; several limit language
+    identification to them; unset identifies any language Transcribe supports.
+    """
+    prefix = os.environ.get("STRANDLY_TRANSCRIBE_JOB_PREFIX")
+    bucket = os.environ.get("STRANDLY_SESSION_BUCKET")
+    kms_key = os.environ.get("STRANDLY_UPLOAD_KMS_KEY")
+    if not prefix or not bucket or not kms_key:
+        return None
+    languages = [code.strip() for code in os.environ.get("STRANDLY_VOICE_LANGUAGES", "").split(",") if code.strip()]
+    return Transcriber(bucket, kms_key, os.environ.get("AWS_REGION"), prefix, languages)
+
+
 def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     """AWS Lambda entrypoint: route, then serialize to an HTTP API v2 proxy response."""
     try:
@@ -1829,6 +2021,7 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
             _build_title_store(),
             _build_people(),
             _build_upload_signer(),
+            _build_transcriber(),
         )
     finally:
         _report_unknown_payload_members()

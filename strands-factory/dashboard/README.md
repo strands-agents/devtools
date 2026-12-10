@@ -39,6 +39,8 @@ dashboard/
 |---|---|---|
 | `POST /api/chat` | portal, MCP | Launch a turn on the runtime for a session (detached; returns a `taskId`), or `{"action": "cancel"}`. An optional `model` (a harness model string) and `effort` go to the runtime's harness model resolution; a choice it refuses, or one that is not a short string, is a 400 with the reason |
 | `POST /api/chat/uploads` | portal | `{session_id, name, size, contentType}`: presign one chat attachment; returns `{uploadId, name, key, url, fields}` |
+| `POST /api/chat/transcribe` | portal | `{session_id, uploadId, name}`: start an Amazon Transcribe job over one voice upload; returns `{jobId, status}` |
+| `GET /api/chat/transcribe/{jobId}?session_id` | portal | Poll that job: `{status: running \| done \| failed}`, and `text` and `languageCode` once `done` |
 | `GET /api/chat?task_id&session_id&since` | portal, MCP | Poll the run's live events from cursor `since` |
 | `GET /api/chat?whoami=1` | portal, MCP, CLI | The person bound to the caller |
 | `GET /api/sessions` | portal, MCP, internal site (invokes the Lambda directly) | Recent sessions from the run-ledger, newest-active first |
@@ -81,6 +83,17 @@ and `STRANDLY_UPLOAD_KMS_KEY` on the Lambda; without them it returns `503`. Depl
 and RuntimeIam stacks and the runtime together: an older runtime accepts the message and ignores
 its files. Nothing in the request shape is portal-specific, so the CLI and MCP clients can adopt it
 later.
+
+**Voice messages.** A voice message is an attachment with `source: "voice"` and an audio type from
+`VOICE_MEDIA_FORMATS` in `strandly.core.uploads`. After the upload, `POST /api/chat/transcribe`
+authorizes like the presign, builds the key from the caller's session, and checks the object with
+`HeadObject`: a missing object gets `404`, a type Amazon Transcribe batch does not take `415`. It
+then starts a job named `<deployment>-<env>-voice-<uploadId>` that reads the recording and writes
+`uploads/<session_id>/<uploadId>/transcript.json` with the session key; a repeat for the same upload
+returns the same job. The portal polls `GET /api/chat/transcribe/{jobId}` every 2 seconds. A job
+whose recording is outside the named session's uploads is a `404`, and an AWS error is a `502`. The
+routes need `STRANDLY_TRANSCRIBE_JOB_PREFIX` besides the upload settings, else `503`;
+`STRANDLY_VOICE_LANGUAGES` (from `-c voice_languages`) fixes or limits the language.
 
 **Titles.** Both session routes return `title` (`null` when untitled). A title is one run-ledger
 row per session, `task_id = session-title#<sid>`, outside the `recent` GSI, so run listings never
