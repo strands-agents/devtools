@@ -108,7 +108,7 @@ runs:
       shell: bash
       run: |
         echo "📦 Installing from pyproject.toml"
-        uv pip install --system ${{ runner.temp }}/strands-agent-runner/strands-command/scripts/python --quiet
+        uv --no-config pip install --system ${{ runner.temp }}/strands-agent-runner/strands-command/scripts/python --quiet
 
     - name: Configure Git
       shell: bash
@@ -257,7 +257,7 @@ runs:
         INPUT_SKILL="$(jq -r '.skill // ""' ${{ runner.temp }}/strands-parsed-input.json)"
         INPUT_INSTRUCTIONS="$(jq -r '.instructions // ""' ${{ runner.temp }}/strands-parsed-input.json)"
         export INPUT_SKILL INPUT_INSTRUCTIONS
-        uv run --no-project ${{ runner.temp }}/strands-agent-runner/strands-command/scripts/python/agent_runner.py "$INPUT_TASK"
+        uv --no-config run --no-project ${{ runner.temp }}/strands-agent-runner/strands-command/scripts/python/agent_runner.py "$INPUT_TASK"
 
     - name: Capture repository state
       shell: bash
