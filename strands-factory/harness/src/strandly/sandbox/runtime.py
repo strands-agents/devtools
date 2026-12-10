@@ -2697,24 +2697,26 @@ class RuntimeSandbox(PosixShellSandbox):
         (``base64 -d`` into a temp file, then ``mv``). Base64 is alphanumeric plus ``+/=``, so each
         chunk is safe to pass as a single-quoted ``printf`` argument.
 
+        Each piece is encoded as it is sent, so the write holds the bytes once plus one piece.
+
         Args:
             path: Destination path (absolute paths are ordinary paths here).
             content: The bytes to write.
-            **kwargs: Ignored; present for forward compatibility.
+            **kwargs: ``cancelled``, an optional callable checked before each piece; once it returns
+                true the write stops and raises. Anything else is ignored.
 
         Raises:
             OSError: If any step of the write fails, naming the step and the service's own message.
         """
-        encoded = base64.b64encode(content).decode("ascii")
+        cancelled = kwargs.get("cancelled")
         quoted = shlex.quote(path)
         # Scratch files live beside the destination so the final `mv` is a same-filesystem rename.
         scratch = shlex.quote(f"{path}.strandly-{uuid.uuid4().hex[:12]}.b64")
         staged = shlex.quote(f"{path}.strandly-{uuid.uuid4().hex[:12]}.part")
 
-        chunks = [
-            encoded[i : i + SANDBOX_WRITE_CHUNK_CHARS]
-            for i in range(0, len(encoded), SANDBOX_WRITE_CHUNK_CHARS)
-        ] or [""]
+        # A multiple of 3 bytes encodes to whole base64 quanta, so the pieces concatenate.
+        piece = SANDBOX_WRITE_CHUNK_CHARS // 4 * 3
+        view = memoryview(content)
 
         try:
             await self._write_step(
@@ -2722,7 +2724,10 @@ class RuntimeSandbox(PosixShellSandbox):
                 "create the parent directory",
                 f'mkdir -p "$(dirname {quoted})" && : > {scratch}',
             )
-            for chunk in chunks:
+            for start in range(0, len(view), piece):
+                if callable(cancelled) and cancelled():
+                    raise OSError(f"Write of {path} cancelled")
+                chunk = base64.b64encode(view[start : start + piece]).decode("ascii")
                 await self._write_step(
                     path, "append file content", f"printf '%s' {shlex.quote(chunk)} >> {scratch}"
                 )

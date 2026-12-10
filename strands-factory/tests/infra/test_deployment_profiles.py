@@ -88,6 +88,10 @@ def test_generic_app_synthesizes_without_credentials_or_addons(tmp_path):
                         "JSII_SILENCE_WARNING_UNTESTED_NODE_VERSION": "1"})
     subprocess.run([sys.executable, str(app)], cwd=app.parent, env=environment, check=True)
     assert list(tmp_path.glob("*-Data-preview.template.json"))
+    # The Dashboard stack sets the sessions bucket's CORS rule: it deploys after Data, deletes before.
+    artifacts = json.loads((tmp_path / "manifest.json").read_text())["artifacts"]
+    (dashboard,) = [a for name, a in artifacts.items() if name.endswith("-Dashboard-preview")]
+    assert any(d.endswith("-Data-preview") for d in dashboard["dependencies"])
     assert not list(tmp_path.glob("*-Oidc-preview.template.json"))
     assert not list(tmp_path.glob("*-RuntimeAccess-preview.template.json"))
     for template in tmp_path.glob("*.template.json"):

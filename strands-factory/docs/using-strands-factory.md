@@ -81,15 +81,15 @@ The model field under the chat input chooses the model and effort for your next 
 
 ### Attach files
 
-To give the agent files with your message, drop them on the chat, pick them with the paperclip button, or paste them into the message box. Each file uploads as soon as you add it and shows its progress under the box. **Send** stays off while a file uploads and while a failed one is listed; remove a file with its **x**. A message needs text to go with its files.
+To give the agent files with your message, drop them on the chat, pick them with the paperclip button, or paste them into the message box. A file copied in Finder or Explorer may paste as its name instead; drop it or use the paperclip. Each file uploads as soon as you add it and shows its progress under the box. **Send** stays off while a file uploads and while a failed one is listed; remove a file with its **x**. A message needs text to go with its files.
 
 | Limit | Value |
 |---|---|
-| Size of one file | 25 MB |
+| Size of one file | 10 MB |
 | Files in one message | 10 |
-| Total size of one message's files | 50 MB |
+| Total size of one message's files | 25 MB |
 
-The agent finds each file in its sandbox at `/mnt/workspace/uploads/<upload id>/<file name>`, and the turn tells it each file's name, size, type, and path. The runtime copies the files before the agent starts, so large ones delay its first step. The agent reads them with its own tools; the files do not go into the prompt. A file that does not reach the sandbox is named in the turn, and the agent tells you. Characters in a file name that are unsafe in a path become `_`. Attachments are kept like the rest of the session ([What a deployment stores](security.md#what-a-deployment-stores)).
+The agent finds each file in its sandbox at `/mnt/workspace/uploads/<upload id>/<file name>`, and the turn tells it each file's name, size, type, and path. The runtime copies the files into the sandbox before the agent starts, about 30 KB per sandbox command, so a message with several megabytes of files can wait minutes for its first reply. The chat shows **Copying N attached files into the sandbox…** meanwhile, **Stop** ends the copy, and a new message takes the files not yet copied into its own turn. The agent reads the files with its own tools; they do not go into the prompt. Each message that carried files keeps a line with their paths, so later turns can find them again. A file that does not reach the sandbox is named in the turn, and the agent tells you. Characters in a file name that are unsafe in a path become `_`. Attachments are kept like the rest of the session ([What a deployment stores](security.md#what-a-deployment-stores)).
 
 ## CLI
 

@@ -350,19 +350,3 @@ describe("context blocks (text the agent added to a turn)", () => {
     expect(contextLabel("strands:context-injector")).toBe("");
   });
 });
-
-describe("groupBlocks: a context block repeated on every model call", () => {
-  it("shows once per message", () => {
-    const files: ChatBlock = { kind: "context", source: "attachments:injector", text: "# Attached files" };
-    const rows = groupBlocks([
-      files,
-      { kind: "tool", id: "1", name: "shell" },
-      { kind: "result", id: "1", status: "success", text: "ok" },
-      files,
-      { kind: "context", source: "attachments:injector", text: "# Attached files (other)" },
-    ]);
-    const [row] = rows;
-    if (row.kind !== "activity") throw new Error("expected one activity row");
-    expect(row.items.filter((i: ActivityRow) => i.kind === "context")).toHaveLength(2);
-  });
-});

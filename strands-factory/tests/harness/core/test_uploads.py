@@ -19,9 +19,9 @@ UID = "0123456789abcdef0123456789abcdef"
 
 
 def test_limits_are_the_documented_defaults():
-    assert uploads.MAX_UPLOAD_BYTES == 25 * 1024 * 1024
+    assert uploads.MAX_UPLOAD_BYTES == 10 * 1024 * 1024
     assert uploads.MAX_ATTACHMENTS_PER_MESSAGE == 10
-    assert uploads.MAX_ATTACHMENT_BYTES_PER_MESSAGE == 50 * 1024 * 1024
+    assert uploads.MAX_ATTACHMENT_BYTES_PER_MESSAGE == 25 * 1024 * 1024
     assert uploads.MAX_UPLOAD_NAME_CHARS == 120
     assert uploads.UPLOADS_PREFIX == "uploads"
 

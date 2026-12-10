@@ -75,7 +75,7 @@ bucket; the name comes back sanitized. The browser form-POSTs `fields` and the f
 runtime copies each one into the sandbox before the turn's model call. The presign pins the exact
 key, the byte length, the content type, and SSE-KMS with the session key, and expires after 10
 minutes. Only a verified Cognito user may presign, for a session they may post to (not `acp-`).
-Limits: 25 MB per file, 10 files and 50 MB per message (`strandly.core.uploads`); an oversized file
+Limits: 10 MB per file, 10 files and 25 MB per message (`strandly.core.uploads`); an oversized file
 gets `413`, any other bad request or attachment `400`. The route needs `STRANDLY_SESSION_BUCKET`
 and `STRANDLY_UPLOAD_KMS_KEY` on the Lambda; without them it returns `503`. Deploy the Data, Dashboard
 and RuntimeIam stacks and the runtime together: an older runtime accepts the message and ignores

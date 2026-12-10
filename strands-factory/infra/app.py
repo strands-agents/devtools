@@ -182,6 +182,9 @@ dashboard = DashboardStack(
     actions=actions_ingress,
     env=env,
 )
+# Deploy order only (no exports): the Dashboard stack sets the sessions bucket's CORS rule, so it
+# deploys after the bucket exists and is deleted before it.
+dashboard.add_dependency(data)
 
 # Ingress needs a deployed runtime to dispatch to — only synthesize it once a runtime ARN is known.
 # It reads the dedup table by name (same no-import rationale as the dashboard above).

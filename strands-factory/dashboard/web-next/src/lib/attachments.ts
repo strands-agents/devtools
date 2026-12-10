@@ -6,9 +6,9 @@
 import type { ChatAttachment, PortalApi } from "../api/types";
 import { ApiError } from "../api/errors";
 
-export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
-export const MAX_ATTACHMENT_BYTES_PER_MESSAGE = 50 * 1024 * 1024;
+export const MAX_ATTACHMENT_BYTES_PER_MESSAGE = 25 * 1024 * 1024;
 
 /** One file in the composer, from pick to upload. */
 export interface PendingAttachment {
@@ -30,9 +30,15 @@ export function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** A browser File's type as the API takes it: bare `type/subtype`, octet-stream when unknown. */
+// The server's MIME rule (`strandly.core.uploads.content_type_of`): bare `type/subtype`, each part
+// at most 64 characters.
+const TOKEN = "[a-z0-9][a-z0-9!#$&^_.+-]{0,63}";
+const CONTENT_TYPE = new RegExp(`^${TOKEN}/${TOKEN}$`);
+
+/** A browser File's type as the API takes it: bare `type/subtype`, else octet-stream. */
 export function contentTypeOf(type: string): string {
-  return type.split(";")[0].trim().toLowerCase() || "application/octet-stream";
+  const bare = type.split(";")[0].trim().toLowerCase();
+  return CONTENT_TYPE.test(bare) ? bare : "application/octet-stream";
 }
 
 /**

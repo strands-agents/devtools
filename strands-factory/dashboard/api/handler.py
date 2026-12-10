@@ -96,6 +96,7 @@ from strandly.core.session_ids import (
     store_session_id as _store_session_id,  # noqa: F401 — compatibility
 )
 from strandly.core.uploads import (
+    ATTACHED_NOTE_PREFIX,
     ATTACHMENTS_KEY,
     MAX_UPLOAD_BYTES,
     UPLOAD_URL_TTL_SECONDS,
@@ -885,8 +886,8 @@ def _parse_content(content: Any) -> dict[str, Any]:
     clipped input) and each ``toolResult`` (status + clipped output) as ``{"kind": "text" | "tool" |
     "result", ...}`` — so a transcript renders the message exactly as the model produced it.
     ``text`` (the text blocks joined), ``tools`` and ``tool_results`` are the same content split by
-    kind, for flat renderers. Text the agent added to a turn (an SDK ``injected`` block, or a
-    ``summary`` of earlier history) is a ``"context"`` block with its ``source``, only in ``blocks``,
+    kind, for flat renderers. Text the agent added to a turn (an SDK ``injected`` block, a
+    ``summary`` of earlier history, or the runtime's attached-files line) is a ``"context"`` block with its ``source``, only in ``blocks``,
     so it never reads as the user's or the model's words. Raises ``TypeError`` for a non-list so
     callers can treat a malformed message uniformly."""
     if not isinstance(content, list):
@@ -895,7 +896,10 @@ def _parse_content(content: Any) -> dict[str, Any]:
     for b in content:
         if not isinstance(b, dict):
             continue
-        if "text" in b:
+        # The runtime's line of attached-file paths on a stored ask (never its first block).
+        if blocks and isinstance(b.get("text"), str) and b["text"].startswith(ATTACHED_NOTE_PREFIX):
+            blocks.append({"kind": "context", "source": "attachments", "text": _clip(b["text"], _TOOL_RESULT_LIMIT) or ""})
+        elif "text" in b:
             blocks.append({"kind": "text", "text": str(b["text"] if b["text"] is not None else "")})
         elif isinstance(b.get("injected"), dict):
             source = str(b["injected"].get("source") or "")

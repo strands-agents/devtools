@@ -58,14 +58,7 @@ export type Row = TextRow | { kind: "activity"; items: ActivityRow[] };
 export function groupBlocks(blocks: ChatBlock[]): Row[] {
   const rows: Row[] = [];
   const pending = new Map<string, ToolRow>();
-  // A block injected on every model call of a turn (the attachments list) shows once.
-  const contexts = new Set<string>();
   for (const b of blocks) {
-    if (b.kind === "context") {
-      const key = `${b.source}\0${b.text}`;
-      if (contexts.has(key)) continue;
-      contexts.add(key);
-    }
     if (b.kind === "text") {
       rows.push(b);
       continue;

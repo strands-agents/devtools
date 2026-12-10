@@ -10,6 +10,9 @@ import aws_cdk as cdk
 import pytest
 from aws_cdk.assertions import Template
 
+if sys.version_info < (3, 11):
+    pytest.skip("the CDK app reads uv.lock with tomllib", allow_module_level=True)
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "infra"))
 from stacks.common import SESSION_RETENTION_DAYS, Naming  # noqa: E402
 from stacks.dashboard_stack import DashboardStack  # noqa: E402
@@ -70,7 +73,10 @@ def test_the_bucket_cors_rule_names_the_portal_origin_only(dashboard: Template):
     assert "PortalDistribution" in create  # the origin is the portal's own distribution
     assert '\\"AllowedMethods\\":[\\"POST\\"]' in create
     assert "localhost" not in create  # dev origins only with dev_callbacks
-    assert "deleteBucketCors" in json.dumps(cors["Properties"]["Delete"])
+    delete = json.dumps(cors["Properties"]["Delete"])
+    assert "deleteBucketCors" in delete
+    # A bucket already gone must not leave the Dashboard stack DELETE_FAILED.
+    assert '\\"ignoreErrorCodesMatching\\":\\"NoSuchBucket\\"' in delete
     cors_grants = [st for st in _statements(dashboard) if "s3:PutBucketCORS" in _actions(st)]
     assert cors_grants == [{"Action": "s3:PutBucketCORS", "Effect": "Allow", "Resource": f"arn:aws:s3:::{_BUCKET}"}]
 

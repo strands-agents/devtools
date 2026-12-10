@@ -31,7 +31,7 @@ describe("checkFiles", () => {
     expect(accepted).toEqual([]);
     expect(rejected).toEqual([
       { name: "empty", reason: "it is empty" },
-      { name: "huge.iso", reason: "it is over 25.0 MB" },
+      { name: "huge.iso", reason: "it is over 10.0 MB" },
     ]);
   });
 
@@ -43,8 +43,8 @@ describe("checkFiles", () => {
   });
 
   it("stops at the per-message total and ignores failed uploads", () => {
-    const current = [done(MAX_ATTACHMENT_BYTES_PER_MESSAGE - 20 * MB), { size: 20 * MB, status: "error" as const }];
-    const { accepted, rejected } = checkFiles(current, [{ name: "fits", size: 20 * MB }, { name: "over", size: 1 }]);
+    const current = [done(MAX_ATTACHMENT_BYTES_PER_MESSAGE - 8 * MB), { size: 8 * MB, status: "error" as const }];
+    const { accepted, rejected } = checkFiles(current, [{ name: "fits", size: 8 * MB }, { name: "over", size: 1 }]);
     expect(accepted).toEqual([0]);
     expect(rejected.map((r) => r.name)).toEqual(["over"]);
   });
@@ -64,6 +64,10 @@ describe("formatting", () => {
     expect([formatBytes(12), formatBytes(2048), formatBytes(3 * MB)]).toEqual(["12 B", "2.0 KB", "3.0 MB"]);
     expect(contentTypeOf("")).toBe("application/octet-stream");
     expect(contentTypeOf("Text/Plain; charset=utf-8")).toBe("text/plain");
+    // What the server would refuse goes as octet-stream rather than failing the presign.
+    expect(contentTypeOf("application/x-" + "a".repeat(70))).toBe("application/octet-stream");
+    expect(contentTypeOf("weird")).toBe("application/octet-stream");
+    expect(contentTypeOf("a/b/c")).toBe("application/octet-stream");
   });
 });
 

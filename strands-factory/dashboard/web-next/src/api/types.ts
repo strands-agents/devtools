@@ -9,6 +9,7 @@ import type { WorkProduct } from "../types/workProduct";
  *   - "tool_input"  — the call's COMPLETE arguments, keyed by the same `toolUseId`
  *   - "tool_result" — `data.status` + `data.content` (a list of `{text}` blocks)
  *   - "retry"       — a transient model error; the turn is being re-run
+ *   - "status"      — `text`: a runtime step before the agent's output (copying attachments)
  */
 export interface ChatEvent {
   kind: string;

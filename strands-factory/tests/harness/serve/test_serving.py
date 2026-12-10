@@ -2625,3 +2625,16 @@ async def test_a_stop_on_an_idle_session_cancels_its_background_tasks(monkeypatc
     assert agent.cancels == [True]
     again = await invoke({"action": "cancel", "sessionId": "s-idle-bg"})
     assert again == {"status": "idle", "sessionId": "s-idle-bg"}
+
+
+@pytest.mark.asyncio
+async def test_run_turn_reports_the_attachment_copy_before_the_turn(tmp_path, monkeypatch, text_model):
+    from strandly.serve.turn import run_turn
+
+    use_model(monkeypatch, lambda _model: text_model("ok"))
+    item = {"uploadId": "0" * 32, "name": "a.txt", "size": 1, "contentType": "text/plain"}
+    ctx = RuntimeContext(cwd=str(tmp_path), event={"attachments": [item, {**item, "uploadId": "1" * 32}]})
+    events = [e async for e in run_turn(Config(values={}), "hi", ctx)]
+    assert (events[0].kind, events[0].text) == ("status", "Copying 2 attached files into the sandbox…")
+    plain = [e async for e in run_turn(Config(values={}), "hi", RuntimeContext(cwd=str(tmp_path)))]
+    assert "status" not in [e.kind for e in plain]

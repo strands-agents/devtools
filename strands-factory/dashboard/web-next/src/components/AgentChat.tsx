@@ -510,6 +510,7 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
    */
   async function streamTurn(taskId: string, gen: number, tail: boolean): Promise<void> {
     let live: LiveTurn = emptyTurn();
+    let phase: string | null = null; // a runtime status (copying attachments) shown until output arrives
     let turns = tail ? 1 : 0; // a tail join never saw the first turn_start — the next one IS a rollover
     let reuseTurn = false; // a transient retry's turn_start continues THIS turn (older runtimes name no reason)
     let joined = tail; // the live bubble holds only what arrived after we attached — caption it
@@ -558,6 +559,14 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
         say("Starting the next turn…");
         return;
       }
+      if (ev.kind === "status") {
+        // A runtime step before the agent's first output (copying attachments): it holds the status
+        // line until the agent shows something.
+        phase = ev.text || null;
+        if (phase) say(phase);
+        return;
+      }
+      if (ev.kind !== "turn_start" && ev.kind !== "done") phase = null;
       if (ev.kind === "retry") {
         // Transient model error, the model call re-runs: the partial draft is being re-generated.
         // (An older runtime re-ran the whole turn, whose turn_start continues this bubble.)
@@ -635,7 +644,7 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
       } else {
         unknownStreak = 0;
       }
-      say(`Agent is working — streaming live (${stStatus || "running"})…`);
+      say(phase ?? `Agent is working — streaming live (${stStatus || "running"})…`);
     }
     closeLive(
       live.text

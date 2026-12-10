@@ -553,8 +553,10 @@ class DashboardStack(Stack):
         """The session bucket's CORS rule: the portal may POST a presigned upload, nothing else.
 
         The bucket belongs to the Data stack, which deploys before the portal's distribution exists,
-        so this stack sets the rule (``PutBucketCors``) and removes it on delete. The Data stack's
-        template sets no CORS, so its updates never touch the rule. The bucket stays private: CORS
+        so this stack sets the rule (``PutBucketCors``) and removes it on delete. Both calls replace
+        or remove the bucket's WHOLE CORS configuration: this resource owns it, so add any other
+        rule here. The Data stack's template sets no CORS, so its updates never touch the rule. A
+        bucket already gone (``NoSuchBucket``) does not fail the delete. The bucket stays private: CORS
         lets the browser read the POST's response, while the presigned policy authorizes the write.
         """
         cors = {"CORSRules": [{
@@ -579,6 +581,7 @@ class DashboardStack(Stack):
             ),
             on_delete=cr.AwsSdkCall(
                 service="S3", action="deleteBucketCors", parameters={"Bucket": bucket},
+                ignore_error_codes_matching="NoSuchBucket",
             ),
             policy=cr.AwsCustomResourcePolicy.from_statements([
                 iam.PolicyStatement(actions=["s3:PutBucketCORS"], resources=[bucket_arn]),

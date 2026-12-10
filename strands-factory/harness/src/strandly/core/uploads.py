@@ -16,15 +16,17 @@ from typing import Any
 ATTACHMENTS_KEY = "attachments"
 #: Session-bucket prefix every upload lives under: ``uploads/<session_id>/<upload_id>/<name>``.
 UPLOADS_PREFIX = "uploads"
-#: Limits per file and per message. The runtime copies files into the sandbox in 30 KB commands,
-#: so these bound how long a turn waits before its model call.
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+#: Limits per file and per message. The runtime copies files into the sandbox 30 KB per sandbox
+#: command, so these bound how long a turn waits before its model call: 10 MB is ~350 commands.
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_ATTACHMENTS_PER_MESSAGE = 10
-MAX_ATTACHMENT_BYTES_PER_MESSAGE = 50 * 1024 * 1024
+MAX_ATTACHMENT_BYTES_PER_MESSAGE = 25 * 1024 * 1024
 MAX_UPLOAD_NAME_CHARS = 120
 #: Also bounded in UTF-8 bytes: a file name is at most 255 bytes, and the sandbox's write path adds
 #: a scratch suffix to it.
 MAX_UPLOAD_NAME_BYTES = 200
+#: Starts the line the runtime keeps on a stored ask that carried files: their sandbox paths.
+ATTACHED_NOTE_PREFIX = "[Attached files] "
 #: How long a presigned upload stays valid.
 UPLOAD_URL_TTL_SECONDS = 600
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
