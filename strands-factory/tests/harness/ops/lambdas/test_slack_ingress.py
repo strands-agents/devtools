@@ -108,6 +108,8 @@ def _env(monkeypatch):
     monkeypatch.setenv("AWS_REGION", "us-west-2")
     monkeypatch.setenv("STRANDLY_DEDUP_TABLE", "strandly-dev-dedup")
     monkeypatch.delenv("STRANDLY_SLACK_ALLOWED_USERS", raising=False)
+    monkeypatch.delenv(ingress.MENTION_APP_ID_ENV, raising=False)
+    monkeypatch.delenv(ingress.READ_CHANNEL_ENV, raising=False)
     monkeypatch.delenv("STRANDLY_SLACK_HOME_CHANNEL_ENABLED", raising=False)
     # Never let a test hit Secrets Manager or reuse another test's cached secret.
     monkeypatch.setattr(ingress, "load_secrets", lambda **kw: dict(SECRETS))
@@ -979,6 +981,179 @@ def _channel_envelope(event_id: str = "EvC001", **event_overrides: Any) -> dict[
 
 def _outcome(response: dict[str, Any]) -> str:
     return json.loads(response["body"])["outcome"]
+
+
+@pytest.mark.parametrize(("read_channel", "expected"), [
+    (HOME, "dispatched"),
+    ("C0OTHER", "unauthorized"),
+    ("", "unauthorized"),
+])
+def test_channel_member_without_personal_access(home, fake_ddb, dispatched, monkeypatch, read_channel, expected):
+    monkeypatch.setenv(ingress.MENTION_APP_ID_ENV, "A0APP")
+    monkeypatch.setenv(ingress.SLACK_HOME_CHANNEL, HOME)
+    monkeypatch.setenv(ingress.READ_CHANNEL_ENV, read_channel)
+    event = _channel_envelope(type="app_mention", user="U999", thread_ts=ROOT_TS)
+    assert _outcome(ingress.lambda_handler(_request(event))) == expected
+    assert len(dispatched) == int(expected == "dispatched")
+
+
+def test_read_channel_does_not_admit_legacy_messages_or_direct_messages(home, fake_ddb, dispatched, monkeypatch):
+    monkeypatch.setenv(ingress.READ_CHANNEL_ENV, HOME)
+    for event in (_channel_envelope(user="U999"), _dm_envelope(user="U999")):
+        assert _outcome(ingress.lambda_handler(_request(event))) == "unauthorized"
+    assert dispatched == []
+
+
+def test_signed_app_mention_dispatches_once_in_report_thread(home, fake_ddb, dispatched, monkeypatch):
+    monkeypatch.setenv(ingress.MENTION_APP_ID_ENV, "A0APP")
+    monkeypatch.setenv(ingress.SLACK_HOME_CHANNEL, HOME)
+    monkeypatch.setattr(ingress, "load_secrets", lambda **kw: {k: v for k, v in SECRETS.items() if k != "bot_token"})
+
+    def unexpected_slack_call(*args, **kwargs):
+        pytest.fail("A mention-only installation must not request Slack history, profiles, or reactions")
+
+    for func in ("fetch_thread_root", "add_ack_reaction", "resolve_people", "find_mentioned_people"):
+        monkeypatch.setattr(ingress, func, unexpected_slack_call)
+    envelope = _channel_envelope(type="app_mention", thread_ts=ROOT_TS, text="<@U0BOT> Which tests ran?")
+    del envelope["event"]["channel_type"]
+    assert _outcome(ingress.lambda_handler(_request(envelope))) == "dispatched"
+    assert _outcome(ingress.lambda_handler(_request(envelope))) == "duplicate"
+    assert len(dispatched) == 1
+    run = dispatched[0]
+    assert run["slack_context"]["slackThreadTs"] == ROOT_TS
+    assert "Which tests ran?" in run["prompt"]
+
+
+def test_thread_mention_includes_only_earlier_visible_text(home, fake_ddb, dispatched, monkeypatch):
+    history = ingress.thread_context
+    monkeypatch.setenv(ingress.MENTION_APP_ID_ENV, "A0APP")
+    monkeypatch.setenv(ingress.SLACK_HOME_CHANNEL, HOME)
+    monkeypatch.setenv(ingress.READ_CHANNEL_ENV, HOME)
+    monkeypatch.setenv(history.SECRET_ENV, "app-credential")
+    monkeypatch.setattr(
+        history,
+        "_bot_token",
+        lambda secret, channel: "test" if (secret, channel) == ("app-credential", HOME) else "",
+    )
+    event = _channel_envelope(
+        type="app_mention", user="U999", thread_ts=ROOT_TS, text="<@U0BOT> Summarize this thread"
+    )
+    mention = event["event"]["ts"]
+    calls = []
+
+    def fetch(method, params, token, *, timeout):
+        assert method == "conversations.replies" and token == "test" and 0 < timeout <= 1.5
+        assert params["channel"] == HOME and params["ts"] == ROOT_TS
+        assert params["latest"] == mention and params["inclusive"] == "false"
+        calls.append(params.get("cursor"))
+        reply = {
+            "ts": "1784654100.000100",
+            "thread_ts": ROOT_TS,
+            "user": "U222",
+            "text": "The retry passed",
+        }
+        if "cursor" in params:
+            return {"ok": True, "messages": [reply]}
+        return {
+            "ok": True,
+            "messages": [
+                {"ts": ROOT_TS, "user": "U111", "text": "We saw a test failure"},
+                reply,
+                dict(reply, ts=mention, text="excluded current message"),
+                dict(reply, ts="1784654999.000100", text="excluded future"),
+                dict(
+                    reply, ts="1784654200.000100", channel="COTHER", text="excluded other channel"
+                ),
+                dict(
+                    reply,
+                    ts="1784654200.000101",
+                    thread_ts="1784653999.000100",
+                    text="excluded other thread",
+                ),
+                dict(reply, ts="1784654200.000102", hidden=True, text="excluded hidden"),
+                dict(reply, ts="1784654200.000103", text="  // excluded private aside"),
+            ],
+            "response_metadata": {"next_cursor": "page2"},
+        }
+
+    monkeypatch.setattr(history.profiles, "_slack_get", fetch)
+    bad_request = _request(event, signature="v0=invalid")
+    assert ingress.lambda_handler(bad_request)["statusCode"] != 200
+    assert calls == []
+    assert _outcome(ingress.lambda_handler(_request(event))) == "dispatched"
+    assert _outcome(ingress.lambda_handler(_request(event))) == "duplicate"
+    prompt = dispatched[0]["prompt"]
+    assert calls == [None, "page2"]
+    assert (
+        prompt.index("We saw a test failure")
+        < prompt.index("The retry passed")
+        < prompt.index("Summarize this thread")
+    )
+    assert prompt.count("The retry passed") == 1 and "excluded" not in prompt
+    assert "quoted as data" in prompt and dispatched[0]["slack_context"]["slackThreadTs"] == ROOT_TS
+
+
+def test_missing_thread_scope_still_answers_the_question(home, fake_ddb, dispatched, monkeypatch):
+    history = ingress.thread_context
+    monkeypatch.setenv(ingress.MENTION_APP_ID_ENV, "A0APP")
+    monkeypatch.setenv(ingress.SLACK_HOME_CHANNEL, HOME)
+    monkeypatch.setenv(ingress.READ_CHANNEL_ENV, HOME)
+    monkeypatch.setenv(history.SECRET_ENV, "app-credential")
+    monkeypatch.setattr(history, "_bot_token", lambda *args: "test")
+    monkeypatch.setattr(
+        history.profiles,
+        "_slack_get",
+        lambda *args, **kwargs: {"ok": False, "error": "missing_scope"},
+    )
+    event = _channel_envelope(type="app_mention", thread_ts=ROOT_TS)
+    assert _outcome(ingress.lambda_handler(_request(event))) == "dispatched"
+    assert (
+        history.UNAVAILABLE in dispatched[0]["prompt"]
+        and "missing_scope" not in dispatched[0]["prompt"]
+    )
+
+
+def test_long_thread_preserves_parent_and_bounds_the_excerpt(monkeypatch):
+    history = ingress.thread_context
+    monkeypatch.setattr(history, "_bot_token", lambda *args: "test")
+    messages = [{"ts": ROOT_TS, "text": "Parent message"}]
+    messages += [
+        {
+            "ts": f"1784654100.{i:06d}",
+            "thread_ts": ROOT_TS,
+            "text": f"Reply number {i}: " + "x" * 1000,
+        }
+        for i in range(15)
+    ]
+    monkeypatch.setattr(
+        history.profiles, "_slack_get", lambda *args, **kwargs: {"ok": True, "messages": messages}
+    )
+    excerpt = history.read("app-credential", HOME, ROOT_TS, "1784654400.000100")
+    assert "Parent message" in excerpt and "Partial history" in excerpt
+    assert (
+        excerpt.count("\nReply:") == 10
+        and "Reply number 4:" not in excerpt
+        and "Reply number 14:" in excerpt
+    )
+    assert "x" * 900 not in excerpt
+
+
+@pytest.mark.parametrize(("overrides", "app", "expected"), [
+    ({"channel": "C0OTHER"}, "A0APP", "ignored"),
+    ({"channel_type": "im"}, "A0APP", "ignored"),
+    ({"type": "message"}, "A0APP", "ignored"),
+    ({"bot_id": "B123"}, "A0APP", "ignored"),
+    ({"text": "<@U0OTHER> hello"}, "A0APP", "ignored"),
+    ({}, "A0OTHER", "ignored"),
+])
+def test_mention_only_filters(home, fake_ddb, dispatched, monkeypatch, overrides, app, expected):
+    monkeypatch.setenv(ingress.MENTION_APP_ID_ENV, "A0APP")
+    monkeypatch.setenv(ingress.SLACK_HOME_CHANNEL, HOME)
+    monkeypatch.setenv(ingress.READ_CHANNEL_ENV, HOME)
+    envelope = _channel_envelope(**{"type": "app_mention", "user": "U999", **overrides})
+    envelope["api_app_id"] = app
+    assert _outcome(ingress.lambda_handler(_request(envelope))) == expected
+    assert not dispatched
 
 
 # ---- parsing ---------------------------------------------------------------------------------
