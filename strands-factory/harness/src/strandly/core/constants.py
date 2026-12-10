@@ -310,6 +310,8 @@ SANDBOX_GIT_CREDENTIAL_WRITTEN = "written"
 SANDBOX_DOWNLOADS_KEY = "downloads"
 SANDBOX_DOWNLOADS_STATUS_KEY = "downloadsStatus"
 SANDBOX_DOWNLOAD_OK = "ok"
+#: True in the sandbox's answer to its process's first invoke: a new instance, not yet set up.
+SANDBOX_FRESH_KEY = "fresh"
 
 #: Printed by the git bootstrap when a credential was expected but is not on disk — the one failure
 #: the wake response cannot see, because it would mean the command shell's ``$HOME`` differs from the

@@ -34,6 +34,7 @@ import contextlib
 import os
 import re
 import shutil
+import threading
 import time
 from typing import Any
 
@@ -74,9 +75,11 @@ DOWNLOAD_OK = "ok"
 #: One file's whole budget, retries included: a stuck GET must not hold the turn.
 DOWNLOAD_SECONDS = 60
 _DOWNLOAD_TOKEN = re.compile(r"[0-9a-f]{32}")
-_PART = re.compile(r"\.strandly-[0-9a-f]{12}\.part\Z")
 _MAX_DOWNLOADS = 20
-_STALE_PART_SECONDS = 3600
+
+#: Answer key set true on this process's first invoke: the harness learns the instance is new.
+FRESH_KEY = "fresh"
+_first_call = threading.Lock()
 
 app = BedrockAgentCoreApp()
 
@@ -109,50 +112,64 @@ def configure_git_credential(token: str) -> str:
 
 
 def _download(url: str, path: str, size: int) -> str:
-    """Fetch ``url`` to ``path`` if it is exactly ``size`` bytes, atomically. Never raises or names the URL."""
-    import secrets
-    import urllib.error
-    import urllib.request
+    """Fetch ``url`` to ``path`` if it is exactly ``size`` bytes, atomically. Never raises or names the URL.
 
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-            return None
+    ``http.client`` (urllib's own transport) rather than ``urlopen``: it exposes the socket, so every
+    read gets what is left of the budget, and it follows no redirect.
+    """
+    import http.client
+    import secrets
+    import ssl
+    import urllib.parse
 
     deadline = time.monotonic() + DOWNLOAD_SECONDS
     part = f"{path}.strandly-{secrets.token_hex(6)}.part"
+    parts = urllib.parse.urlsplit(url)
+    target = parts.path + (f"?{parts.query}" if parts.query else "")
     error = "failed: no attempt"
     for attempt in range(3):
-        left = deadline - time.monotonic()
         if attempt:
-            time.sleep(min(0.5 * 2**attempt, max(left - 1, 0)))
-            left = deadline - time.monotonic()
-        if left <= 1:
+            time.sleep(min(0.5 * 2**attempt, max(deadline - time.monotonic() - 1, 0)))
+        if deadline - time.monotonic() <= 1:
             break
+        connection = http.client.HTTPSConnection(
+            parts.hostname or "", parts.port, timeout=min(deadline - time.monotonic(), 15),
+            context=ssl.create_default_context(),
+        )
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
+            connection.connect()
+            sock = connection.sock  # kept: a Connection: close answer drops it from the connection
+            connection.request("GET", target)
+            response = connection.getresponse()
+            if response.status != 200:
+                error = f"failed: HTTP {response.status}"
+                if response.status < 500 and response.status != 429:
+                    break
+                continue
             fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-            with os.fdopen(fd, "wb") as out, urllib.request.build_opener(NoRedirect).open(
-                url, timeout=min(left, 15)
-            ) as response:
+            with os.fdopen(fd, "wb") as out:
                 got = 0
-                while chunk := response.read1(1 << 16):  # whatever has arrived, so the deadline holds
+                while not response.isclosed():  # it closes itself, and the socket, at its length
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return f"failed: timed out after {DOWNLOAD_SECONDS} s"
+                    sock.settimeout(min(left, 15))
+                    chunk = response.read1(1 << 16)
+                    if not chunk:
+                        break
                     got += len(chunk)
                     if got > size:
                         return "failed: larger than the upload"
-                    if time.monotonic() > deadline:
-                        return f"failed: timed out after {DOWNLOAD_SECONDS} s"
                     out.write(chunk)
             if got != size:
                 return f"failed: got {got} bytes, expected {size}"
             os.replace(part, path)
             return DOWNLOAD_OK
-        except urllib.error.HTTPError as e:
-            error = f"failed: HTTP {e.code}"
-            if e.code < 500 and e.code != 429:
-                break
-        except Exception as e:  # noqa: BLE001 - URLError, timeouts, http.client errors: name only
+        except Exception as e:  # noqa: BLE001 - socket, TLS and http.client errors: name only
             error = f"failed: {type(e).__name__}"
         finally:
+            connection.close()
             with contextlib.suppress(OSError):
                 os.remove(part)
     return error
@@ -166,12 +183,6 @@ def download_files(files: Any) -> dict[str, dict[str, Any]]:
     from concurrent.futures import ThreadPoolExecutor
 
     uploads = os.path.join(WORKSPACE, "uploads") + os.sep
-    with contextlib.suppress(OSError):  # parts a killed download left
-        for entry in os.scandir(uploads):
-            with contextlib.suppress(OSError):
-                for part in os.scandir(entry.path) if entry.is_dir(follow_symlinks=False) else []:
-                    if _PART.search(part.name) and time.time() - part.stat().st_mtime > _STALE_PART_SECONDS:
-                        os.remove(part.path)
     valid: list[dict[str, Any]] = []
     status: dict[str, dict[str, Any]] = {}
     for item in files if isinstance(files, list) else []:
@@ -242,13 +253,15 @@ def invoke(payload: dict[str, Any]) -> dict[str, Any]:
     credential, only whether writing it worked.
     """
     payload = payload or {}
+    fresh = _first_call.acquire(blocking=False)  # never released: true exactly once per process
     try:
         os.makedirs(WORKSPACE, exist_ok=True)
     except OSError as e:
-        return {"status": "degraded", "error": f"{type(e).__name__}: {e}", "workspace": WORKSPACE}
+        return {"status": "degraded", "error": f"{type(e).__name__}: {e}", "workspace": WORKSPACE, FRESH_KEY: fresh}
     response: dict[str, Any] = {
         "status": "ready",
         "action": payload.get("action", "ping"),
+        FRESH_KEY: fresh,
         **workspace_status(),
     }
     token = payload.get(GIT_CREDENTIAL_KEY)

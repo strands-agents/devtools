@@ -99,13 +99,8 @@ def session_bucket(config: Config) -> SessionBucket | None:
     return SessionBucket(config.session_bucket, config) if config.session_bucket else None
 
 
-async def copy_attachments(
-    raw: Any, session_id: str | None, sandbox: Any, bucket: SessionBucket | None
-) -> list[dict[str, Any]]:
-    """Start downloading each attachment into the sandbox: one result per item, a ``path`` or an ``error``.
-
-    Returns once the downloads have started; the sandbox's next command waits for them.
-    """
+def check_attachments(raw: Any, session_id: str | None) -> list[dict[str, Any]]:
+    """One message's attachments, checked: one result per item, with its sandbox ``path`` or an ``error``."""
     results: list[dict[str, Any]] = []
     total = 0
     for index, item in enumerate(raw if isinstance(raw, list) else [raw]):
@@ -122,7 +117,16 @@ async def copy_attachments(
             results.append({**checked, "error": "it is over the size limit"})
             continue
         results.append({**checked, "path": f"{SANDBOX_UPLOADS_DIR}/{checked['uploadId']}/{checked['name']}"})
+    return results
 
+
+async def copy_attachments(
+    results: list[dict[str, Any]], sandbox: Any, bucket: SessionBucket | None
+) -> list[dict[str, Any]]:
+    """Start one download of every checked file into the sandbox; a file that cannot start gets an ``error``.
+
+    Returns once the download has started; the sandbox's next command waits for it.
+    """
     pending = [r for r in results if "path" in r]
     if not pending:
         return results
@@ -234,7 +238,8 @@ class Attachments(Plugin):
             ids = [str(i.get("uploadId")) if isinstance(i, dict) else "" for i in batch]
             fresh = [i for i, uid in zip(batch, ids, strict=True) if not uid or uid not in seen]
             seen.update(ids)
-            results += await copy_attachments(fresh, ctx.session_id, self._sandbox, self._bucket)
+            results += check_attachments(fresh, ctx.session_id)
+        await copy_attachments(results, self._sandbox, self._bucket)
         self._armed = render_attachments(results)
         note = attached_note(results)
         ask = _ask(event.messages)

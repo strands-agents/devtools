@@ -31,7 +31,7 @@ ATTACHED_NOTE_PREFIX = "[Attached files] "
 #: How long a presigned upload stays valid.
 UPLOAD_URL_TTL_SECONDS = 600
 #: How long the presigned download the runtime hands the sandbox for one attachment stays valid.
-ATTACHMENT_URL_TTL_SECONDS = 300
+ATTACHMENT_URL_TTL_SECONDS = 900
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
 #: An attachment's ``source`` when it is the recording the message was dictated from.
 VOICE_SOURCE = "voice"

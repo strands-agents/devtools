@@ -97,6 +97,8 @@ class FakeAgentCoreClient:
         self.download_gate.set()
         self.download_status: dict[str, str] = {}
         self.confirm_downloads = True
+        # Set to answer the next invoke as a new instance would (sandbox_main's ``fresh``).
+        self.answer_fresh = False
 
     def invoke_agent_runtime(self, **kwargs: Any) -> dict[str, Any]:
         if self.wake_delay:
@@ -110,6 +112,9 @@ class FakeAgentCoreClient:
         body = {"status": "ready", **self.wake_status}
         if payload.get("gitCredential") and self.confirm_credential:
             body["gitCredentialStatus"] = "written"
+        if self.answer_fresh:
+            self.answer_fresh = False
+            body["fresh"] = True
         if "downloads" in payload:
             self.download_gate.wait(10)
             if self.confirm_downloads:  # an older sandbox image answers without a status
@@ -1435,3 +1440,49 @@ async def test_a_turn_that_never_uses_the_sandbox_never_waits_for_its_downloads(
     assert time.monotonic() - started < 2
     client.download_gate.set()
     assert (await sandbox.execute(f"cat {sandbox.workdir}/uploads/{'0' * 32}/a.txt")).stdout == "xxx"
+
+
+async def test_a_download_that_restarted_an_idled_out_session_sets_it_up_again(sandbox):
+    """The invoke re-attaches an idled-out session as a new instance with no credential or bootstrap."""
+    sandbox._github_token = "ghs_token"
+    await sandbox.execute("true")
+    client = _client(sandbox)
+    wakes = len([p for p in client.wake_payloads if p["action"] == "ping"])
+    bootstraps = len([c for c in client.commands if "strandly-sandbox: git configured" in c])
+    client.answer_fresh = True
+    assert set((await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "a.txt")))).values()) == {"ok"}
+    assert not sandbox._ready
+    await sandbox.execute("true")
+    pings = [p for p in client.wake_payloads if p["action"] == "ping"]
+    assert len(pings) == wakes + 1 and pings[-1]["gitCredential"] == "ghs_token"
+    assert len([c for c in client.commands if "strandly-sandbox: git configured" in c]) == bootstraps + 1
+    # A warm answer that is not fresh leaves the session alone.
+    await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "b.txt")))
+    assert sandbox._ready
+
+
+async def test_a_warm_download_retries_a_slow_instance_start(sandbox):
+    await sandbox.execute("true")
+    client = _client(sandbox)
+    original = client.invoke_agent_runtime
+    failures = [FakeClientError("RuntimeClientError", "Runtime initialization time exceeded. Please make sure "
+                                "that initialization completes in 120s.")]
+
+    def slow_start(**kwargs: Any) -> Any:
+        if failures:
+            raise failures.pop()
+        return original(**kwargs)
+
+    client.invoke_agent_runtime = slow_start  # type: ignore[method-assign]
+    assert set((await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "a.txt")))).values()) == {"ok"}
+    assert failures == []
+
+
+async def test_a_crashed_download_is_logged_and_told_never_silent(sandbox, caplog):
+    await sandbox.execute("true")
+    future = sandbox.start_downloads([{"name": "a.txt"}])  # malformed: no url, path or size
+    with pytest.raises(KeyError):
+        await asyncio.wrap_future(future)
+    [notice], _ = sandbox.notices_since(0)
+    assert "could not be copied into the sandbox" in notice
+    assert "attachment downloads crashed" in caplog.text

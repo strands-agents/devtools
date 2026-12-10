@@ -309,13 +309,14 @@ def test_anything_but_an_https_url_to_a_path_under_uploads_is_refused(sandbox_ma
     assert status[_TOKENS[0]]["status"].startswith("failed: invalid") and seen == []
 
 
-def test_an_item_without_a_token_is_dropped_and_stale_parts_are_swept(sandbox_main, workspace):
-    old = workspace / "uploads" / ("f" * 32) / "a.txt.strandly-0123456789ab.part"
-    old.parent.mkdir(parents=True)
-    old.write_bytes(b"x")
-    os.utime(old, (0, 0))
+def test_an_item_without_a_token_is_dropped(sandbox_main, workspace):
     assert sandbox_main.download_files([{"url": "https://x/y", "path": "p", "size": 1}, "junk"]) == {}
-    assert not old.exists()
+
+
+def test_only_the_processs_first_answer_is_fresh(sandbox_main, home, monkeypatch):
+    """A fresh process means AgentCore started a new instance: the harness must set it up again."""
+    monkeypatch.setattr(sandbox_main, "WORKSPACE", str(home / "workspace"))
+    assert [sandbox_main.invoke({})["fresh"] for _ in range(3)] == [True, False, False]
 
 
 def test_a_wake_without_downloads_says_nothing_about_them(sandbox_main, home, monkeypatch):

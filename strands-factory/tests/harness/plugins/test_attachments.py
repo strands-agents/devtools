@@ -17,6 +17,7 @@ from strandly.plugins.attachments import (
     SANDBOX_UPLOADS_DIR,
     Attachments,
     attached_note,
+    check_attachments,
     copy_attachments,
     render_attachments,
 )
@@ -60,6 +61,10 @@ class FakeSandbox:
         return [f["path"] for files in self.started for f in files]
 
 
+async def _copy(raw: Any, session_id: str | None, sandbox: FakeSandbox, bucket: FakeBucket | None) -> list[dict[str, Any]]:
+    return await copy_attachments(check_attachments(raw, session_id), sandbox, bucket)
+
+
 def _item(uid: str = UID, name: str = "a.txt", **over: Any) -> dict[str, Any]:
     return {"uploadId": uid, "name": name, "size": 5, "contentType": "text/plain",
             "key": f"uploads/{SID}/{uid}/{name}", **over}
@@ -68,7 +73,7 @@ def _item(uid: str = UID, name: str = "a.txt", **over: Any) -> dict[str, Any]:
 @pytest.mark.asyncio
 async def test_one_download_call_starts_every_file_to_its_sandbox_path():
     bucket, sandbox = FakeBucket(), FakeSandbox()
-    results = await copy_attachments([_item(), _item(UID2, "b.png", size=4, contentType="image/png")], SID, sandbox, bucket)
+    results = await _copy([_item(), _item(UID2, "b.png", size=4, contentType="image/png")], SID, sandbox, bucket)
     [files] = sandbox.started
     assert files == [
         {"name": "a.txt", "url": f"https://bucket.test/uploads/{SID}/{UID}/a.txt?{SIGNATURE}",
@@ -86,7 +91,7 @@ async def test_a_key_outside_the_sessions_prefix_is_refused_and_never_presigned(
     bucket, sandbox = FakeBucket(), FakeSandbox()
     other = _item(key=f"uploads/portal-bob/{UID}/a.txt")
     traversal = _item(UID2, key=f"uploads/{SID}/../portal-bob/{UID2}/a.txt")
-    results = await copy_attachments([other, traversal, _item(name="../x")], SID, sandbox, bucket)
+    results = await _copy([other, traversal, _item(name="../x")], SID, sandbox, bucket)
     assert bucket.presigned == [] and sandbox.started == []
     assert all(r["error"].startswith("it was refused") for r in results)
 
@@ -94,16 +99,16 @@ async def test_a_key_outside_the_sessions_prefix_is_refused_and_never_presigned(
 @pytest.mark.asyncio
 async def test_a_sessionless_turn_copies_nothing():
     bucket, sandbox = FakeBucket(), FakeSandbox()
-    [result] = await copy_attachments([_item()], None, sandbox, bucket)
+    [result] = await _copy([_item()], None, sandbox, bucket)
     assert bucket.presigned == [] and "error" in result
 
 
 @pytest.mark.asyncio
 async def test_no_bucket_or_a_failed_presign_reports_every_file():
-    [result] = await copy_attachments([_item()], SID, FakeSandbox(), None)
+    [result] = await _copy([_item()], SID, FakeSandbox(), None)
     assert result["error"] == "it could not be copied (RuntimeError)"
     sandbox = FakeSandbox()
-    results = await copy_attachments([_item(), _item(UID2)], SID, sandbox, FakeBucket(fail=OSError("no creds")))
+    results = await _copy([_item(), _item(UID2)], SID, sandbox, FakeBucket(fail=OSError("no creds")))
     assert [r["error"] for r in results] == ["it could not be copied (OSError)"] * 2 and sandbox.started == []
 
 
@@ -115,7 +120,7 @@ async def test_the_runtime_caps_the_bytes_it_copies_per_message():
     assert size <= uploads.MAX_UPLOAD_BYTES
     ids = [f"{i:032x}" for i in range(3)]
     sandbox = FakeSandbox()
-    results = await copy_attachments([_item(i, size=size) for i in ids], SID, sandbox, FakeBucket())
+    results = await _copy([_item(i, size=size) for i in ids], SID, sandbox, FakeBucket())
     assert len(sandbox.paths) == 2
     assert [r.get("error") for r in results] == [None, None, "it is over the size limit"]
 
@@ -138,7 +143,7 @@ def test_render_names_each_file_and_each_failure():
 @pytest.mark.asyncio
 async def test_a_voice_recording_arrives_as_an_attachment_marked_voice():
     voice = _item(name="voice.webm", contentType="audio/webm", source="voice", size=4)
-    results = await copy_attachments([voice], SID, FakeSandbox(), FakeBucket())
+    results = await _copy([voice], SID, FakeSandbox(), FakeBucket())
     text = render_attachments(results) or ""
     assert '"path": "/mnt/workspace/uploads/' in text and '"source": "voice"}' in text
     assert "the message text is Amazon Transcribe's transcript" in text
@@ -249,7 +254,7 @@ async def test_session_bucket_presigns_one_key_briefly_on_the_regional_host():
     assert url.scheme == "https" and url.netloc == "b-sessions.s3.us-west-2.amazonaws.com"
     assert url.path == f"/uploads/{SID}/{UID}/a%20b.txt"
     assert query["X-Amz-Algorithm"] == ["AWS4-HMAC-SHA256"]
-    assert query["X-Amz-Expires"] == [str(ATTACHMENT_URL_TTL_SECONDS)] and ATTACHMENT_URL_TTL_SECONDS == 300
+    assert query["X-Amz-Expires"] == [str(ATTACHMENT_URL_TTL_SECONDS)] and ATTACHMENT_URL_TTL_SECONDS == 900
     assert session_bucket(SimpleNamespace(session_bucket=None)) is None  # type: ignore[arg-type]
 
 
@@ -365,6 +370,7 @@ async def test_a_call_already_cancelled_hands_its_files_to_the_next():
     block = plugin._render(None) or ""
     assert "a.txt" in block and "b.txt" in block
     assert "a.txt" in ask["content"][-1]["text"] and "b.txt" in ask["content"][-1]["text"]
+    assert len(sandbox.started) == 1 and len(sandbox.started[0]) == 2  # both messages' files, one start
     await _invoke(plugin, agent, RuntimeContext(session_id=SID, event={}))
     assert plugin._render(None) is None and len(bucket.presigned) == 2
 

@@ -28,7 +28,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from strands.sandbox.errors import SandboxTimeoutError
 from strands.sandbox.posix_shell import PosixShellSandbox, build_shell_env_prefix
@@ -50,6 +50,7 @@ from strandly.core.constants import (
     SANDBOX_DOWNLOAD_OK,
     SANDBOX_DOWNLOADS_KEY,
     SANDBOX_DOWNLOADS_STATUS_KEY,
+    SANDBOX_FRESH_KEY,
     SANDBOX_GIT_COMMIT_EMAIL,
     SANDBOX_GIT_COMMIT_NAME,
     SANDBOX_GIT_CREDENTIAL_KEY,
@@ -98,6 +99,8 @@ if TYPE_CHECKING:
     from strandly.sandbox.ttl import SessionTtl
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 #: Set while :meth:`RuntimeSandbox._run_first_use_hooks_sync` runs a first-use hook. A hook's own
 #: commands go through :meth:`RuntimeSandbox._ensure_ready` like any other, and must not wait for
@@ -1007,7 +1010,11 @@ class RuntimeSandbox(PosixShellSandbox):
         return kwargs
 
     def _wake(self) -> None:
-        """:meth:`_wake_once`, retried with backoff on transient wake failures.
+        """:meth:`_wake_once`, retried as :meth:`_with_wake_retries` describes."""
+        self._with_wake_retries(self._wake_once)
+
+    def _with_wake_retries(self, invoke: Callable[[], _T]) -> _T:
+        """``invoke`` (an ``InvokeAgentRuntime``, which may start the instance), retried on transient failures.
 
         Seven production runs died on a single ``Runtime initialization time exceeded`` (a cold
         start over the 120 s init limit) because the wake was tried exactly once. A second attempt
@@ -1023,9 +1030,9 @@ class RuntimeSandbox(PosixShellSandbox):
         while True:
             attempt += 1
             try:
-                self._wake_once()
+                answer = invoke()
                 self._bump_ttl()
-                return
+                return answer
             except Exception as e:  # noqa: BLE001 — classified immediately below; unknowns re-raise
                 if not _is_wake_retryable(e):
                     raise
@@ -2814,7 +2821,10 @@ class RuntimeSandbox(PosixShellSandbox):
         def run() -> None:
             try:
                 future.set_result(self._download_sync(files))
-            except BaseException as e:  # noqa: BLE001 - surfaced to whoever awaits the future
+            except BaseException as e:  # noqa: BLE001 - never silent: logged, told to the model, kept
+                logger.exception("attachment downloads crashed %s", self._error_context())
+                self._add_notice("The attached files could not be copied into the sandbox. Tell the user; "
+                                 "they can attach them again.")
                 future.set_exception(e)
 
         threading.Thread(target=run, name="strandly-sandbox-downloads", daemon=True).start()
@@ -2825,8 +2835,8 @@ class RuntimeSandbox(PosixShellSandbox):
     def _download_sync(self, files: list[dict[str, Any]]) -> dict[str, str]:
         """:meth:`start_downloads`' work. **Worker thread.**"""
         started = time.monotonic()
-        items = [{"token": uuid.uuid4().hex, **{k: f[k] for k in ("url", "path", "size")}} for f in files]
         try:
+            items = [{"token": uuid.uuid4().hex, **{k: f[k] for k in ("url", "path", "size")}} for f in files]
             self._check_circuit()
             raw: Any = None
             if not self._ready:
@@ -2844,22 +2854,28 @@ class RuntimeSandbox(PosixShellSandbox):
                         if self._wake_downloads is carried:
                             self._wake_downloads = None
                 raw = carried["answer"]
-            if raw is None:
-                raw = self._stage_sync({"action": "download", SANDBOX_DOWNLOADS_KEY: items})
-            self._bump_ttl()
+            warm = raw is None
+            if warm:
+                payload = {"action": "download", SANDBOX_DOWNLOADS_KEY: items}
+                raw = self._with_wake_retries(lambda: self._invoke_entrypoint(payload))
             try:
                 answer = json.loads(raw) if raw else None
             except (TypeError, ValueError, UnicodeDecodeError):
                 answer = None
+            if warm and isinstance(answer, dict) and answer.get(SANDBOX_FRESH_KEY) is True:
+                # An idled-out session: this invoke started a new instance, without the wake's git
+                # credential and bootstrap. The next command runs them.
+                logger.info("attachment download restarted the sandbox; re-running its setup %s", self._error_context())
+                with self._ready_lock:
+                    self._ready = False
             statuses = answer.get(SANDBOX_DOWNLOADS_STATUS_KEY) if isinstance(answer, dict) else None
             if not isinstance(statuses, dict):
-                reasons = {i["token"]: SANDBOX_OUTDATED for i in items}
+                results = {i["path"]: SANDBOX_OUTDATED for i in items}
             else:
-                reasons = {i["token"]: _download_status(statuses.get(i["token"])) for i in items}
+                results = {i["path"]: _download_status(statuses.get(i["token"])) for i in items}
         except Exception as e:  # noqa: BLE001 - every file is reported instead
             logger.warning("attachment downloads failed %s", self._error_context(), exc_info=True)
-            reasons = {i["token"]: f"the sandbox was unavailable ({_error_code(e)})" for i in items}
-        results = {i["path"]: reasons[i["token"]] for i in items}
+            results = {f["path"]: f"the sandbox was unavailable ({_error_code(e)})" for f in files}
         for f in files:
             logger.info("attachment download: path=%s bytes=%d status=%s", f["path"], f["size"], results[f["path"]])
         logger.info("attachment downloads: files=%d of %d seconds=%.2f %s",
@@ -2874,17 +2890,6 @@ class RuntimeSandbox(PosixShellSandbox):
                 + ". Tell the user; they can attach them again."
             )
         return results
-
-    def _stage_sync(self, payload: dict[str, Any]) -> Any:
-        """:meth:`_invoke_entrypoint`, retried on throttling and conflicts. **Worker thread.**"""
-        for attempt in range(1, SANDBOX_RETRY_MAX_ATTEMPTS + 1):
-            try:
-                return self._invoke_entrypoint(payload)
-            except Exception as e:
-                if _error_code(e) not in _RETRYABLE_ERROR_CODES or attempt == SANDBOX_RETRY_MAX_ATTEMPTS:
-                    raise
-                _sleep(_backoff(attempt))
-        return None
 
     async def _await_downloads(self, cancel_signal: threading.Event | None) -> None:
         """Wait for the attachment downloads in flight, so a command finds the files in place."""
