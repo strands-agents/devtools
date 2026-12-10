@@ -1159,7 +1159,56 @@ def test_event_dict_clips_bulky_payloads():
     )
     out2 = ac._event_dict(ev2)
     assert len(out2["data"]["content"][0]["text"]) == ac._EVENT_CLIP
-    assert out2["data"]["content"][1] == {"json": {"k": 1}}  # non-text blocks untouched
+    assert out2["data"]["content"][1] == {"text": '{"k": 1}'}  # dumped, as the transcript shows it
+
+
+def test_event_dict_names_media_blocks_instead_of_sending_their_bytes():
+    import strandly.serve.agentcore_app as ac
+    from strandly.core.events import HarnessEvent
+
+    ev = HarnessEvent(
+        kind="tool_result", tool="read", tool_use_id="tu1",
+        data={"status": "success", "content": [
+            {"image": {"format": "png", "source": {"bytes": b"\x89PNG"}}},
+            {"document": {"format": "pdf", "name": "doc", "source": {"bytes": b"%PDF"}}},
+        ]},
+    )
+    out = ac._event_dict(ev)
+    assert out["data"]["content"] == [{"text": "[image]"}, {"text": "[document]"}]
+    json.dumps(out)
+    assert ac._live_block({}) == {"text": "[content]"}
+    assert ac._live_block({"cachePoint": {}, "image": {}}) == {"text": "[image]"}
+
+
+def test_every_live_event_is_json_whatever_it_carries(caplog):
+    import datetime
+
+    import strandly.serve.agentcore_app as ac
+    from strandly.core.events import HarnessEvent
+
+    when = datetime.datetime(2030, 1, 2, tzinfo=datetime.timezone.utc)
+    ev = HarnessEvent(
+        kind="tool_result", tool="t", tool_use_id="tu1",
+        data={"status": "success", "when": when, "content": [
+            {"json": {"blob": b"\x00\x01", "at": when}},
+            {"text": "ok", "raw": b"\x00"},
+        ]},
+    )
+    out = ac._event_dict(ev)
+    assert out["data"]["content"] == [
+        {"text": '{"blob": "[2 bytes]", "at": "2030-01-02 00:00:00+00:00"}'},
+        {"text": "ok"},
+    ]
+    store = ac._TaskStore()
+    store.start("t1")
+    with caplog.at_level("WARNING"):
+        store.emit("t1", out)  # `when` is still a datetime
+        store.emit("t1", {"kind": "status", "data": {"b": b"abc", 1: "int key"}})
+    events, _ = store.events_since("t1", 0)
+    json.dumps(events)
+    assert events[0]["data"]["when"] == "2030-01-02 00:00:00+00:00"
+    assert events[1]["data"]["b"] == "[3 bytes]"
+    assert "non-JSON value" in caplog.text
 
 
 def test_poll_result_since_cursor_returns_live_events():
@@ -2638,3 +2687,46 @@ async def test_run_turn_reports_the_attachment_copy_before_the_turn(tmp_path, mo
     assert (events[0].kind, events[0].text) == ("status", "Copying 2 attached files into the sandbox…")
     plain = [e async for e in run_turn(Config(values={}), "hi", RuntimeContext(cwd=str(tmp_path)))]
     assert "status" not in [e.kind for e in plain]
+
+
+def test_a_poll_stays_json_after_the_agent_reads_an_attached_image(monkeypatch, tmp_path):
+    # The AgentCore app serializes an unserializable result as its repr in a JSON string, which the
+    # portal cannot read: the reply never streamed until a refresh.
+    pytest.importorskip("bedrock_agentcore")
+    from starlette.testclient import TestClient
+
+    import strandly.core.agent as agent_module
+    import strandly.plugins.attachments as attachments
+    from scripted_model import ScriptedModel, text_events, tool_use_events
+    from strandly.serve.agentcore_app import build_app
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\0" * 64
+
+    async def read_object(_key):
+        return png
+
+    monkeypatch.setattr(attachments, "SANDBOX_UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setattr(agent_module, "session_object_reader", lambda _config: read_object)
+    sid, uid = "portal-alice-20300101-abcdef", "0" * 32
+    path = f"{tmp_path}/uploads/{uid}/shot.png"
+    use_model(monkeypatch, lambda _model: ScriptedModel(
+        tool_use_events("read", "tu-1", json.dumps({"path": path})), text_events("A red pixel.")
+    ))
+    item = {"uploadId": uid, "name": "shot.png", "size": len(png), "contentType": "image/png"}
+    with TestClient(build_app(Config(values={}))) as client:
+        launch = client.post(
+            "/invocations", json={"prompt": "what is this?", "sessionId": sid, "attachments": [item]}
+        ).json()
+        deadline = time.monotonic() + 10
+        while True:
+            poll = client.post(
+                "/invocations",
+                json={"action": "poll", "taskId": launch["taskId"], "sessionId": sid, "since": 0},
+            ).json()
+            assert isinstance(poll, dict), f"the poll body is a JSON {type(poll).__name__}"
+            if poll["status"] != "running" or time.monotonic() > deadline:
+                break
+            time.sleep(0.02)
+    assert poll["status"] == "completed"
+    result = next(e for e in poll["events"] if e["kind"] == "tool_result")
+    assert result["data"]["content"] == [{"text": "[image]"}]

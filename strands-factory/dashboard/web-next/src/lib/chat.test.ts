@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, emptyTurn, sessionDetailToMessages, turnToMessage } from "./chat";
+import { applyEvent, emptyTurn, isChatPoll, sessionDetailToMessages, turnToMessage } from "./chat";
 import { groupBlocks } from "../components/chatView";
 
 describe("tool-use ids survive into the rendered rows", () => {
@@ -91,5 +91,16 @@ describe("tool-use ids survive into the rendered rows", () => {
       { kind: "text", text: "hi" },
       { kind: "context", source: "caller_context:injector", text: "# Caller context" },
     ]);
+  });
+});
+
+describe("isChatPoll", () => {
+  it("accepts a poll object and refuses what a broken runtime can send instead", () => {
+    expect(isChatPoll({ status: "running", events: [], nextSeq: 1 })).toBe(true);
+    expect(isChatPoll("{'taskId': 't1', 'status': 'completed'}")).toBe(false);
+    expect(isChatPoll({ raw: "not json" })).toBe(false);
+    expect(isChatPoll(null)).toBe(false);
+    expect(isChatPoll([])).toBe(false);
+    expect(isChatPoll({ status: 1 })).toBe(false);
   });
 });

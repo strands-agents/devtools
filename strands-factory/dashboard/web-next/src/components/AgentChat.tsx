@@ -92,6 +92,8 @@ import {
   applyEvent,
   emptyTurn,
   finishTurn,
+  isChatPoll,
+  MALFORMED_POLL_GIVE_UP,
   turnToMessage,
   type LiveTurn,
 } from "../lib/chat";
@@ -130,6 +132,7 @@ const TAIL_CURSOR = -1;
 // at a task the runtime no longer knows (instance recycled). A run we launched ourselves never
 // reports unknown, so this only trims dead mount-time attaches.
 const UNKNOWN_GIVE_UP = 3;
+const MALFORMED_NOTE = "The runtime sent a response this page can't read. Refresh the page to see the reply.";
 /** A `starting` launch (cold session): look for its run every 5 s for up to 3 minutes. */
 const COLD_START_ATTACH_INTERVAL_MS = 5000;
 const COLD_START_ATTACH_TRIES = 36;
@@ -594,18 +597,33 @@ export const AgentChat = forwardRef<AgentChatHandle, AgentChatProps>(function Ag
     let since = tail ? TAIL_CURSOR : 0;
     let attached = false;
     let unknownStreak = 0;
+    let malformedStreak = 0;
     for (let i = 0; i < POLL_MAX_ATTEMPTS; i++) {
       await sleep(i === 0 ? POLL_FIRST_MS : POLL_MS);
       if (genRef.current !== gen) return; // panel replaced — abandon quietly
-      let poll: ChatPoll;
+      let poll: ChatPoll | null = null;
       try {
-        poll = await api.pollChat(taskId, sessionId, since);
+        const body: unknown = await api.pollChat(taskId, sessionId, since);
+        if (isChatPoll(body)) poll = body;
       } catch (e) {
-        // Transient poll error: keep the cursor and retry (nothing is skipped).
-        say("Reconnecting… " + (e instanceof Error ? e.message : String(e)));
-        continue;
+        if (!(e instanceof ApiError && e.status === 502)) {
+          // Transient poll error: keep the cursor and retry (nothing is skipped).
+          say("Reconnecting… " + (e instanceof Error ? e.message : String(e)));
+          continue;
+        }
       }
       if (genRef.current !== gen) return;
+      if (!poll) {
+        // An unreadable answer (the API's 502, or a body that isn't a poll) won't fix itself.
+        malformedStreak += 1;
+        if (malformedStreak >= MALFORMED_POLL_GIVE_UP) {
+          closeLive(turnToMessage(live, { text: MALFORMED_NOTE, failed: true }));
+          return;
+        }
+        say("Reconnecting… (bad response from the runtime)");
+        continue;
+      }
+      malformedStreak = 0;
       // Belt and braces for the tail attach: a runtime that predates the tail cursor answers a
       // negative cursor with the WHOLE buffer; dropping the first response's events keeps the
       // attach from redrawing turns the transcript above already shows.

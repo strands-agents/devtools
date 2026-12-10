@@ -27,6 +27,7 @@ from typing import Any
 from handler import (
     POLL_ISSUED_KEY,
     RUNTIME_STARTING,
+    RuntimeBadResponse,
     RuntimeInvoker,
     RuntimeStarting,
     _DecimalEncoder,
@@ -335,6 +336,8 @@ def route(
         return _launch(event, caller, invoker) if method == "POST" else _poll(event, caller, invoker)
     except RuntimeStarting:
         return 504, dict(RUNTIME_STARTING)
+    except RuntimeBadResponse:
+        return 502, {"error": "the agent runtime returned a malformed response"}
 
 
 def _build_invoker() -> RuntimeInvoker | None:

@@ -218,7 +218,7 @@ class _TaskStore:
         """
         if task_id not in self._events:
             return
-        ev = dict(event)
+        ev = _json_safe_event(event, task_id)
         ev["seq"] = self._next_seq[task_id]
         self._next_seq[task_id] += 1
         buf = self._events[task_id]
@@ -673,13 +673,53 @@ def _clip(value: Any, limit: int = _EVENT_CLIP) -> Any:
     return value
 
 
+def _json_safe(value: Any) -> str:
+    """``json.dumps`` default for the live channel: bytes sized, anything else its ``str``."""
+    if isinstance(value, (bytes, bytearray)):
+        return f"[{len(value)} bytes]"
+    return str(value)
+
+
+def _json_safe_event(event: dict[str, Any], task_id: str) -> dict[str, Any]:
+    """``event`` as plain JSON, so one odd value can never turn a poll body into a string."""
+    try:
+        return json.loads(json.dumps(event))
+    except (TypeError, ValueError):
+        pass
+    kind = event.get("kind")
+    logger.warning("live event %r of task %s had a non-JSON value; rendered as text", kind, task_id)
+    try:
+        return json.loads(json.dumps(event, default=_json_safe, skipkeys=True))
+    except (TypeError, ValueError):  # a circular reference
+        return {"kind": str(kind), "text": None, "tool": None, "toolUseId": None, "data": {}}
+
+
+_MEDIA_KEYS = ("image", "document", "video")
+
+
+def _live_block(block: Any) -> Any:
+    """A tool result block for the live channel as clipped display text (media named, not sent)."""
+    if not isinstance(block, dict):
+        return block
+    if isinstance(block.get("text"), str):
+        return {"text": _clip(block["text"])}
+    if "json" in block:
+        try:
+            return {"text": _clip(json.dumps(block["json"], default=_json_safe))}
+        except (TypeError, ValueError):
+            return {"text": _clip(str(block["json"]))}
+    return {"text": f"[{next((k for k in _MEDIA_KEYS if k in block), 'content')}]"}
+
+
 def _event_dict(ev: Any) -> dict[str, Any]:
     """Serialize a HarnessEvent for the live channel (the SSE stream and the poll event buffer).
 
     Bulky payloads are clipped to :data:`_EVENT_CLIP`: a tool call's ``input`` (stringified when it
     isn't already a string — the live channel is display-oriented) and a tool result's text blocks.
-    The full data is durable elsewhere (the session store, CloudWatch); clipping here keeps the
-    in-memory buffer and a catch-up poll response bounded.
+    Every tool result block becomes display text: ``json`` is dumped, a media block (an image or
+    document the agent read) is named ``[image]``-style rather than sent as raw bytes. The full
+    data is durable elsewhere (the session store, CloudWatch); clipping here keeps the in-memory
+    buffer and a catch-up poll response bounded. :meth:`_TaskStore.emit` makes the rest JSON-safe.
     """
     data = dict(ev.data)
     if "input" in data and data["input"] is not None:
@@ -692,12 +732,7 @@ def _event_dict(ev: Any) -> dict[str, Any]:
         data["input"] = _clip(inp)
     content = data.get("content")
     if isinstance(content, list):
-        data["content"] = [
-            {**b, "text": _clip(b["text"])}
-            if isinstance(b, dict) and isinstance(b.get("text"), str)
-            else b
-            for b in content
-        ]
+        data["content"] = [_live_block(b) for b in content]
     return {
         "kind": ev.kind,
         "text": ev.text,
