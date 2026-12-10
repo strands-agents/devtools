@@ -19,7 +19,7 @@
  * (`finishTurn` edits the open text block and may put a missed head in front; `turnToMessage`
  * appends a caption) — a transcript that shuffles text after tools misrepresents what the agent did.
  */
-import type { ChatBlock, ChatEvent, ChatMessage, SessionRun } from "../api/types";
+import type { ChatBlock, ChatEvent, ChatMessage, ChatPoll, SessionRun } from "../api/types";
 
 interface SessionDetailTurn {
   task_id?: string;
@@ -360,4 +360,12 @@ export function sessionDetailRuns(detail: SessionDetail): SessionRun[] {
       ...(t.model ? { model: t.model } : {}),
       ...(t.effort ? { effort: t.effort } : {}),
     }));
+}
+
+/** Polls in a row that come back unreadable (not a poll, or a 502) before the panel gives up. */
+export const MALFORMED_POLL_GIVE_UP = 3;
+
+/** A usable poll response: an object with a string `status` (a broken runtime can send a string). */
+export function isChatPoll(body: unknown): body is ChatPoll {
+  return typeof body === "object" && body !== null && typeof (body as { status?: unknown }).status === "string";
 }
