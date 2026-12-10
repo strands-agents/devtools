@@ -198,8 +198,8 @@ def test_start_names_the_media_format(content_type, media_format):
 
 def test_start_refuses_an_oversized_object():
     t = _transcriber()
-    t._s3.head_object = lambda **_: {"ContentType": "audio/webm", "ContentLength": handler.MAX_UPLOAD_BYTES + 1}
-    assert _start(t)[0] == 413
+    t._s3.head_object = lambda **_: {"ContentType": "audio/webm", "ContentLength": handler.MAX_VOICE_BYTES + 1}
+    assert _start(t)[0] == 413 and t._transcribe.started == []
 
 
 def test_an_aws_failure_is_a_502_not_a_crash():

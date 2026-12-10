@@ -5,7 +5,6 @@
  */
 import { ActionIcon, Alert, Button, Loader, Tooltip } from "@mantine/core";
 import { IconMicrophone, IconPlayerStopFilled } from "@tabler/icons-react";
-import type { KeyboardEvent } from "react";
 import { formatDuration, MAX_RECORDING_SECONDS, type RecorderState } from "../lib/voice";
 import classes from "./Voice.module.css";
 
@@ -29,8 +28,9 @@ export function VoiceButton({
         radius="xl"
         variant={recording ? "filled" : "subtle"}
         color={recording ? "red" : "gray"}
-        onClick={recording ? onStop : onStart}
-        disabled={state.phase === "starting" || transcribing}
+        // aria-disabled, not disabled: the button keeps keyboard focus while it waits.
+        onClick={transcribing ? undefined : recording ? onStop : onStart}
+        aria-disabled={transcribing}
         aria-label={label}
         aria-pressed={recording}
       >
@@ -55,12 +55,9 @@ export function VoiceStatus({
   onSkip: () => void;
   onDismiss: () => void;
 }) {
-  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Escape") onCancel();
-  };
   if (state.phase === "starting" || state.phase === "recording") {
     return (
-      <div className={classes.bar} role="group" aria-label="Voice recording" onKeyDown={onKey}>
+      <div className={classes.bar} role="group" aria-label="Voice recording">
         <span className={classes.dot} aria-hidden />
         <span role="timer" aria-live="off">
           {state.phase === "starting"

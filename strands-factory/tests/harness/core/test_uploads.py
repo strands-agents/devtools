@@ -112,6 +112,7 @@ def test_check_attachment_refuses(over):
 
 def test_voice_limits_and_types():
     assert uploads.MAX_VOICE_SECONDS == 300
+    assert uploads.MAX_VOICE_BYTES == 5 * 1024 * 1024 < uploads.MAX_UPLOAD_BYTES
     # What browsers' MediaRecorder produces, each mapped to an Amazon Transcribe batch MediaFormat.
     assert {uploads.VOICE_MEDIA_FORMATS[t] for t in ("audio/webm", "audio/mp4", "audio/ogg")} == {"webm", "mp4", "ogg"}
     assert set(uploads.VOICE_MEDIA_FORMATS.values()) <= {"mp3", "mp4", "wav", "flac", "ogg", "amr", "webm", "m4a"}

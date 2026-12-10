@@ -42,6 +42,8 @@ export interface RecorderEnv {
   now: () => number;
   setInterval: (fn: () => void, ms: number) => unknown;
   clearInterval: (id: unknown) => void;
+  /** Call `fn` with each key pressed anywhere on the page; returns the unsubscribe. */
+  onKey?: (fn: (key: string) => void) => () => void;
 }
 
 export function browserRecorderEnv(): RecorderEnv {
@@ -51,8 +53,16 @@ export function browserRecorderEnv(): RecorderEnv {
     now: () => Date.now(),
     setInterval: (fn, ms) => window.setInterval(fn, ms),
     clearInterval: (id) => window.clearInterval(id as number),
+    onKey: (fn) => {
+      const listener = (e: KeyboardEvent) => fn(e.key);
+      document.addEventListener("keydown", listener);
+      return () => document.removeEventListener("keydown", listener);
+    },
   };
 }
+
+/** Opus at this rate is ~2.4 MB for the longest recording; the server transcribes at most `MAX_VOICE_BYTES`. */
+export const RECORDING_BITS_PER_SECOND = 64_000;
 
 export type RecorderState =
   | { phase: "idle" }
@@ -69,18 +79,23 @@ function micError(e: unknown): string {
   return "The recording could not start.";
 }
 
+interface Take {
+  recorder: MediaRecorder;
+  stream: MediaStream;
+  timer: unknown;
+  keep: boolean;
+}
+
 /**
  * One recording at a time: `start` asks for the microphone and records; `stop` hands the recording
- * to `onRecorded`; `cancel` discards it. It stops by itself at `MAX_RECORDING_SECONDS`. The
- * microphone is released whenever recording ends.
+ * to `onRecorded`; `cancel` (or Escape) discards it. It stops by itself at `MAX_RECORDING_SECONDS`.
+ * The microphone is released whenever recording ends.
  */
 export class VoiceRecorder {
   state: RecorderState = { phase: "idle" };
-  private recorder: MediaRecorder | null = null;
-  private stream: MediaStream | null = null;
-  private timer: unknown = null;
+  private take: Take | null = null;
+  private unlisten: (() => void) | null = null;
   private startedAt = 0;
-  private keep = false;
 
   constructor(
     private readonly env: RecorderEnv,
@@ -100,12 +115,12 @@ export class VoiceRecorder {
       return;
     }
     this.set({ phase: "starting" });
+    this.unlisten = this.env.onKey?.((key) => key === "Escape" && this.cancel()) ?? null;
     let stream: MediaStream;
     try {
       stream = await getUserMedia({ audio: true });
     } catch (e) {
-      this.set({ phase: "error", message: micError(e) });
-      return;
+      return this.fail(e);
     }
     if (this.phase() !== "starting") {
       // Cancelled while the permission prompt was open.
@@ -113,56 +128,53 @@ export class VoiceRecorder {
       return;
     }
     const type = pickRecordingType((t) => Recorder.isTypeSupported(t));
-    let recorder: MediaRecorder;
+    const chunks: Blob[] = [];
+    let take: Take;
     try {
-      recorder = new Recorder(stream, type ? { mimeType: type } : undefined);
+      const recorder = new Recorder(stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: RECORDING_BITS_PER_SECOND });
+      take = { recorder, stream, timer: null, keep: false };
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+      // A cancelled take's stop event can land after the next take began: it must not touch that one.
+      recorder.onstop = () => {
+        if (this.take !== take) return;
+        this.release();
+        if (!take.keep) return;
+        const mime = (recorder.mimeType || type || "audio/webm").split(";")[0].trim();
+        const blob = new Blob(chunks, { type: mime });
+        if (blob.size === 0) return this.set({ phase: "error", message: "The recording was empty." });
+        this.set({ phase: "idle" });
+        this.onRecorded(new File([blob], recordingName(mime, new Date(this.env.now())), { type: mime }));
+      };
+      recorder.start(1000);
     } catch (e) {
       stream.getTracks().forEach((t) => t.stop());
-      this.set({ phase: "error", message: micError(e) });
-      return;
+      return this.fail(e);
     }
-    const chunks: Blob[] = [];
-    recorder.ondataavailable = (e) => {
-      if (e.data.size > 0) chunks.push(e.data);
-    };
-    recorder.onstop = () => {
-      const keep = this.keep;
-      this.release();
-      if (!keep) return;
-      const mime = (recorder.mimeType || type || "audio/webm").split(";")[0].trim();
-      const blob = new Blob(chunks, { type: mime });
-      if (blob.size === 0) return this.set({ phase: "error", message: "The recording was empty." });
-      this.set({ phase: "idle" });
-      this.onRecorded(new File([blob], recordingName(mime, new Date(this.env.now())), { type: mime }));
-    };
-    this.stream = stream;
-    this.recorder = recorder;
-    this.keep = false;
+    this.take = take;
     this.startedAt = this.env.now();
-    recorder.start(1000);
-    this.timer = this.env.setInterval(() => this.tick(), 250);
+    take.timer = this.env.setInterval(() => this.tick(), 250);
     this.set({ phase: "recording", seconds: 0 });
   }
 
   /** Finish the recording and hand it over. */
   stop(): void {
-    if (this.state.phase !== "recording" || !this.recorder) return;
-    this.keep = true;
-    this.recorder.stop();
+    if (this.state.phase !== "recording" || !this.take || this.take.keep) return;
+    this.take.keep = true;
+    this.take.recorder.stop();
   }
 
   /** Discard what is being recorded, or close an error. */
   cancel(): void {
-    this.keep = false;
-    if (this.recorder && this.recorder.state !== "inactive") this.recorder.stop();
-    else this.release();
+    this.dispose();
     this.set({ phase: "idle" });
   }
 
   dispose(): void {
-    this.keep = false;
-    if (this.recorder && this.recorder.state !== "inactive") this.recorder.stop();
+    const take = this.take;
     this.release();
+    if (take && take.recorder.state !== "inactive") take.recorder.stop();
   }
 
   private phase(): RecorderState["phase"] {
@@ -176,12 +188,19 @@ export class VoiceRecorder {
     if (seconds !== this.state.seconds) this.set({ phase: "recording", seconds });
   }
 
+  private fail(e: unknown): void {
+    this.release();
+    this.set({ phase: "error", message: micError(e) });
+  }
+
   private release(): void {
-    if (this.timer !== null) this.env.clearInterval(this.timer);
-    this.timer = null;
-    this.stream?.getTracks().forEach((t) => t.stop());
-    this.stream = null;
-    this.recorder = null;
+    this.unlisten?.();
+    this.unlisten = null;
+    if (this.take) {
+      this.env.clearInterval(this.take.timer);
+      this.take.stream.getTracks().forEach((t) => t.stop());
+    }
+    this.take = null;
   }
 
   private set(state: RecorderState): void {
@@ -192,6 +211,7 @@ export class VoiceRecorder {
 
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException("Transcription cancelled", "AbortError"));
     const id = setTimeout(resolve, ms);
     signal?.addEventListener("abort", () => {
       clearTimeout(id);
@@ -288,9 +308,11 @@ export class VoiceInput {
     this.waiting = waiting;
     this.set(true, null);
     const recording = await this.queue.addRecording(file);
-    if (!recording) return this.set(false, waiting.signal.aborted ? null : "The recording could not be attached.");
+    if (waiting.signal.aborted) return this.set(false, null);
+    if (!recording) return this.set(false, "The recording could not be attached.");
     try {
       const text = await transcribeRecording(this.api, this.sessionId, recording, { ...this.opts, signal: waiting.signal });
+      if (waiting.signal.aborted) return this.set(false, null);
       if (text) this.onTranscript(text);
       this.set(false, text ? null : "No speech was found in the recording. It is attached; type your message.");
     } catch (e) {

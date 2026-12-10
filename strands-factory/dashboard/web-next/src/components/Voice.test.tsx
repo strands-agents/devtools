@@ -16,9 +16,11 @@ describe("VoiceButton", () => {
     expect(recording).toContain('aria-pressed="true"');
   });
 
-  it("is disabled while it waits for the microphone or a transcript", () => {
-    expect(wrap(<VoiceButton state={{ phase: "starting" }} transcribing={false} onStart={noop} onStop={noop} />)).toContain("disabled");
-    expect(wrap(<VoiceButton state={{ phase: "idle" }} transcribing onStart={noop} onStop={noop} />)).toContain("disabled");
+  it("stays focusable while it waits, and is marked unavailable during a transcript", () => {
+    expect(wrap(<VoiceButton state={{ phase: "starting" }} transcribing={false} onStart={noop} onStop={noop} />)).not.toMatch(/ disabled=""/);
+    const html = wrap(<VoiceButton state={{ phase: "idle" }} transcribing onStart={noop} onStop={noop} />);
+    expect(html).toContain('aria-disabled="true"');
+    expect(html).not.toMatch(/ disabled=""/);
   });
 });
 

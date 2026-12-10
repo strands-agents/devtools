@@ -97,7 +97,7 @@ To dictate a message, select the microphone button next to the paperclip and all
 
 The recording then uploads as an attachment, and Amazon Transcribe turns it into text. The text goes into the message box after anything you already typed, so you can correct it before you select **Send**. **Send** stays off while you record and while the portal waits for the text; **Skip** stops the wait. When transcription fails or finds no speech, the recording stays attached and you type the message yourself.
 
-The agent receives the text as your message and the recording as an attached file, marked as the recording you dictated from, so it can check the audio when the text looks wrong. A recording counts against the [attachment limits](#attach-files), and the server refuses one over 10 MB.
+The agent receives the text as your message and the recording as an attached file, marked as the recording you dictated from, so it can check the audio when the text looks wrong. A recording counts against the [attachment limits](#attach-files). The portal records at 64 kbps, and the server transcribes no recording over 5 MB, so a recording sent through the API cannot run a long job.
 
 Amazon Transcribe identifies the language of each recording among [the languages it supports](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html). To fix the language, or to limit the choice to a few, set [`voice_languages`](deploy.md#stack-switches). The portal records in the browser's own format: WebM in Chrome, Edge, and Firefox, and MP4 in Safari. A browser without `MediaRecorder` shows an error instead of recording.
 

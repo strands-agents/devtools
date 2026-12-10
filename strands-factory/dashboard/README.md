@@ -87,10 +87,11 @@ later.
 **Voice messages.** A voice message is an attachment with `source: "voice"` and an audio type from
 `VOICE_MEDIA_FORMATS` in `strandly.core.uploads`. After the upload, `POST /api/chat/transcribe`
 authorizes like the presign, builds the key from the caller's session, and checks the object with
-`HeadObject`: a missing object gets `404`, a type Amazon Transcribe batch does not take `415`. It
+`HeadObject`: a missing object gets `404`, a type Amazon Transcribe batch does not take `415`, and
+one over `MAX_VOICE_BYTES` (5 MB) `413`. It
 then starts a job named `<deployment>-<env>-voice-<uploadId>` that reads the recording and writes
 `uploads/<session_id>/<uploadId>/transcript.json` with the session key; a repeat for the same upload
-returns the same job. The portal polls `GET /api/chat/transcribe/{jobId}` every 2 seconds. A job
+returns the same job, so a failed one stays failed until the user records again. The portal polls `GET /api/chat/transcribe/{jobId}` every 2 seconds. A job
 whose recording is outside the named session's uploads is a `404`, and an AWS error is a `502`. The
 routes need `STRANDLY_TRANSCRIBE_JOB_PREFIX` besides the upload settings, else `503`;
 `STRANDLY_VOICE_LANGUAGES` (from `-c voice_languages`) fixes or limits the language.

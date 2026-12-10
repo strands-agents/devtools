@@ -108,6 +108,7 @@ from strandly.core.uploads import (
     ATTACHED_NOTE_PREFIX,
     ATTACHMENTS_KEY,
     MAX_UPLOAD_BYTES,
+    MAX_VOICE_BYTES,
     UPLOAD_URL_TTL_SECONDS,
     VOICE_MEDIA_FORMATS,
     check_attachments,
@@ -1666,8 +1667,8 @@ def _transcribe(event: dict[str, Any], method: str, job_id: str | None,
     media_format = VOICE_MEDIA_FORMATS.get(head["contentType"].split(";")[0].strip().lower())
     if media_format is None:
         return 415, {"error": "not an audio upload Amazon Transcribe accepts", "contentTypes": sorted(VOICE_MEDIA_FORMATS)}
-    if head["size"] > MAX_UPLOAD_BYTES:
-        return 413, {"error": f"files are limited to {MAX_UPLOAD_BYTES} bytes", "maxBytes": MAX_UPLOAD_BYTES}
+    if head["size"] > MAX_VOICE_BYTES:
+        return 413, {"error": f"voice messages are limited to {MAX_VOICE_BYTES} bytes", "maxBytes": MAX_VOICE_BYTES}
     job_name = f"{transcriber.job_prefix}-{upload_id}"
     try:
         transcriber.start(job_name, key, media_format, transcript_key(session_id, upload_id))

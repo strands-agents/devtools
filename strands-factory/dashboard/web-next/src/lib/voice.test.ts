@@ -15,25 +15,38 @@ import {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-/** A MediaRecorder stand-in: `start` records, `stop` emits one chunk then `onstop`. */
+/**
+ * A MediaRecorder stand-in: `start` records, `stop` emits one chunk then `onstop` (at once, or on
+ * `fireStop()` when `FakeRecorder.async`, as a real browser does).
+ */
 class FakeRecorder {
   static supported = ["audio/webm;codecs=opus", "audio/webm"];
   static last: FakeRecorder | null = null;
+  static async = false;
+  static failStart = false;
   static isTypeSupported = (t: string) => FakeRecorder.supported.includes(t);
+  static count = 0;
   state: "inactive" | "recording" = "inactive";
   mimeType: string;
+  bits?: number;
+  data = `take-${++FakeRecorder.count}`;
   ondataavailable: ((e: { data: Blob }) => void) | null = null;
   onstop: (() => void) | null = null;
   constructor(_stream: MediaStream, options?: MediaRecorderOptions) {
     this.mimeType = options?.mimeType ?? "";
+    this.bits = options?.audioBitsPerSecond;
     FakeRecorder.last = this;
   }
   start() {
+    if (FakeRecorder.failStart) throw new DOMException("ended", "InvalidStateError");
     this.state = "recording";
   }
   stop() {
     this.state = "inactive";
-    this.ondataavailable?.({ data: new Blob(["opus-bytes"], { type: this.mimeType }) });
+    if (!FakeRecorder.async) this.fireStop();
+  }
+  fireStop() {
+    this.ondataavailable?.({ data: new Blob([this.data], { type: this.mimeType }) });
     this.onstop?.();
   }
 }
@@ -88,6 +101,7 @@ describe("VoiceRecorder", () => {
     await r.start();
     expect(r.state).toEqual({ phase: "recording", seconds: 0 });
     expect(FakeRecorder.last?.mimeType).toBe("audio/webm;codecs=opus");
+    expect(FakeRecorder.last?.bits).toBe(64_000);
     clock.now = 42_500;
     clock.tick?.();
     expect(r.state).toEqual({ phase: "recording", seconds: 42 });
@@ -120,6 +134,63 @@ describe("VoiceRecorder", () => {
     expect(recorded).not.toHaveBeenCalled();
     expect(track.stop).toHaveBeenCalled();
     expect(r.state).toEqual({ phase: "idle" });
+  });
+
+  it("Escape anywhere on the page cancels the recording", async () => {
+    let press: (key: string) => void = () => {};
+    const unsubscribe = vi.fn();
+    const { env: e, track } = env({
+      onKey: (fn) => {
+        press = fn;
+        return unsubscribe;
+      },
+    });
+    const recorded = vi.fn();
+    const r = new VoiceRecorder(e, () => {}, recorded);
+    await r.start();
+    press("Enter");
+    expect(r.state.phase).toBe("recording");
+    press("Escape");
+    expect(r.state).toEqual({ phase: "idle" });
+    expect(recorded).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalled();
+    expect(unsubscribe).toHaveBeenCalled();
+  });
+
+  it("a cancelled take's late stop event neither breaks nor leaks into the next take", async () => {
+    FakeRecorder.async = true;
+    try {
+      const { env: e } = env();
+      const recorded = vi.fn();
+      const r = new VoiceRecorder(e, () => {}, recorded);
+      await r.start();
+      const cancelled = FakeRecorder.last!;
+      r.cancel();
+      await r.start();
+      const second = FakeRecorder.last!;
+      r.stop();
+      cancelled.fireStop(); // the discarded take's event, after the new take stopped
+      expect(recorded).not.toHaveBeenCalled();
+      second.fireStop();
+      expect(recorded).toHaveBeenCalledTimes(1);
+      expect(await (recorded.mock.calls[0][0] as File).text()).toBe(second.data);
+      expect(r.state).toEqual({ phase: "idle" });
+    } finally {
+      FakeRecorder.async = false;
+    }
+  });
+
+  it("a recorder that fails to start reports it and releases the microphone", async () => {
+    FakeRecorder.failStart = true;
+    try {
+      const { env: e, track } = env();
+      const r = new VoiceRecorder(e, () => {}, vi.fn());
+      await r.start();
+      expect(r.state).toEqual({ phase: "error", message: "The recording could not start." });
+      expect(track.stop).toHaveBeenCalled();
+    } finally {
+      FakeRecorder.failStart = false;
+    }
   });
 
   it("a cancel during the permission prompt never starts recording", async () => {
@@ -255,6 +326,25 @@ describe("VoiceInput", () => {
     await flush();
     expect(api.startTranscription).not.toHaveBeenCalled();
     expect(v.notice).toBe("The recording could not be attached.");
+  });
+
+  it("a transcript that arrives after skip never reaches the composer", async () => {
+    const { env: e } = env();
+    let answer: (job: TranscriptionJob) => void = () => {};
+    const api = {
+      startTranscription: vi.fn(async (): Promise<TranscriptionJob> => ({ jobId: "j", status: "running" })),
+      pollTranscription: vi.fn(() => new Promise<TranscriptionJob>((resolve) => (answer = resolve))),
+    };
+    const onTranscript = vi.fn();
+    const v = new VoiceInput(api, "s", { addRecording: async () => recording }, e, () => {}, onTranscript, { wait: noWait });
+    await v.start();
+    v.recorder.stop();
+    await flush();
+    v.skip(); // while a poll is in flight, not during the wait
+    answer({ jobId: "j", status: "done", text: "late" });
+    await flush();
+    expect(onTranscript).not.toHaveBeenCalled();
+    expect(v.transcribing).toBe(false);
   });
 
   it("skip stops waiting without a notice", async () => {
