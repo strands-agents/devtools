@@ -73,7 +73,7 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
    - Design points as questions ("would it be simpler to…?"); directive only for grounded 🔴.
    - On a PR update, review only the new diff; never re-nag resolved threads — but a thread the
      author resolved themselves isn't decided; re-check it silently.
-   - Public API changed and no `needs-api-review` / `completed-api-review` label → say so in the
+   - Public API changed and no `api/needs-review` / `api/review-complete` label → say so in the
      TL;DR; a new primitive/abstraction → "needs API meeting", don't approve solo.
 
 5. **Emit the `work-product` block last** — `skills/_shared/work-product-emit.md`, `kind: "review"`,
