@@ -1159,7 +1159,7 @@ def test_event_dict_clips_bulky_payloads():
     )
     out2 = ac._event_dict(ev2)
     assert len(out2["data"]["content"][0]["text"]) == ac._EVENT_CLIP
-    assert out2["data"]["content"][1] == {"json": {"k": 1}}  # non-text blocks untouched
+    assert out2["data"]["content"][1] == {"text": '{"k": 1}'}  # dumped, as the transcript shows it
 
 
 def test_event_dict_names_media_blocks_instead_of_sending_their_bytes():
@@ -1176,6 +1176,39 @@ def test_event_dict_names_media_blocks_instead_of_sending_their_bytes():
     out = ac._event_dict(ev)
     assert out["data"]["content"] == [{"text": "[image]"}, {"text": "[document]"}]
     json.dumps(out)
+    assert ac._live_block({}) == {"text": "[content]"}
+    assert ac._live_block({"cachePoint": {}, "image": {}}) == {"text": "[image]"}
+
+
+def test_every_live_event_is_json_whatever_it_carries(caplog):
+    import datetime
+
+    import strandly.serve.agentcore_app as ac
+    from strandly.core.events import HarnessEvent
+
+    when = datetime.datetime(2030, 1, 2, tzinfo=datetime.timezone.utc)
+    ev = HarnessEvent(
+        kind="tool_result", tool="t", tool_use_id="tu1",
+        data={"status": "success", "when": when, "content": [
+            {"json": {"blob": b"\x00\x01", "at": when}},
+            {"text": "ok", "raw": b"\x00"},
+        ]},
+    )
+    out = ac._event_dict(ev)
+    assert out["data"]["content"] == [
+        {"text": '{"blob": "[2 bytes]", "at": "2030-01-02 00:00:00+00:00"}'},
+        {"text": "ok"},
+    ]
+    store = ac._TaskStore()
+    store.start("t1")
+    with caplog.at_level("WARNING"):
+        store.emit("t1", out)  # `when` is still a datetime
+        store.emit("t1", {"kind": "status", "data": {"b": b"abc", 1: "int key"}})
+    events, _ = store.events_since("t1", 0)
+    json.dumps(events)
+    assert events[0]["data"]["when"] == "2030-01-02 00:00:00+00:00"
+    assert events[1]["data"]["b"] == "[3 bytes]"
+    assert "non-JSON value" in caplog.text
 
 
 def test_poll_result_since_cursor_returns_live_events():
