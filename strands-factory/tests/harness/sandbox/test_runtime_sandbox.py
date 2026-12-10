@@ -91,6 +91,14 @@ class FakeAgentCoreClient:
         self.confirm_credential = True
         # Seconds the wake blocks for — how the cross-loop tests make contention deterministic.
         self.wake_delay = 0.0
+        # Attachment downloads (sandbox_main.download_files): held until the gate opens, per-path
+        # failures, and whether the image knows the key at all.
+        self.download_gate = threading.Event()
+        self.download_gate.set()
+        self.download_status: dict[str, str] = {}
+        self.confirm_downloads = True
+        # Set to answer the next invoke as a new instance would (sandbox_main's ``fresh``).
+        self.answer_fresh = False
 
     def invoke_agent_runtime(self, **kwargs: Any) -> dict[str, Any]:
         if self.wake_delay:
@@ -104,6 +112,19 @@ class FakeAgentCoreClient:
         body = {"status": "ready", **self.wake_status}
         if payload.get("gitCredential") and self.confirm_credential:
             body["gitCredentialStatus"] = "written"
+        if self.answer_fresh:
+            self.answer_fresh = False
+            body["fresh"] = True
+        if "downloads" in payload:
+            self.download_gate.wait(10)
+            if self.confirm_downloads:  # an older sandbox image answers without a status
+                body["downloadsStatus"] = {}
+                for item in payload["downloads"]:
+                    status = self.download_status.get(item["path"], "ok")
+                    if status == "ok":
+                        pathlib.Path(item["path"]).parent.mkdir(parents=True, exist_ok=True)
+                        pathlib.Path(item["path"]).write_bytes(b"x" * item["size"])
+                    body["downloadsStatus"][item["token"]] = {"status": status, "seconds": 0.01}
         return {"response": _FakeBody(json.dumps(body).encode())}
 
     def stop_runtime_session(self, **kwargs: Any) -> dict[str, Any]:
@@ -1252,3 +1273,216 @@ async def test_setup_that_cannot_be_recorded_stops_the_guard_instead_of_refusing
         assert (await sandbox.execute("echo once")).stdout == "once\n"
     finally:
         home.chmod(0o700)
+
+
+
+# ---- attachment downloads: one invoke, in the background, ahead of the turn's first command -------
+
+_SIGNED = "https://b.s3.us-west-2.amazonaws.com/uploads/s/u/a.txt?X-Amz-Expires=300&X-Amz-Signature=cafe"
+
+
+def _files(sandbox: RuntimeSandbox, *names: str) -> list[dict[str, Any]]:
+    return [{"name": n, "url": f"{_SIGNED}&n={n}", "path": f"{sandbox.workdir}/uploads/u/{n}", "size": 3} for n in names]
+
+
+def _download_payloads(sandbox: RuntimeSandbox) -> list[dict[str, Any]]:
+    return [p for p in _client(sandbox).wake_payloads if "downloads" in p]
+
+
+async def test_a_cold_session_wakes_and_downloads_in_one_call_before_any_hook(sandbox, caplog):
+    hooks: list[str] = []
+
+    async def hook() -> None:
+        hooks.append("ran")
+
+    sandbox.add_first_use_hook(hook)
+    with caplog.at_level(logging.DEBUG):
+        future = sandbox.start_downloads(_files(sandbox, "a.txt", "b.txt"))
+        assert await asyncio.wrap_future(future) == {f["path"]: "ok" for f in _files(sandbox, "a.txt", "b.txt")}
+    client = _client(sandbox)
+    assert len(client.wake_payloads) == 1 and client.wake_payloads[0]["action"] == "ping"
+    assert [d["path"] for d in client.wake_payloads[0]["downloads"]] == [f["path"] for f in _files(sandbox, "a.txt", "b.txt")]
+    assert hooks == []  # the skills push waits for the turn's first command
+    assert pathlib.Path(sandbox.workdir, "uploads/u/a.txt").read_bytes() == b"xxx"
+    await sandbox.execute("true")
+    assert hooks == ["ran"]
+    # The URL rides the payload only: no command, no log line.
+    assert all("X-Amz-Signature" not in c for c in client.commands)
+    assert "X-Amz-Signature" not in caplog.text and "attachment downloads: files=2 of 2" in caplog.text
+
+
+async def test_a_retried_wake_still_carries_the_downloads(sandbox):
+    client = _client(sandbox)
+    original = client.invoke_agent_runtime
+    failures = [FakeClientError("ThrottlingException")]
+
+    def flaky(**kwargs: Any) -> Any:
+        if failures:
+            client.wake_payloads.append(json.loads(kwargs["payload"].decode()))
+            raise failures.pop()
+        return original(**kwargs)
+
+    client.invoke_agent_runtime = flaky  # type: ignore[method-assign]
+    assert set((await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "a.txt")))).values()) == {"ok"}
+    assert [(p["action"], "downloads" in p) for p in client.wake_payloads] == [("ping", True), ("ping", True)]
+
+
+async def test_files_the_wake_delivered_count_even_if_the_bootstrap_then_fails(sandbox, monkeypatch):
+    monkeypatch.setattr(sandbox, "_bootstrap", lambda **_: (_ for _ in ()).throw(RuntimeError("git config failed")))
+    assert set((await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "a.txt")))).values()) == {"ok"}
+    assert _download_payloads(sandbox)[0]["action"] == "ping"
+
+
+async def test_a_warm_session_downloads_in_one_invoke(sandbox):
+    await sandbox.execute("true")
+    future = sandbox.start_downloads(_files(sandbox, *(f"{i}.txt" for i in range(10))))
+    assert set((await asyncio.wrap_future(future)).values()) == {"ok"}
+    [payload] = _download_payloads(sandbox)
+    assert payload["action"] == "download" and len(payload["downloads"]) == 10
+    assert len({d["token"] for d in payload["downloads"]}) == 10
+
+
+async def test_the_first_command_waits_for_the_downloads_and_starting_them_does_not(sandbox):
+    await sandbox.execute("true")
+    client = _client(sandbox)
+    client.download_gate.clear()
+    started = time.monotonic()
+    future = sandbox.start_downloads(_files(sandbox, "a.txt"))
+    assert time.monotonic() - started < 0.5  # a turn that never touches the sandbox never waits
+    before = len(client.commands)
+    command = asyncio.create_task(sandbox.execute(f"cat {sandbox.workdir}/uploads/u/a.txt"))
+    await asyncio.sleep(0.3)
+    assert not command.done() and len(client.commands) == before
+    client.download_gate.set()
+    assert (await command).stdout == "xxx"  # the file was in place when the command ran
+    assert future.done()
+
+
+async def test_a_cancel_stops_the_wait_at_the_barrier(sandbox):
+    await sandbox.execute("true")
+    client = _client(sandbox)
+    client.download_gate.clear()
+    sandbox.start_downloads(_files(sandbox, "a.txt"))
+    signal = threading.Event()
+    sandbox.bind_cancel_signal(signal)
+    command = asyncio.create_task(sandbox.execute("echo late"))
+    await asyncio.sleep(0.2)
+    signal.set()
+    result = await asyncio.wait_for(command, 5)
+    client.download_gate.set()
+    assert result.exit_code == 130
+
+
+async def test_a_failed_file_is_a_notice_naming_it_without_the_url(sandbox):
+    await sandbox.execute("true")
+    files = _files(sandbox, "a.txt", "gone.txt", "big.txt")
+    files += _files(sandbox, "late.txt")
+    _client(sandbox).download_status = {files[1]["path"]: "failed: HTTP 404", files[2]["path"]: "failed: got 2 bytes, expected 3",
+                                        files[3]["path"]: "failed: HTTP 403"}
+    results = await asyncio.wrap_future(sandbox.start_downloads(files))
+    assert list(results.values()) == ["ok", "the upload was not found (it never finished, or it expired)",
+                                      "got 2 bytes, expected 3",
+                                      "the download link expired or was refused; attach the file again"]
+    [notice], _ = sandbox.notices_since(0)
+    assert '"gone.txt"' in notice and '"big.txt"' in notice and '"a.txt"' not in notice
+    assert "X-Amz-Signature" not in notice and "Tell the user" in notice
+
+
+async def test_an_older_sandbox_image_is_named_as_the_cause(sandbox):
+    await sandbox.execute("true")
+    _client(sandbox).confirm_downloads = False
+    [result] = (await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "a.txt")))).values()
+    assert result == ("the sandbox image is older than the runtime: redeploy the Sandbox stack or start a "
+                      "new session")
+    [notice], _ = sandbox.notices_since(0)
+    assert result in notice
+
+
+async def test_an_unreachable_sandbox_fails_every_file_and_retries_throttling(sandbox):
+    await sandbox.execute("true")
+    client = _client(sandbox)
+    original = client.invoke_agent_runtime
+    failures = [FakeClientError("ThrottlingException")]
+
+    def flaky(**kwargs: Any) -> Any:
+        if failures:
+            raise failures.pop()
+        return original(**kwargs)
+
+    client.invoke_agent_runtime = flaky  # type: ignore[method-assign]
+    assert set((await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "a.txt")))).values()) == {"ok"}
+    client.invoke_agent_runtime = lambda **kw: (_ for _ in ()).throw(FakeClientError("AccessDeniedException"))  # type: ignore[method-assign]
+    [result] = (await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "b.txt")))).values()
+    assert result == "the sandbox was unavailable (AccessDeniedException)"
+
+
+async def test_a_turn_that_never_uses_the_sandbox_never_waits_for_its_downloads(sandbox, text_model, monkeypatch):
+    from strands import Agent
+
+    from strandly.core.context import RUN_CONTEXT_STATE_KEY, RuntimeContext
+    from strandly.plugins import attachments
+    from strandly.plugins.attachments import Attachments
+
+    monkeypatch.setattr(attachments, "SANDBOX_UPLOADS_DIR", f"{sandbox.workdir}/uploads")
+    class Bucket:
+        async def presign(self, key: str) -> str:
+            return f"{_SIGNED}&key={key}"
+
+    await sandbox.execute("true")
+    client = _client(sandbox)
+    client.download_gate.clear()  # the download hangs for the whole turn
+    sid = "portal-alice-20300101-abcdef"
+    item = {"uploadId": "0" * 32, "name": "a.txt", "size": 3, "contentType": "text/plain"}
+    agent = Agent(model=text_model("ok"), plugins=[Attachments(sandbox, Bucket())], callback_handler=None)
+    ctx = RuntimeContext(session_id=sid, event={"attachments": [item]})
+    started = time.monotonic()
+    await asyncio.wait_for(agent.invoke_async("hi", invocation_state={RUN_CONTEXT_STATE_KEY: ctx}), 5)
+    assert time.monotonic() - started < 2
+    client.download_gate.set()
+    assert (await sandbox.execute(f"cat {sandbox.workdir}/uploads/{'0' * 32}/a.txt")).stdout == "xxx"
+
+
+async def test_a_download_that_restarted_an_idled_out_session_sets_it_up_again(sandbox):
+    """The invoke re-attaches an idled-out session as a new instance with no credential or bootstrap."""
+    sandbox._github_token = "ghs_token"
+    await sandbox.execute("true")
+    client = _client(sandbox)
+    wakes = len([p for p in client.wake_payloads if p["action"] == "ping"])
+    bootstraps = len([c for c in client.commands if "strandly-sandbox: git configured" in c])
+    client.answer_fresh = True
+    assert set((await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "a.txt")))).values()) == {"ok"}
+    assert not sandbox._ready
+    await sandbox.execute("true")
+    pings = [p for p in client.wake_payloads if p["action"] == "ping"]
+    assert len(pings) == wakes + 1 and pings[-1]["gitCredential"] == "ghs_token"
+    assert len([c for c in client.commands if "strandly-sandbox: git configured" in c]) == bootstraps + 1
+    # A warm answer that is not fresh leaves the session alone.
+    await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "b.txt")))
+    assert sandbox._ready
+
+
+async def test_a_warm_download_retries_a_slow_instance_start(sandbox):
+    await sandbox.execute("true")
+    client = _client(sandbox)
+    original = client.invoke_agent_runtime
+    failures = [FakeClientError("RuntimeClientError", "Runtime initialization time exceeded. Please make sure "
+                                "that initialization completes in 120s.")]
+
+    def slow_start(**kwargs: Any) -> Any:
+        if failures:
+            raise failures.pop()
+        return original(**kwargs)
+
+    client.invoke_agent_runtime = slow_start  # type: ignore[method-assign]
+    assert set((await asyncio.wrap_future(sandbox.start_downloads(_files(sandbox, "a.txt")))).values()) == {"ok"}
+    assert failures == []
+
+
+async def test_a_crashed_download_is_logged_and_told_never_silent(sandbox, caplog):
+    await sandbox.execute("true")
+    future = sandbox.start_downloads([{"name": "a.txt"}])  # malformed: no url, path or size
+    with pytest.raises(KeyError):
+        await asyncio.wrap_future(future)
+    [notice], _ = sandbox.notices_since(0)
+    assert "could not be copied into the sandbox" in notice
+    assert "attachment downloads crashed" in caplog.text

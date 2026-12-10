@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -146,3 +147,178 @@ def test_ping_reports_the_workspace_volume_size(sandbox_main, tmp_path, monkeypa
 
 def test_an_unreadable_workspace_reports_no_size(sandbox_main, tmp_path):
     assert sandbox_main.workspace_capacity(str(tmp_path / "missing")) == {}
+
+
+
+# ---- attachment downloads: presigned GETs over stdlib urllib, URLs only in memory -------------------
+
+_TOKENS = [f"{i:032x}" for i in range(12)]
+
+
+@pytest.fixture
+def https(tmp_path, monkeypatch):
+    """A local HTTPS server (trusted through SSL_CERT_FILE) serving ``files``; ``stall`` paths never answer."""
+    import datetime
+    import http.server
+    import ssl
+    import threading
+
+    x509 = pytest.importorskip("cryptography.x509")
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256()))
+    pem = tmp_path / "cert.pem"
+    pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM)
+                    + key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                        serialization.NoEncryption()))
+    monkeypatch.setenv("SSL_CERT_FILE", str(pem))
+    files: dict[str, bytes] = {}
+    stall = threading.Event()
+    seen: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(self.path)
+            path = self.path.split("?")[0]
+            if path.startswith("/stall"):
+                stall.wait(10)
+                return
+            if path.startswith("/redirect"):
+                self.send_response(307)
+                self.send_header("Location", "https://localhost/elsewhere")
+                self.end_headers()
+                return
+            if path.startswith("/garbage"):
+                self.wfile.write(b"NONSENSE\r\n\r\n")
+                return
+            if path.startswith("/trickle"):
+                self.send_response(200)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                for _ in range(100):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.2)
+                return
+            if path.startswith("/slow"):
+                time.sleep(0.5)
+            body = files.get(path)
+            self.send_response(200 if body is not None else 404)
+            self.send_header("Content-Length", str(len(body or b"")))
+            self.end_headers()
+            self.wfile.write(body or b"")
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(pem)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"https://localhost:{server.server_address[1]}"
+    yield base, files, seen
+    stall.set()
+    server.shutdown()
+
+
+def _item(base: str, i: int, path: str, size: int, workspace) -> dict:
+    return {"token": _TOKENS[i], "url": f"{base}{path}?X-Amz-Signature=sekrit", "path": str(workspace / "uploads" / f"{i:032x}" / "a b.txt"), "size": size}
+
+
+@pytest.fixture
+def workspace(sandbox_main, tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox_main, "WORKSPACE", str(tmp_path / "workspace"))
+    (tmp_path / "workspace").mkdir()
+    return tmp_path / "workspace"
+
+
+def test_files_download_in_parallel_to_their_paths_and_no_url_is_kept(sandbox_main, https, workspace, home):
+    base, files, _ = https
+    for i in range(10):
+        files[f"/slow/{i}"] = bytes([i]) * (i + 1)
+    started = time.monotonic()
+    response = sandbox_main.invoke({"action": "download",
+                                    "downloads": [_item(base, i, f"/slow/{i}", i + 1, workspace) for i in range(10)]})
+    assert time.monotonic() - started < 3  # ten 0.5 s answers, side by side
+    status = response["downloadsStatus"]
+    assert [status[_TOKENS[i]]["status"] for i in range(10)] == ["ok"] * 10
+    for i in range(10):
+        landed = workspace / "uploads" / f"{i:032x}"
+        assert (landed / "a b.txt").read_bytes() == bytes([i]) * (i + 1)
+        assert os.listdir(landed) == ["a b.txt"]  # no .part left behind
+    assert "sekrit" not in repr(response)
+    assert not any("sekrit" in p.read_text(errors="ignore") for p in home.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize(("path", "size", "expected"), [
+    ("/short", 6, "failed: got 5 bytes, expected 6"),
+    ("/short", 4, "failed: larger than the upload"),
+    ("/missing", 5, "failed: HTTP 404"),
+    ("/redirect", 5, "failed: HTTP 307"),
+])
+def test_a_failed_download_leaves_nothing_and_says_why_without_the_url(sandbox_main, https, workspace, path, size, expected):
+    base, files, _ = https
+    files["/short"] = b"hello"
+    status = sandbox_main.download_files([_item(base, 0, path, size, workspace)])
+    assert status[_TOKENS[0]]["status"] == expected
+    assert not any((workspace / "uploads").rglob("*.txt*"))
+
+
+@pytest.mark.parametrize("path", ["/stall", "/trickle"])
+def test_a_stuck_or_trickling_download_gives_up_within_its_budget(sandbox_main, https, workspace, monkeypatch, path):
+    base, _, _ = https
+    monkeypatch.setattr(sandbox_main, "DOWNLOAD_SECONDS", 2)
+    started = time.monotonic()
+    status = sandbox_main.download_files([_item(base, 0, path, 100, workspace)])
+    assert time.monotonic() - started < 4
+    assert status[_TOKENS[0]]["status"].startswith("failed: ")
+    assert not any((workspace / "uploads").rglob("*.txt*"))
+
+
+def test_a_protocol_error_fails_its_file_only(sandbox_main, https, workspace, home):
+    base, files, _ = https
+    files["/good"] = b"hello"
+    response = sandbox_main.invoke({"downloads": [_item(base, 0, "/garbage", 5, workspace),
+                                                  _item(base, 1, "/good", 5, workspace)]})
+    status = response["downloadsStatus"]
+    assert status[_TOKENS[0]]["status"] == "failed: BadStatusLine" and status[_TOKENS[1]]["status"] == "ok"
+
+
+@pytest.mark.parametrize("change", [
+    {"url": "http://localhost/x"},
+    {"path": "/etc/passwd"},
+    {"path": "UPLOADS/../../escape"},
+    {"size": 0},
+    {"size": True},
+])
+def test_anything_but_an_https_url_to_a_path_under_uploads_is_refused(sandbox_main, https, workspace, change):
+    base, _, seen = https
+    item = _item(base, 0, "/x", 5, workspace)
+    item.update({k: v.replace("UPLOADS", str(workspace / "uploads")) if isinstance(v, str) else v for k, v in change.items()})
+    status = sandbox_main.download_files([item])
+    assert status[_TOKENS[0]]["status"].startswith("failed: invalid") and seen == []
+
+
+def test_an_item_without_a_token_is_dropped(sandbox_main, workspace):
+    assert sandbox_main.download_files([{"url": "https://x/y", "path": "p", "size": 1}, "junk"]) == {}
+
+
+def test_only_the_processs_first_answer_is_fresh(sandbox_main, home, monkeypatch):
+    """A fresh process means AgentCore started a new instance: the harness must set it up again."""
+    monkeypatch.setattr(sandbox_main, "WORKSPACE", str(home / "workspace"))
+    assert [sandbox_main.invoke({})["fresh"] for _ in range(3)] == [True, False, False]
+
+
+def test_a_wake_without_downloads_says_nothing_about_them(sandbox_main, home, monkeypatch):
+    monkeypatch.setattr(sandbox_main, "WORKSPACE", str(home / "workspace"))
+    assert "downloadsStatus" not in sandbox_main.invoke({"action": "ping"})

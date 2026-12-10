@@ -557,7 +557,8 @@ def session_upload_statements(
 
     ``write`` (the dashboard API, which presigns the browser's POST): PutObject, plus generating
     data keys on the session CMK via S3, which an SSE-KMS upload needs. Otherwise (the runtime,
-    which copies attachments into the sandbox): GetObject; its session-store grant already decrypts.
+    which presigns each attachment's download for the sandbox): GetObject; its session-store grant
+    already decrypts, and a presigned GET decrypts as its signer.
     """
     from aws_cdk import aws_iam as iam
 

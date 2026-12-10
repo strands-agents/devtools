@@ -2693,7 +2693,11 @@ def test_a_poll_stays_json_after_the_agent_reads_an_attached_image(monkeypatch, 
     # The AgentCore app serializes an unserializable result as its repr in a JSON string, which the
     # portal cannot read: the reply never streamed until a refresh.
     pytest.importorskip("bedrock_agentcore")
+    from concurrent.futures import Future
+    from pathlib import Path
+
     from starlette.testclient import TestClient
+    from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 
     import strandly.core.agent as agent_module
     import strandly.plugins.attachments as attachments
@@ -2702,11 +2706,21 @@ def test_a_poll_stays_json_after_the_agent_reads_an_attached_image(monkeypatch, 
 
     png = b"\x89PNG\r\n\x1a\n" + b"\0" * 64
 
-    async def read_object(_key):
-        return png
+    class Bucket:
+        async def presign(self, key):
+            return f"https://bucket.test/{key}"
+
+    def start_downloads(_sandbox, files):  # what the sandbox runtime's download leaves behind
+        for f in files:
+            Path(f["path"]).parent.mkdir(parents=True, exist_ok=True)
+            Path(f["path"]).write_bytes(png)
+        done: Future = Future()
+        done.set_result({f["path"]: "ok" for f in files})
+        return done
 
     monkeypatch.setattr(attachments, "SANDBOX_UPLOADS_DIR", str(tmp_path / "uploads"))
-    monkeypatch.setattr(agent_module, "session_object_reader", lambda _config: read_object)
+    monkeypatch.setattr(agent_module, "session_bucket", lambda _config: Bucket())
+    monkeypatch.setattr(NotASandboxLocalEnvironment, "start_downloads", start_downloads, raising=False)
     sid, uid = "portal-alice-20300101-abcdef", "0" * 32
     path = f"{tmp_path}/uploads/{uid}/shot.png"
     use_model(monkeypatch, lambda _model: ScriptedModel(

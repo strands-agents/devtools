@@ -153,6 +153,8 @@ The Dashboard stack is a reader of the deployment: redeploying it never touches 
 
 Merging code never deploys. Each round is an explicit action, and running two deploys of one environment at once corrupts CloudFormation state.
 
+To upgrade an existing deployment, deploy the Sandbox stack (round 1) before the AgentRuntime stack (round 2): the agent runtime may depend on what a new sandbox image adds. A sandbox session keeps the image it started with until it ends, so a new runtime can meet an old sandbox. Chat attachments are one such case: until the session ends, its files do not arrive, and the agent says that the sandbox image is older than the runtime. Starting a new session fixes it.
+
 ## Configure integrations
 
 Integrations turn on when their credential is in the config secret. The Backend stack keeps its own keys current and never overwrites keys you add, so add these by hand in Secrets Manager:

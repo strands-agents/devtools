@@ -115,7 +115,8 @@ class RuntimeIamStack(Stack):
             statements.extend(session_store_statements(
                     session_bucket, naming, self.region, self.account, write=True
                 ))
-            # Chat attachments: read-only, so the runtime can copy them into the sandbox.
+            # Chat attachments: read-only. The runtime presigns each file's download for the sandbox
+            # (signed by this role, so SessionStoreKey's decrypt covers SSE-KMS).
             statements.extend(session_upload_statements(
                     session_bucket, naming, self.region, self.account, write=False
                 ))

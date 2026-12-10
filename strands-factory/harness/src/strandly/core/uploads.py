@@ -18,8 +18,7 @@ from typing import Any, TypeGuard
 ATTACHMENTS_KEY = "attachments"
 #: Session-bucket prefix every upload lives under: ``uploads/<session_id>/<upload_id>/<name>``.
 UPLOADS_PREFIX = "uploads"
-#: Limits per file and per message. The runtime copies files into the sandbox 30 KB per sandbox
-#: command, so these bound how long a turn waits before its model call: 10 MB is ~350 commands.
+#: Limits per file and per message.
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_ATTACHMENTS_PER_MESSAGE = 10
 MAX_ATTACHMENT_BYTES_PER_MESSAGE = 25 * 1024 * 1024
@@ -31,6 +30,8 @@ MAX_UPLOAD_NAME_BYTES = 200
 ATTACHED_NOTE_PREFIX = "[Attached files] "
 #: How long a presigned upload stays valid.
 UPLOAD_URL_TTL_SECONDS = 600
+#: How long the presigned download the runtime hands the sandbox for one attachment stays valid.
+ATTACHMENT_URL_TTL_SECONDS = 900
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
 #: An attachment's ``source`` when it is the recording the message was dictated from.
 VOICE_SOURCE = "voice"

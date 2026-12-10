@@ -305,6 +305,13 @@ SANDBOX_GIT_PAGER_ENV = "GIT_PAGER=cat PAGER=cat"
 SANDBOX_GIT_CREDENTIAL_KEY = "gitCredential"
 SANDBOX_GIT_CREDENTIAL_STATUS_KEY = "gitCredentialStatus"
 SANDBOX_GIT_CREDENTIAL_WRITTEN = "written"
+#: Chat attachments to download take the same channel, as ``[{token, url, path, size}]`` with
+#: presigned URLs; the sandbox answers ``{token: {status, seconds}}``. Mirrored likewise.
+SANDBOX_DOWNLOADS_KEY = "downloads"
+SANDBOX_DOWNLOADS_STATUS_KEY = "downloadsStatus"
+SANDBOX_DOWNLOAD_OK = "ok"
+#: True in the sandbox's answer to its process's first invoke: a new instance, not yet set up.
+SANDBOX_FRESH_KEY = "fresh"
 
 #: Printed by the git bootstrap when a credential was expected but is not on disk — the one failure
 #: the wake response cannot see, because it would mean the command shell's ``$HOME`` differs from the

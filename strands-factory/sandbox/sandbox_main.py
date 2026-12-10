@@ -15,7 +15,9 @@ point:
    because AgentCore Runtime writes every command it executes to this runtime's CloudWatch log group
    — a token in a command would be plaintext in the logs, forever, for every session. Ambient AWS
    execution-role credentials are separate; optional provider federation exchanges them through
-   ``strandly_sandbox_auth.py`` without importing that helper into this entrypoint.
+   ``strandly_sandbox_auth.py`` without importing that helper into this entrypoint. Presigned
+   URLs for chat attachments take the same channel (:func:`download_files`): each grants a read of
+   one object for a few minutes, and is used here and never written down.
 2. *It starts instantly.* AgentCore fails a runtime whose initialization exceeds 30 seconds;
    importing the harness (and therefore the Strands SDK, boto3, MCP, OpenTelemetry) is exactly the
    kind of import that gets close to that. This module imports one thing.
@@ -28,8 +30,12 @@ image self-describing, which is what you want at 3am when ``git`` is mysteriousl
 
 from __future__ import annotations
 
+import contextlib
 import os
+import re
 import shutil
+import threading
+import time
 from typing import Any
 
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
@@ -59,6 +65,22 @@ GIT_CREDENTIAL_WRITTEN = "written"
 #: warning rather than an opaque auth failure.
 GIT_CREDENTIALS_FILE = ".git-credentials"
 
+#: Payload key carrying chat attachments to download (``[{token, url, path, size}]``, each URL a
+#: presigned GET), and the key this module answers with (``{token: {status, seconds}}``). Mirrored
+#: like the git credential keys. The URLs ride the payload because a command's text is logged; they
+#: are only ever held in memory here.
+DOWNLOADS_KEY = "downloads"
+DOWNLOADS_STATUS_KEY = "downloadsStatus"
+DOWNLOAD_OK = "ok"
+#: One file's whole budget, retries included: a stuck GET must not hold the turn.
+DOWNLOAD_SECONDS = 60
+_DOWNLOAD_TOKEN = re.compile(r"[0-9a-f]{32}")
+_MAX_DOWNLOADS = 20
+
+#: Answer key set true on this process's first invoke: the harness learns the instance is new.
+FRESH_KEY = "fresh"
+_first_call = threading.Lock()
+
 app = BedrockAgentCoreApp()
 
 
@@ -87,6 +109,108 @@ def configure_git_credential(token: str) -> str:
     finally:
         os.umask(previous)
     return GIT_CREDENTIAL_WRITTEN
+
+
+def _download(url: str, path: str, size: int) -> str:
+    """Fetch ``url`` to ``path`` if it is exactly ``size`` bytes, atomically. Never raises or names the URL.
+
+    ``http.client`` (urllib's own transport) rather than ``urlopen``: it exposes the socket, so every
+    read gets what is left of the budget, and it follows no redirect.
+    """
+    import http.client
+    import secrets
+    import ssl
+    import urllib.parse
+
+    deadline = time.monotonic() + DOWNLOAD_SECONDS
+    part = f"{path}.strandly-{secrets.token_hex(6)}.part"
+    parts = urllib.parse.urlsplit(url)
+    target = parts.path + (f"?{parts.query}" if parts.query else "")
+    error = "failed: no attempt"
+    for attempt in range(3):
+        if attempt:
+            time.sleep(min(0.5 * 2**attempt, max(deadline - time.monotonic() - 1, 0)))
+        if deadline - time.monotonic() <= 1:
+            break
+        connection = http.client.HTTPSConnection(
+            parts.hostname or "", parts.port, timeout=min(deadline - time.monotonic(), 15),
+            context=ssl.create_default_context(),
+        )
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            connection.connect()
+            sock = connection.sock  # kept: a Connection: close answer drops it from the connection
+            connection.request("GET", target)
+            response = connection.getresponse()
+            if response.status != 200:
+                error = f"failed: HTTP {response.status}"
+                if response.status < 500 and response.status != 429:
+                    break
+                continue
+            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "wb") as out:
+                got = 0
+                while not response.isclosed():  # it closes itself, and the socket, at its length
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return f"failed: timed out after {DOWNLOAD_SECONDS} s"
+                    sock.settimeout(min(left, 15))
+                    chunk = response.read1(1 << 16)
+                    if not chunk:
+                        break
+                    got += len(chunk)
+                    if got > size:
+                        return "failed: larger than the upload"
+                    out.write(chunk)
+            if got != size:
+                return f"failed: got {got} bytes, expected {size}"
+            os.replace(part, path)
+            return DOWNLOAD_OK
+        except Exception as e:  # noqa: BLE001 - socket, TLS and http.client errors: name only
+            error = f"failed: {type(e).__name__}"
+        finally:
+            connection.close()
+            with contextlib.suppress(OSError):
+                os.remove(part)
+    return error
+
+
+def download_files(files: Any) -> dict[str, dict[str, Any]]:
+    """Download each ``{token, url, path, size}`` under the workspace's ``uploads/``, in parallel.
+
+    Returns ``{token: {"status": "ok" | "failed: <reason>", "seconds": float}}``. Never raises.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    uploads = os.path.join(WORKSPACE, "uploads") + os.sep
+    valid: list[dict[str, Any]] = []
+    status: dict[str, dict[str, Any]] = {}
+    for item in files if isinstance(files, list) else []:
+        token = item.get("token") if isinstance(item, dict) else None
+        if not (isinstance(token, str) and _DOWNLOAD_TOKEN.fullmatch(token)):
+            continue
+        url, path, size = item.get("url"), item.get("path"), item.get("size")
+        if len(valid) >= _MAX_DOWNLOADS:
+            status[token] = {"status": "failed: too many files", "seconds": 0.0}
+        elif not (isinstance(url, str) and url.startswith("https://")):
+            status[token] = {"status": "failed: invalid URL", "seconds": 0.0}
+        elif not (isinstance(path, str) and path.startswith(uploads) and os.path.normpath(path) == path
+                  and "\0" not in path):
+            status[token] = {"status": "failed: invalid path", "seconds": 0.0}
+        elif isinstance(size, bool) or not isinstance(size, int) or size < 1:
+            status[token] = {"status": "failed: invalid size", "seconds": 0.0}
+        else:
+            valid.append(item)
+
+    def run(item: dict[str, Any]) -> None:
+        began = time.monotonic()
+        result = _download(item["url"], item["path"], item["size"])
+        status[item["token"]] = {"status": result, "seconds": round(time.monotonic() - began, 3)}
+
+    if valid:
+        with ThreadPoolExecutor(max_workers=len(valid)) as pool:
+            list(pool.map(run, valid))
+    return status
 
 
 def workspace_status() -> dict[str, Any]:
@@ -121,7 +245,7 @@ def workspace_capacity(path: str) -> dict[str, int]:
 
 @app.entrypoint
 def invoke(payload: dict[str, Any]) -> dict[str, Any]:
-    """Answer the harness's session-wake call, and write the git credential if one came with it.
+    """Answer the harness's session-wake call; write the git credential and download files it carries.
 
     Any payload is accepted: the *call* is what makes AgentCore provision this session's compute,
     which is most of what the caller needs from it. Never raises — a failure here would look to the
@@ -129,18 +253,25 @@ def invoke(payload: dict[str, Any]) -> dict[str, Any]:
     credential, only whether writing it worked.
     """
     payload = payload or {}
+    fresh = _first_call.acquire(blocking=False)  # never released: true exactly once per process
     try:
         os.makedirs(WORKSPACE, exist_ok=True)
     except OSError as e:
-        return {"status": "degraded", "error": f"{type(e).__name__}: {e}", "workspace": WORKSPACE}
+        return {"status": "degraded", "error": f"{type(e).__name__}: {e}", "workspace": WORKSPACE, FRESH_KEY: fresh}
     response: dict[str, Any] = {
         "status": "ready",
         "action": payload.get("action", "ping"),
+        FRESH_KEY: fresh,
         **workspace_status(),
     }
     token = payload.get(GIT_CREDENTIAL_KEY)
     if isinstance(token, str) and token:
         response[GIT_CREDENTIAL_STATUS_KEY] = configure_git_credential(token)
+    if DOWNLOADS_KEY in payload:
+        try:
+            response[DOWNLOADS_STATUS_KEY] = download_files(payload[DOWNLOADS_KEY])
+        except Exception as e:  # noqa: BLE001 - the wake must still answer
+            response[DOWNLOADS_STATUS_KEY] = {"error": f"failed: {type(e).__name__}"}
     return response
 
 

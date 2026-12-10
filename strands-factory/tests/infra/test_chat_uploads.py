@@ -114,11 +114,28 @@ def test_the_runtime_may_only_read_uploads():
                         "Resource": f"arn:aws:s3:::{_BUCKET}/uploads/*"}]
 
 
+def test_the_runtime_may_decrypt_with_the_session_key_via_s3_only():
+    """A presigned GET of an SSE-KMS object decrypts as its signer, the runtime: it needs exactly this."""
+    stack = RuntimeIamStack(cdk.App(), "RuntimeIam", naming=_NAMING, exec_role_names=["agent-role"],
+                            session_bucket=_BUCKET, env=_ENV)
+    kms = [st for st in _statements(Template.from_stack(stack)) if any(a.startswith("kms:") for a in _actions(st))]
+    assert kms == [{
+        "Action": ["kms:Decrypt", "kms:GenerateDataKey"], "Effect": "Allow", "Sid": "SessionStoreKey",
+        "Resource": "arn:aws:kms:us-west-2:111111111111:key/*",
+        "Condition": {"ForAnyValue:StringEquals": {"kms:ResourceAliases": _NAMING.session_key_alias},
+                      "StringEquals": {"kms:ViaService": "s3.us-west-2.amazonaws.com"}},
+    }]
+
+
 def test_the_sandbox_role_gets_no_bucket_access():
     stack = SandboxStack(cdk.App(), "Sandbox", naming=_NAMING,
                          asset_directory=str(Path(__file__).resolve().parents[2] / "sandbox"), env=_ENV)
     body = json.dumps(Template.from_stack(stack).to_json())
     assert _BUCKET not in body and "uploads/" not in body
+    assert "kms:" not in body  # no key grant: the presigned URL is the sandbox's only way in
+    s3 = [st for st in _statements(Template.from_stack(stack)) if any(a.startswith("s3:") for a in _actions(st))]
+    resources = [r for st in s3 for r in (st["Resource"] if isinstance(st["Resource"], list) else [st["Resource"]])]
+    assert resources and all(r.startswith(f"arn:aws:s3:::{_NAMING.managed_prefix}-") for r in resources)
 
 
 def test_the_dashboard_bundle_ships_the_upload_contract(tmp_path):
