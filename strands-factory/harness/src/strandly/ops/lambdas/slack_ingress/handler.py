@@ -32,7 +32,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from strandly.core.config import SLACK_HOME_CHANNEL, SLACK_HOME_CHANNEL_ENABLED, home_channel_enabled, slack_channel_id
+from strandly.core.config import (
+    SLACK_HOME_CHANNEL,
+    SLACK_HOME_CHANNEL_ENABLED,
+    home_channel_enabled,
+    slack_channel_id,
+)
 from strandly.core.context import SLACK_CHANNEL_KEY
 from strandly.ops import metrics, people, runtime_client
 from strandly.ops.lambdas import configure_logging
