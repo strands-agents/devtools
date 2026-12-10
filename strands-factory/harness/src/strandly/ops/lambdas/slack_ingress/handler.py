@@ -42,7 +42,7 @@ from strandly.core.context import SLACK_CHANNEL_KEY
 from strandly.ops import metrics, people, runtime_client
 from strandly.ops.lambdas import configure_logging
 from strandly.ops.lambdas.mention_poller import dedup
-from strandly.ops.lambdas.slack_ingress import profiles, render
+from strandly.ops.lambdas.slack_ingress import profiles, render, thread_context
 from strandly.ops.lambdas.slack_ingress.profiles import UserProfile
 from strandly.ops.lambdas.slack_ingress.sessions import (
     session_id_for_channel,
@@ -261,6 +261,7 @@ class DirectMessage:
     app_id: str = ""
     thread_root: str = ""
     origin: Mapping[str, str] | None = None
+    mention_history: str = ""
 
     @property
     def in_channel(self) -> bool:
@@ -519,6 +520,8 @@ def build_prompt(
             *(f"> {line}" for line in dm.thread_root.splitlines()),
             "",
         ]
+    if dm.mention_history:
+        lines += [dm.mention_history, ""]
     if body:
         lines += ["What they said:", body, ""]
     introductions = _mentioned_lines(dm, profiles_by_id, mentioned or {})
@@ -758,7 +761,11 @@ def process_event(
         introduced = directory.introduces(person)
         mentioned = {} if mention_app_id else find_mentioned_people(directory, dm)
         token = secrets.get("bot_token") or ""
-        if dm.is_thread_reply and dm.in_channel and not mention_app_id:
+        context_secret = os.environ.get(thread_context.SECRET_ENV)
+        if dm.is_thread_reply and channel_reader and context_secret:
+            history = thread_context.read(context_secret, dm.channel_id, dm.thread_ts, dm.message_ts)
+            dm = replace(dm, mention_history=history)
+        elif dm.is_thread_reply and dm.in_channel and not mention_app_id:
             link = read_thread_link(
                 ddb_client, os.environ.get(RUN_LEDGER_TABLE_ENV), dm.channel_id, dm.thread_ts
             )
