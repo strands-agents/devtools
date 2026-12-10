@@ -273,6 +273,11 @@ SANDBOX_TRANSPORT_GRACE_SECONDS = 90.0
 # single-shot write of a >48 KB file would blow SANDBOX_COMMAND_MAX_BYTES; we append in chunks
 # instead. Sized well under the limit to leave room for the shell wrapper + quoting.
 SANDBOX_WRITE_CHUNK_CHARS = 40_000
+# `RuntimeSandbox.download`: curl's limit per attempt, the time after which it starts no retry, and
+# the command's timeout, above the worst case of their sum (an attempt started at the retry limit).
+SANDBOX_DOWNLOAD_ATTEMPT_SECONDS = 60
+SANDBOX_DOWNLOAD_RETRY_SECONDS = 120
+SANDBOX_DOWNLOAD_TIMEOUT_SECONDS = 240
 # Bounded retry for the two documented-transient failures of the command API:
 # RetryableConflictException (HTTP 409 — "Session operation in progress", i.e. the session is being
 # provisioned or torn down) and ThrottlingException (25 TPS). Short backoff, since a provisioning
@@ -305,6 +310,12 @@ SANDBOX_GIT_PAGER_ENV = "GIT_PAGER=cat PAGER=cat"
 SANDBOX_GIT_CREDENTIAL_KEY = "gitCredential"
 SANDBOX_GIT_CREDENTIAL_STATUS_KEY = "gitCredentialStatus"
 SANDBOX_GIT_CREDENTIAL_WRITTEN = "written"
+#: Presigned download URLs take the same channel, as ``{token: url}``; the sandbox writes each to
+#: ``~/<SANDBOX_DOWNLOAD_CONFIG_DIR>/<token>.curlrc`` for the download command. Mirrored likewise.
+SANDBOX_DOWNLOAD_URLS_KEY = "downloadUrls"
+SANDBOX_DOWNLOAD_URLS_STATUS_KEY = "downloadUrlsStatus"
+SANDBOX_DOWNLOAD_URLS_STAGED = "staged"
+SANDBOX_DOWNLOAD_CONFIG_DIR = ".strandly-downloads"
 
 #: Printed by the git bootstrap when a credential was expected but is not on disk — the one failure
 #: the wake response cannot see, because it would mean the command shell's ``$HOME`` differs from the

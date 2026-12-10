@@ -15,7 +15,9 @@ point:
    because AgentCore Runtime writes every command it executes to this runtime's CloudWatch log group
    — a token in a command would be plaintext in the logs, forever, for every session. Ambient AWS
    execution-role credentials are separate; optional provider federation exchanges them through
-   ``strandly_sandbox_auth.py`` without importing that helper into this entrypoint.
+   ``strandly_sandbox_auth.py`` without importing that helper into this entrypoint. Presigned
+   URLs for chat attachments take the same channel (:func:`stage_download_urls`): each grants a
+   read of one object for a few minutes.
 2. *It starts instantly.* AgentCore fails a runtime whose initialization exceeds 30 seconds;
    importing the harness (and therefore the Strands SDK, boto3, MCP, OpenTelemetry) is exactly the
    kind of import that gets close to that. This module imports one thing.
@@ -28,8 +30,11 @@ image self-describing, which is what you want at 3am when ``git`` is mysteriousl
 
 from __future__ import annotations
 
+import contextlib
 import os
+import re
 import shutil
+import time
 from typing import Any
 
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
@@ -43,7 +48,7 @@ WORKSPACE = os.environ.get("STRANDLY_SANDBOX_WORKSPACE", "/mnt/workspace")
 #: Tools the harness (and the agent's skills) assume are present. Reported by ``ping`` so a missing
 #: one is visible immediately instead of surfacing as a confusing "command not found" mid-turn.
 #: ``aws`` is baked into Dockerfile.sandbox for skills that call AWS from the shell.
-EXPECTED_TOOLS = ("bash", "git", "tar", "base64", "rg", "python3", "uv", "node", "aws")
+EXPECTED_TOOLS = ("bash", "git", "tar", "base64", "curl", "rg", "python3", "uv", "node", "aws")
 
 #: Wake-payload key carrying the sandbox's git credential, and the key this module answers with.
 #: Mirrored from ``strandly.core.constants`` (this file imports nothing from the harness);
@@ -58,6 +63,17 @@ GIT_CREDENTIAL_WRITTEN = "written"
 #: same container and the same user, and is probed by that bootstrap so a disagreement is one named
 #: warning rather than an opaque auth failure.
 GIT_CREDENTIALS_FILE = ".git-credentials"
+
+#: Payload key carrying presigned download URLs (``{token: url}``) for the harness's next commands,
+#: and the key and value this module answers with. Mirrored like the git credential keys: a URL in
+#: a command would be in the command log, so each one becomes a ``0600`` curl config file in
+#: :data:`DOWNLOAD_CONFIG_DIR` under ``~``, which the download command reads and then deletes.
+DOWNLOAD_URLS_KEY = "downloadUrls"
+DOWNLOAD_URLS_STATUS_KEY = "downloadUrlsStatus"
+DOWNLOAD_URLS_STAGED = "staged"
+DOWNLOAD_CONFIG_DIR = ".strandly-downloads"
+_DOWNLOAD_TOKEN = re.compile(r"[0-9a-f]{32}")
+_STALE_DOWNLOAD_SECONDS = 3600
 
 app = BedrockAgentCoreApp()
 
@@ -87,6 +103,38 @@ def configure_git_credential(token: str) -> str:
     finally:
         os.umask(previous)
     return GIT_CREDENTIAL_WRITTEN
+
+
+def stage_download_urls(urls: Any) -> str:
+    """Write each URL to ``~/.strandly-downloads/<token>.curlrc`` (mode 0600). Never raises.
+
+    Returns:
+        ``"staged"``, or a short ``"failed: <reason>"``. URLs are never returned or printed.
+    """
+    if not isinstance(urls, dict) or not urls:
+        return "failed: not a token-to-URL object"
+    for token, url in urls.items():
+        if not (isinstance(token, str) and _DOWNLOAD_TOKEN.fullmatch(token)):
+            return "failed: invalid token"
+        # curl config syntax: the quoted value must not end early or span lines.
+        if not (isinstance(url, str) and url.startswith("https://") and not re.search(r'["\\\s]', url)):
+            return "failed: invalid URL"
+    directory = os.path.join(os.path.expanduser("~"), DOWNLOAD_CONFIG_DIR)
+    previous = os.umask(0o077)
+    try:
+        os.makedirs(directory, exist_ok=True)
+        for entry in os.scandir(directory):  # left by downloads that never ran; their URLs expired
+            with contextlib.suppress(OSError):
+                if time.time() - entry.stat().st_mtime > _STALE_DOWNLOAD_SECONDS:
+                    os.remove(entry.path)
+        for token, url in urls.items():
+            with open(os.path.join(directory, f"{token}.curlrc"), "w", encoding="utf-8") as handle:
+                handle.write(f'url = "{url}"\n')
+    except OSError as e:
+        return f"failed: {type(e).__name__}"
+    finally:
+        os.umask(previous)
+    return DOWNLOAD_URLS_STAGED
 
 
 def workspace_status() -> dict[str, Any]:
@@ -121,7 +169,7 @@ def workspace_capacity(path: str) -> dict[str, int]:
 
 @app.entrypoint
 def invoke(payload: dict[str, Any]) -> dict[str, Any]:
-    """Answer the harness's session-wake call, and write the git credential if one came with it.
+    """Answer the harness's session-wake call; write the git credential or download URLs it carries.
 
     Any payload is accepted: the *call* is what makes AgentCore provision this session's compute,
     which is most of what the caller needs from it. Never raises — a failure here would look to the
@@ -141,6 +189,8 @@ def invoke(payload: dict[str, Any]) -> dict[str, Any]:
     token = payload.get(GIT_CREDENTIAL_KEY)
     if isinstance(token, str) and token:
         response[GIT_CREDENTIAL_STATUS_KEY] = configure_git_credential(token)
+    if DOWNLOAD_URLS_KEY in payload:
+        response[DOWNLOAD_URLS_STATUS_KEY] = stage_download_urls(payload[DOWNLOAD_URLS_KEY])
     return response
 
 

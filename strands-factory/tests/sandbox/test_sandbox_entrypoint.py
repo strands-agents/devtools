@@ -146,3 +146,50 @@ def test_ping_reports_the_workspace_volume_size(sandbox_main, tmp_path, monkeypa
 
 def test_an_unreadable_workspace_reports_no_size(sandbox_main, tmp_path):
     assert sandbox_main.workspace_capacity(str(tmp_path / "missing")) == {}
+
+
+_URL = "https://b.s3.us-west-2.amazonaws.com/uploads/s/u/a%20b.txt?X-Amz-Expires=300&X-Amz-Signature=cafe"
+_TOKEN = "0123456789abcdef0123456789abcdef"
+
+
+def test_download_urls_become_private_curl_configs_and_are_not_echoed(sandbox_main, home, monkeypatch):
+    monkeypatch.setattr(sandbox_main, "WORKSPACE", str(home / "workspace"))
+    response = sandbox_main.invoke({"action": "stageDownloads", "downloadUrls": {_TOKEN: _URL}})
+    assert response["downloadUrlsStatus"] == "staged"
+    assert "X-Amz-Signature" not in repr(response)
+    config = home / ".strandly-downloads" / f"{_TOKEN}.curlrc"
+    assert config.read_text() == f'url = "{_URL}"\n'
+    assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    assert stat.S_IMODE(config.parent.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("urls", [
+    {},
+    [_URL],
+    {"../../etc/x": _URL},
+    {_TOKEN: "http://insecure.example/x"},
+    {_TOKEN: 'https://x/"\nurl = "https://evil'},
+    {_TOKEN: "https://x/a b"},
+    {_TOKEN: 7},
+])
+def test_anything_but_tokens_to_https_urls_is_refused(sandbox_main, home, urls):
+    status = sandbox_main.stage_download_urls(urls)
+    assert status.startswith("failed: ")
+    assert not (home / ".strandly-downloads").exists()
+
+
+def test_a_wake_without_downloads_says_nothing_about_them(sandbox_main, home, monkeypatch):
+    monkeypatch.setattr(sandbox_main, "WORKSPACE", str(home / "workspace"))
+    assert "downloadUrlsStatus" not in sandbox_main.invoke({"action": "ping"})
+
+
+def test_staging_sweeps_configs_left_by_downloads_that_never_ran(sandbox_main, home):
+    staged = home / ".strandly-downloads"
+    staged.mkdir()
+    (staged / "old.curlrc").write_text('url = "https://x/expired"\n')
+    os.utime(staged / "old.curlrc", (0, 0))
+    (staged / "fresh.curlrc").write_text('url = "https://x/in-use"\n')
+    (staged / "a-directory").mkdir()
+    os.utime(staged / "a-directory", (0, 0))
+    assert sandbox_main.stage_download_urls({_TOKEN: _URL}) == "staged"
+    assert sorted(p.name for p in staged.iterdir()) == [f"{_TOKEN}.curlrc", "a-directory", "fresh.curlrc"]

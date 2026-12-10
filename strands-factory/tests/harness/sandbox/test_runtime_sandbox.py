@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import subprocess
 import threading
 import time
@@ -64,6 +65,19 @@ class _FakeBody:
         return self._data
 
 
+def _sandbox_main() -> Any:
+    """The sandbox's real entrypoint module, loaded by path (it imports nothing from the harness)."""
+    import importlib.util
+
+    pytest.importorskip("bedrock_agentcore")
+    path = pathlib.Path(__file__).resolve().parents[3] / "sandbox" / "sandbox_main.py"
+    spec = importlib.util.spec_from_file_location("strandly_sandbox_main", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class FakeAgentCoreClient:
     """Runs commands for real, and records every call so the adapter's behaviour is observable."""
 
@@ -104,6 +118,8 @@ class FakeAgentCoreClient:
         body = {"status": "ready", **self.wake_status}
         if payload.get("gitCredential") and self.confirm_credential:
             body["gitCredentialStatus"] = "written"
+        if "downloadUrls" in payload and self.confirm_credential:
+            body["downloadUrlsStatus"] = _sandbox_main().stage_download_urls(payload["downloadUrls"])
         return {"response": _FakeBody(json.dumps(body).encode())}
 
     def stop_runtime_session(self, **kwargs: Any) -> dict[str, Any]:
@@ -1252,3 +1268,137 @@ async def test_setup_that_cannot_be_recorded_stops_the_guard_instead_of_refusing
         assert (await sandbox.execute("echo once")).stdout == "once\n"
     finally:
         home.chmod(0o700)
+
+
+# ---- download: presigned URLs ride the invoke payload, never a command -----------------------------
+
+_SIGNED = "https://b.s3.us-west-2.amazonaws.com/uploads/s/u/a%20b.txt?X-Amz-Expires=300&X-Amz-Signature=cafe"
+_TOKEN = re.compile(r"[0-9a-f]{32}")
+
+#: Stands in for curl: reads the URL from the -K config as curl does, serves it from $FAKE_S3, logs argv.
+_CURL_SHIM = r"""#!/usr/bin/env python3
+import os, re, sys, urllib.parse
+args = sys.argv[1:]
+with open(os.environ["FAKE_CURL_LOG"], "a") as log:
+    log.write(" ".join(args) + "\n")
+config = open(args[args.index("-K") + 1]).read()
+url = re.fullmatch(r'url = "(.*)"\n', config).group(1)
+if "fail-loudly" in url:
+    sys.exit(print(f"curl: (6) could not fetch {url}", file=sys.stderr) or 6)
+source = os.path.join(os.environ["FAKE_S3"], urllib.parse.unquote(urllib.parse.urlsplit(url).path).lstrip("/"))
+if not os.path.exists(source):
+    sys.exit(print("curl: (22) The requested URL returned error: 404", file=sys.stderr) or 22)
+open(args[args.index("-o") + 1], "wb").write(open(source, "rb").read())
+"""
+
+
+@pytest.fixture
+def fake_curl(tmp_path, monkeypatch):
+    """A private $HOME, a fake bucket at $FAKE_S3, and the curl shim first on PATH."""
+    bin_dir, home, s3 = tmp_path / "bin", tmp_path / "home", tmp_path / "s3"
+    for d in (bin_dir, home, s3):
+        d.mkdir()
+    (bin_dir / "curl").write_text(_CURL_SHIM)
+    (bin_dir / "curl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("FAKE_S3", str(s3))
+    monkeypatch.setenv("FAKE_CURL_LOG", str(tmp_path / "curl.log"))
+    (s3 / "uploads" / "s" / "u").mkdir(parents=True)
+    (s3 / "uploads" / "s" / "u" / "a b.txt").write_bytes(b"hello")
+    return home, tmp_path / "curl.log"
+
+
+def _staged(home: pathlib.Path) -> list[str]:
+    return sorted(p.name for p in (home / ".strandly-downloads").glob("*"))
+
+
+async def test_a_download_fetches_the_staged_url_and_the_url_is_never_in_a_command(sandbox, fake_curl, caplog):
+    home, curl_log = fake_curl
+    target = f"{sandbox.workdir}/uploads/u/a b.txt"
+    with caplog.at_level(logging.DEBUG):
+        [token] = await sandbox.stage_download_urls([_SIGNED])
+        await sandbox.download(token, target, 5)
+    assert pathlib.Path(target).read_bytes() == b"hello"
+    client = _client(sandbox)
+    assert client.wake_payloads[-1]["downloadUrls"] == {token: _SIGNED}
+    assert all("X-Amz-Signature" not in c and "s3.us-west-2" not in c for c in client.commands)
+    assert "X-Amz-Signature" not in caplog.text and "X-Amz-Signature" not in curl_log.read_text()
+    [download] = [c for c in client.commands if token in c]
+    assert "--proto =https" in download and "--max-filesize 5" in download and "--retry 2" in download
+    assert "--max-time 60" in download and "--retry-max-time 120" in download
+    assert _staged(home) == []  # the URL is deleted once used
+    assert os.listdir(pathlib.Path(target).parent) == ["a b.txt"]  # no .part left
+
+
+async def test_a_download_runs_as_one_command_with_its_own_timeout(sandbox, fake_curl):
+    [token] = await sandbox.stage_download_urls([_SIGNED])
+    bodies: list[dict[str, Any]] = []
+    original = _client(sandbox).invoke_agent_runtime_command
+
+    def spy(**kwargs: Any) -> Any:
+        bodies.append(kwargs["body"])
+        return original(**kwargs)
+
+    _client(sandbox).invoke_agent_runtime_command = spy  # type: ignore[method-assign]
+    await sandbox.download(token, f"{sandbox.workdir}/x/a.txt", 5)
+    [body] = bodies
+    assert body["timeout"] == runtime_module.SANDBOX_DOWNLOAD_TIMEOUT_SECONDS
+
+
+async def test_a_download_of_the_wrong_size_is_discarded(sandbox, fake_curl):
+    home, _ = fake_curl
+    [token] = await sandbox.stage_download_urls([_SIGNED])
+    target = f"{sandbox.workdir}/uploads/u/a.txt"
+    with pytest.raises(OSError, match="downloaded 5 bytes, expected 6"):
+        await sandbox.download(token, target, 6)
+    assert not pathlib.Path(target).parent.exists() or os.listdir(pathlib.Path(target).parent) == []
+    assert _staged(home) == []
+
+
+async def test_a_failed_download_names_the_error_but_never_the_url(sandbox, fake_curl):
+    home, _ = fake_curl
+    missing, loud = await sandbox.stage_download_urls([_SIGNED.replace("a%20b", "gone"), _SIGNED + "&fail-loudly"])
+    target = f"{sandbox.workdir}/uploads/u/a.txt"
+    with pytest.raises(OSError, match="returned error: 404"):
+        await sandbox.download(missing, target, 5)
+    with pytest.raises(OSError) as raised:
+        await sandbox.download(loud, target, 5)
+    assert "<url>" in str(raised.value) and "X-Amz-Signature" not in str(raised.value)
+    assert _staged(home) == [] and not pathlib.Path(target).exists()
+
+
+async def test_an_older_sandbox_image_that_cannot_stage_raises_and_sends_no_command(sandbox, fake_curl):
+    _client(sandbox).confirm_credential = False  # an older sandbox image ignores the key
+    await sandbox.execute("true")
+    before = len(_client(sandbox).commands)
+    with pytest.raises(OSError, match="did not stage the downloads"):
+        await sandbox.stage_download_urls([_SIGNED])
+    assert len(_client(sandbox).commands) == before
+
+
+async def test_a_cancelled_turn_stages_nothing(sandbox, fake_curl):
+    signal = threading.Event()
+    signal.set()
+    sandbox.bind_cancel_signal(signal)
+    with pytest.raises(OSError, match="cancelled"):
+        await sandbox.stage_download_urls([_SIGNED])
+    assert "downloadUrls" not in str(_client(sandbox).wake_payloads)
+
+
+async def test_staging_retries_a_throttled_invoke(sandbox, fake_curl):
+    await sandbox.execute("true")
+    client = _client(sandbox)
+    original = client.invoke_agent_runtime
+    throttles = [FakeClientError("ThrottlingException")]
+
+    def flaky(**kwargs: Any) -> Any:
+        if throttles:
+            raise throttles.pop()
+        return original(**kwargs)
+
+    client.invoke_agent_runtime = flaky  # type: ignore[method-assign]
+    [token] = await sandbox.stage_download_urls([_SIGNED])
+    assert _TOKEN.fullmatch(token)
+    with pytest.raises(ValueError, match="invalid download token"):
+        await sandbox.download("../../etc/passwd", f"{sandbox.workdir}/x", 5)

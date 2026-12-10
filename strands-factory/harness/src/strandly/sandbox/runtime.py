@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import random
+import re
 import shlex
 import threading
 import time
@@ -47,6 +48,13 @@ from strandly.core.constants import (
     SANDBOX_COMMAND_TIMEOUT_DEFAULT,
     SANDBOX_COMMAND_TIMEOUT_MAX,
     SANDBOX_COMMAND_TIMEOUT_MIN,
+    SANDBOX_DOWNLOAD_ATTEMPT_SECONDS,
+    SANDBOX_DOWNLOAD_CONFIG_DIR,
+    SANDBOX_DOWNLOAD_RETRY_SECONDS,
+    SANDBOX_DOWNLOAD_TIMEOUT_SECONDS,
+    SANDBOX_DOWNLOAD_URLS_KEY,
+    SANDBOX_DOWNLOAD_URLS_STAGED,
+    SANDBOX_DOWNLOAD_URLS_STATUS_KEY,
     SANDBOX_GIT_COMMIT_EMAIL,
     SANDBOX_GIT_COMMIT_NAME,
     SANDBOX_GIT_CREDENTIAL_KEY,
@@ -1063,10 +1071,17 @@ class RuntimeSandbox(PosixShellSandbox):
         not on the persistent mount, so a session whose instance was stopped and started again needs it
         written again.
         """
-        client = self._ensure_wake_client()
         payload = dict(WAKE_PAYLOAD)
         if self._github_token:
             payload[SANDBOX_GIT_CREDENTIAL_KEY] = self._github_token
+        self._note_wake_response(self._invoke_entrypoint(payload))
+
+    def _invoke_entrypoint(self, payload: dict[str, Any]) -> Any:
+        """Send ``payload`` to this session's ``sandbox_main.py`` (blocking) and return its answer's bytes.
+
+        Payloads are not logged by the service, so this is the channel for secrets. Nothing here
+        logs the payload.
+        """
         kwargs: dict[str, Any] = {
             "agentRuntimeArn": self.runtime_arn,
             "runtimeSessionId": self.session_id,
@@ -1075,14 +1090,14 @@ class RuntimeSandbox(PosixShellSandbox):
         }
         if self.qualifier:
             kwargs["qualifier"] = self.qualifier
-        response = client.invoke_agent_runtime(**kwargs)
+        response = self._ensure_wake_client().invoke_agent_runtime(**kwargs)
         # Drain the body so the connection is released — and read it, because the sandbox reports
         # things only it can know (did the credential land? is the mount writable? is a tool missing?).
         # `read` is fetched as an attribute so mypy sees a callable rather than an optional streaming
         # body.
         body = response.get("response") if isinstance(response, dict) else None
         read = getattr(body, "read", None)
-        self._note_wake_response(read() if callable(read) else None)
+        return read() if callable(read) else None
 
     def _note_wake_response(self, raw: Any) -> None:
         """Log what the sandbox said about itself. Best-effort, and never logs the response verbatim.
@@ -2756,6 +2771,73 @@ class RuntimeSandbox(PosixShellSandbox):
                     e,
                     self._error_context(),
                 )
+
+    async def stage_download_urls(self, urls: list[str]) -> list[str]:
+        """Hand presigned URLs to the sandbox in an invoke payload, which the service does not log.
+
+        A command's text is logged, so :meth:`download` names only the returned token for each URL.
+
+        Raises:
+            OSError: If the turn is cancelled first or the sandbox does not confirm it staged them.
+        """
+        tokens = [uuid.uuid4().hex for _ in urls]
+        try:
+            await self._ensure_ready(_COMMAND_CANCEL_SIGNAL.get() or self._cancel_signal)
+        except _CommandCancelled:
+            raise OSError("cancelled before the downloads were staged") from None
+        payload = {"action": "stageDownloads", SANDBOX_DOWNLOAD_URLS_KEY: dict(zip(tokens, urls, strict=True))}
+        raw = await asyncio.to_thread(self._stage_sync, payload)
+        try:
+            answer = json.loads(raw) if raw else None
+        except (TypeError, ValueError, UnicodeDecodeError):
+            answer = None
+        status = answer.get(SANDBOX_DOWNLOAD_URLS_STATUS_KEY) if isinstance(answer, dict) else None
+        if status != SANDBOX_DOWNLOAD_URLS_STAGED:
+            raise OSError(
+                f"the sandbox did not stage the downloads (status={str(status)[:60]!r}) "
+                f"{self._error_context()}; is the sandbox image built from the current Dockerfile.sandbox?"
+            )
+        return tokens
+
+    def _stage_sync(self, payload: dict[str, Any]) -> Any:
+        """:meth:`_invoke_entrypoint`, retried on throttling and conflicts. **Worker thread.**"""
+        for attempt in range(1, SANDBOX_RETRY_MAX_ATTEMPTS + 1):
+            try:
+                return self._invoke_entrypoint(payload)
+            except Exception as e:
+                if _error_code(e) not in _RETRYABLE_ERROR_CODES or attempt == SANDBOX_RETRY_MAX_ATTEMPTS:
+                    raise
+                _sleep(_backoff(attempt))
+        return None
+
+    async def download(self, token: str, path: str, size: int) -> None:
+        """Fetch a URL staged by :meth:`stage_download_urls` to ``path`` in one command.
+
+        The file lands only if it is exactly ``size`` bytes; the staged URL is deleted either way.
+
+        Raises:
+            OSError: If the download fails or has the wrong size.
+        """
+        if not re.fullmatch(r"[0-9a-f]{32}", token):
+            raise ValueError("invalid download token")
+        quoted = shlex.quote(path)
+        part = shlex.quote(f"{path}.strandly-{uuid.uuid4().hex[:12]}.part")
+        command = (
+            f'cfg="$HOME/{SANDBOX_DOWNLOAD_CONFIG_DIR}/{token}.curlrc"; dest={quoted}; part={part}; '
+            """trap 'rm -f "$cfg" "$part"' EXIT; """
+            'mkdir -p "$(dirname "$dest")" && curl -fsS --proto =https --connect-timeout 10 --retry 2 '
+            f"--max-time {SANDBOX_DOWNLOAD_ATTEMPT_SECONDS} --retry-max-time {SANDBOX_DOWNLOAD_RETRY_SECONDS} "
+            f'--max-filesize {int(size)} -K "$cfg" -o "$part"; rc=$?; rm -f "$cfg"; '
+            'if [ $rc -ne 0 ]; then echo "download failed (exit $rc)" >&2; false; '
+            f'elif [ "$(wc -c < "$part")" -ne {int(size)} ]; then '
+            f'echo "downloaded $(wc -c < "$part") bytes, expected {int(size)}" >&2; false; '
+            'else mv "$part" "$dest"; fi'
+        )
+        result = await self.execute(command, timeout=SANDBOX_DOWNLOAD_TIMEOUT_SECONDS)
+        if result.exit_code != 0:
+            # curl's own messages name hosts, never the signed URL; strip any URL regardless.
+            detail = re.sub(r"https?://\S+", "<url>", result.stderr.strip()) or f"exit code {result.exit_code}"
+            raise OSError(f"Failed to download {path} {self._error_context()}: {detail}")
 
     async def _write_step(self, path: str, what: str, command: str) -> None:
         """Run one step of :meth:`write_file`, raising ``OSError`` with real detail on failure."""
