@@ -180,6 +180,11 @@ POLL_ISSUED_KEY = "issued"
 class RuntimeStarting(Exception):
     """A control call read-timed-out on every attempt: its session is still cold-starting."""
 
+
+class RuntimeBadResponse(Exception):
+    """The runtime answered with a body that is not a JSON object (a caller's 502)."""
+
+
 # /api/sessions/{id}: the verbatim transcript is AgentCore Memory events (one per message, written by
 # strandly.memory.transcript under the session's actor), else the session store's latest
 # snapshot (managed, compacted). The actor is read from session/<sid>/memory-actor.json next to the
@@ -544,9 +549,15 @@ class RuntimeInvoker:
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode()
         try:
-            return json.loads(raw) if raw else {}
+            parsed = json.loads(raw) if raw else {}
         except (json.JSONDecodeError, TypeError):
-            return {"raw": raw}
+            parsed = raw
+        if not isinstance(parsed, dict):
+            # The runtime's serializer falls back to a JSON string of the result's repr.
+            logger.error("runtime %s for %s answered %s, not a JSON object",
+                         payload.get("action") or "launch", session_id, type(parsed).__name__)
+            raise RuntimeBadResponse(session_id)
+        return parsed
 
     def launch(
         self,
@@ -1769,6 +1780,8 @@ def route(
             return _chat(event, method, invoker, people)
         except RuntimeStarting:
             return 504, dict(RUNTIME_STARTING)
+        except RuntimeBadResponse:
+            return 502, {"error": "the agent runtime returned a malformed response"}
 
     if segments == ["api", "chat", "uploads"]:
         return _upload(event, method, uploads)

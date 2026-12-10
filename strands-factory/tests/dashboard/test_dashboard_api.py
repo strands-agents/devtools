@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import copy
 import importlib
+import io
 import json
 import sys
 from datetime import datetime, timezone
@@ -1378,6 +1379,33 @@ def test_control_calls_on_a_cold_session_answer_retryable_starting(receipt_ident
     assert handler.route(_receipt_event(receipt_identity, session_id="acp-x", result_id=rid), None, invoker=invoker)[0] == 400
     assert len(client.payloads) == sent
 
+
+
+class BodyClient:
+    """Answers every invoke with ``body`` (bytes), as AgentCore's streaming body would."""
+
+    def __init__(self, body: bytes):
+        self.body = body
+
+    def invoke_agent_runtime(self, **kwargs):
+        return {"response": io.BytesIO(self.body)}
+
+
+@pytest.mark.parametrize("body", [
+    json.dumps("{'taskId': 't1', 'status': 'completed', 'events': [b'...']}").encode(),  # a repr
+    b"not json at all",
+    b"[1, 2]",
+])
+def test_a_runtime_body_that_is_not_a_json_object_is_a_502(body):
+    invoker = handler.RuntimeInvoker("arn:runtime", client=BodyClient(body))
+    poll = _evt("/api/chat", query={"session_id": "s1", "task_id": "t1", "since": "0"})
+    launch = _chat_post({"session_id": "s1", "message": "hi"})
+    for event in (poll, launch):
+        assert handler.route(event, None, invoker=invoker) == (
+            502, {"error": "the agent runtime returned a malformed response"},
+        )
+    ok = handler.RuntimeInvoker("arn:runtime", client=BodyClient(b'{"status": "running"}'))
+    assert handler.route(poll, None, invoker=ok) == (200, {"status": "running"})
 
 def test_a_cold_launch_is_never_answered_as_retryable(receipt_identity):
     client = ColdClient()
