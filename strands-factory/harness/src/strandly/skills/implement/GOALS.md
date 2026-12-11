@@ -10,6 +10,6 @@ Verify with tools (transcript, branch/PR, re-run gates if cheap).
 - Rejected findings have a written reason in the PR body; no silent drops.
 - PR body carries gate output and the findings ledger; diff scope matches the task.
 - Pushing/PRing to a repo the agent doesn't own was confirmed first.
-- After the PR opened, a background timer was armed and CI and the automated review were checked on
-  wake. Failures the change caused and real findings were fixed or answered on their threads; the
-  final report states CI and review status.
+- After the PR opened, a background timer checked CI and the automated review, unless the PR was
+  merged or closed first or the requester waived it. Each failure the change caused and each real
+  finding was fixed, answered on its thread, or listed as open in the final report.
