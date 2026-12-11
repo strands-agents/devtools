@@ -38,6 +38,9 @@ query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(nu
   fixes it. If you disagree, reply with your reason. Don't resolve threads yourself.
 - **Human review.** Address it when the ask is clear and in scope. Design calls and questions go
   back to the requester; don't guess them.
+- **No checks at all.** A fork PR's workflow run may need a maintainer's approval first: REST
+  `/repos/{o}/{r}/actions/runs?head_sha=<sha>` shows `conclusion: action_required`. Tell the
+  requester it needs approving, and don't wait on CI until they do.
 - **Still pending.** Arm the next timer.
 
 The sandbox may be fresh on wake. Re-clone your branch before you edit, and never force-push over
