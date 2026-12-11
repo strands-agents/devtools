@@ -10,3 +10,6 @@ Verify with tools (transcript, branch/PR, re-run gates if cheap).
 - Rejected findings have a written reason in the PR body; no silent drops.
 - PR body carries gate output and the findings ledger; diff scope matches the task.
 - Pushing/PRing to a repo the agent doesn't own was confirmed first.
+- The PR was babysat (`skills/_shared/pr-babysit.md`) unless merged/closed first or waived: CI
+  failures the change caused and real review findings were fixed, answered on-thread, or listed
+  open in the report.

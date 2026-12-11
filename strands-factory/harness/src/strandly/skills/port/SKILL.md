@@ -41,6 +41,7 @@ spec), fix, re-run the target tests, push. No full workflow.
    rows visible), captured runner output, structural map, decision log (deviations + why), new
    dependencies / capabilities, sensitive-surface diff, lint/type-check output, open questions.
    Confirm before pushing to a repo you don't own.
+6. **Babysit** the PR through CI and the automated review: `skills/_shared/pr-babysit.md`.
 
 Translate, don't improve: no unrelated fixes, no redesign. Idiomatic over literal when confident;
 otherwise literal and flagged. Learned a new mapping or gotcha? Append it to `guidance.md`.
