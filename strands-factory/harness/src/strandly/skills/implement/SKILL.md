@@ -2,17 +2,18 @@
 name: implement
 description: >
   Implement a code change end to end — ground in the repo's rules, ship tests with the change, pass
-  local gates, get ONE independent fresh-context review, fix, and open the PR. TRIGGER when asked
-  to "implement", "build", "add", "fix", or "code" a feature/bugfix, or when handed an issue to turn
-  into a PR. SKIP for pure reviews (code-review), cross-language ports (port), and trivial one-line
+  local gates, get ONE independent fresh-context review, fix, open the PR, and see it through CI and
+  the automated review. TRIGGER when asked to "implement", "build", "add", "fix", or "code" a
+  feature/bugfix, or when handed an issue to turn into a PR. SKIP for pure reviews (code-review), cross-language ports (port), and trivial one-line
   edits where a review pass is overhead.
 allowed-tools: shell read write edit use_github subagent
 ---
 
 # Implement
 
-Ground → plan → code + tests → local gates → one independent review → fix → PR. The review is the
-contract: your context is biased by having written the code, so you don't approve your own work.
+Ground → plan → code + tests → local gates → one independent review → fix → PR → babysit. The
+review is the contract: your context is biased by having written the code, so you don't approve
+your own work.
 
 1. **Ground.** Read the issue *and all comments* (later comments change the spec). Read `AGENTS.md`
    (root + nested near the files you'll touch) and `CONTRIBUTING`: commands, conventions,
@@ -38,3 +39,5 @@ contract: your context is biased by having written the code, so you don't approv
 7. **PR.** Push, open the PR (`Fixes #N`), fill the repo's PR template. Body: what changed and why,
    gate output, review findings fixed / disputed / open. Confirm before pushing to a repo you don't
    own.
+8. **Babysit.** See the PR through CI and the automated review without blocking the turn:
+   `skills/_shared/pr-babysit.md`.
