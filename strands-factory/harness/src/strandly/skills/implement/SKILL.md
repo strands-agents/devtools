@@ -4,8 +4,8 @@ description: >
   Implement a code change end to end — ground in the repo's rules, ship tests with the change, pass
   local gates, get ONE independent fresh-context review, fix, open the PR, and see it through CI and
   the automated review. TRIGGER when asked to "implement", "build", "add", "fix", or "code" a
-  feature/bugfix, or when handed an issue to turn into a PR. SKIP for pure reviews (code-review), cross-language ports (port), and trivial one-line
-  edits where a review pass is overhead.
+  feature/bugfix, or when handed an issue to turn into a PR. SKIP for pure reviews (code-review),
+  cross-language ports (port), and trivial one-line edits where a review pass is overhead.
 allowed-tools: shell read write edit use_github subagent
 ---
 
