@@ -183,7 +183,7 @@ def test_api_gateway_event_without_authorizer_is_401(env):
 def test_direct_invoke_is_the_shared_iam_actor_not_a_portal_user():
     actor = handler.caller_actor(direct_event("GET", "/api/schedules"))
     assert actor == handler.DIRECT_INVOKE_ACTOR == Actor("iam:direct-invoke", "dashboard")
-    assert not actor.same_identity(ALICE)
+    assert actor != ALICE
     assert handler.caller_actor({}) == handler.DIRECT_INVOKE_ACTOR
 
 

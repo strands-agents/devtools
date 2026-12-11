@@ -217,7 +217,7 @@ The run is recorded with the trigger `github-actions:<owner>/<repo>/<workflow fi
 
 You schedule work by asking for it ("every weekday at 9:00 Istanbul time, triage new issues in strands-agents/sdk-python") or in the portal's Schedules page. A job has a prompt, an optional skill, a schedule, a timezone, and a session mode.
 
-![How a schedule runs. A verified requester asks for a job in Slack, GitHub, or portal chat. The agent's schedule tool saves the job in the schedules table, the source of truth, and creates one EventBridge schedule for it. Jobs created from GitHub start paused until a new mention confirms them. When the schedule fires, the scheduled invoker re-reads the job, skips it if it is paused or deleted, and invokes a new agent run in the job's session (daily, single, or per-run), which posts its results to the job's Slack thread or GitHub issue when it has one.](assets/diagrams/schedules-lifecycle.svg)
+![How a schedule runs. A verified requester asks for a job in Slack, GitHub, or portal chat. The agent's schedule tool saves the job in the schedules table, the source of truth, and creates one EventBridge schedule for it. When the schedule fires, the scheduled invoker re-reads the job, skips it if it is paused or deleted, and invokes a new agent run in the job's session (daily, single, or per-run), which posts its results to the job's Slack thread or GitHub issue when it has one.](assets/diagrams/schedules-lifecycle.svg)
 
 *The table, not the timer, decides whether a job runs. The portal's Schedules page writes to the same table.*
 
@@ -231,8 +231,7 @@ You schedule work by asking for it ("every weekday at 9:00 Istanbul time, triage
 stateDiagram-v2
     direction LR
     [*] --> active: create
-    [*] --> paused: create from GitHub
-    paused --> active: confirm or resume
+    paused --> active: resume
     active --> paused: pause
     active --> completed: one-time job fires
     active --> expired: expires_at passes
@@ -254,9 +253,9 @@ On every surface, a recurring job repeats at most once an hour and expires at mo
 
 A recurring job saved under an older, shorter minimum interval keeps running on its schedule. Anyone can pause or delete it; a change or resume that keeps the faster schedule is refused, so set one that runs at most hourly first.
 
-A job created from a GitHub mention starts paused. A new mention from the same person confirms it, and until then only that person can change what it runs. Slack and portal requests skip that step because their identity is already verified. A GitHub Actions run can create or change jobs only when the operator opts its repository in ([`actions_schedule_repositories`](deploy.md#stack-switches)). A scheduled job never posts to a Slack DM. In Slack it posts only to the home channel when it is on: to the home-channel thread the request came from, or as a new notification. A job asked for from a DM reports to the home channel, and with the home channel off its result stays in the run's session, where the portal shows it. Its GitHub destination is the item where it was created or one in a repository of the deployment's allowed owners. The portal Schedules page and the schedules API can keep or clear a job's Slack destination but never set one; they can name a GitHub issue, PR or discussion. Each run checks its Slack destination again, and a run whose job stores any other Slack destination, such as a DM from an older job, posts nowhere.
+A job takes effect as soon as it is saved, whether it came from Slack, GitHub, or the portal. A GitHub Actions run can create or change jobs only when the operator opts its repository in ([`actions_schedule_repositories`](deploy.md#stack-switches)). A scheduled job never posts to a Slack DM. In Slack it posts only to the home channel when it is on: to the home-channel thread the request came from, or as a new notification. A job asked for from a DM reports to the home channel, and with the home channel off its result stays in the run's session, where the portal shows it. Its GitHub destination is the item where it was created or one in a repository of the deployment's allowed owners. The portal Schedules page and the schedules API can keep or clear a job's Slack destination but never set one; they can name a GitHub issue, PR or discussion. Each run checks its Slack destination again, and a run whose job stores any other Slack destination, such as a DM from an older job, posts nowhere.
 
-The agent can schedule itself. A scheduled run acts as the team: it uses team memory, the agent's limits above, and its job's notify destination as its origin, so a follow-up job it creates reports to the same home-channel thread or GitHub item. A one-time job it creates must be at least 15 minutes away, it never runs a job now, and it never confirms a job waiting for a GitHub mention. Each run's prompt names its job, and the run can pause that job, for example when its goal is done. The revision history records each change a run made as coming from that job's run.
+The agent can schedule itself. A scheduled run acts as the team: it uses team memory, the agent's limits above, and its job's notify destination as its origin, so a follow-up job it creates reports to the same home-channel thread or GitHub item. A one-time job it creates must be at least 15 minutes away and it never runs a job now. Each run's prompt names its job, and the run can pause that job, for example when its goal is done. The revision history records each change a run made as coming from that job's run.
 
 ## Who can do what
 
@@ -266,8 +265,8 @@ The agent can schedule itself. A scheduled run acts as the team: it uses team me
 | See all sessions | Yes | No | No | No, only its own runs | No |
 | Agent writes to GitHub | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only |
 | Agent posts to Slack | No | Reply in thread | No | No, unless home channel is on | Home channel only, when it is on; never a DM |
-| Create schedules | Yes (ACP: with a bound person) | Yes | Yes, after confirmation | Opted-in repositories only | Yes |
-| Edit any schedule | Yes | Yes | Yes, except another person's unconfirmed job | Opted-in repositories only | Yes, except an unconfirmed job |
+| Create schedules | Yes (ACP: with a bound person) | Yes | Yes | Opted-in repositories only | Yes |
+| Edit any schedule | Yes | Yes | Yes | Opted-in repositories only | Yes |
 | Change who is allowed | No (operator only) | No | No | No | No |
 
 Nobody can change the allow-lists or the people directory through the agent. Only the operator edits them (see [Deploy your own](deploy.md#decide-who-can-use-it)).
