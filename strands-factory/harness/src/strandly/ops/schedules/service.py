@@ -70,7 +70,7 @@ RECURRING_TTL_DAYS = 90
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 _SLACK_CHANNEL_RE = re.compile(r"^[CDG][A-Z0-9]{2,}$")
 _SLACK_TS_RE = re.compile(r"^\d+\.\d+$")
-_GITHUB_URL_RE = re.compile(
+GITHUB_URL_RE = re.compile(
     r"^https://github\.com/[\w.-]+/[\w.-]+/(issues|pull|discussions)/\d+$"
 )
 _MAX_NAME = 200
@@ -241,7 +241,7 @@ def notify_target(value: NotifyTarget | Mapping[str, Any] | None) -> NotifyTarge
             raise ValidationError(f"bad Slack thread ts {target.thread_ts!r}")
         return NotifyTarget("slack", channel=target.channel, thread_ts=target.thread_ts)
     if target.kind == "github":
-        if not _GITHUB_URL_RE.match(target.url or ""):
+        if not GITHUB_URL_RE.match(target.url or ""):
             raise ValidationError(f"bad GitHub issue/PR/discussion URL {target.url!r}")
         return NotifyTarget("github", url=target.url)
     raise ValidationError(f"notify kind must be slack or github, not {target.kind!r}")
@@ -388,8 +388,16 @@ class ScheduleService:
         scoped._via = {"kind": "scheduled-run", "job_id": job_id, "session_id": session_id, "trigger": trigger}
         return scoped
 
+    def for_spawned_run(self, *, session_id: str, trigger: str) -> ScheduleService:
+        """This service for writes made by a spawned run, which the scheduled-run rules bind too
+        (once-job lead time, no ``run_now``): every revision records ``via`` that run."""
+        scoped = copy.copy(self)
+        scoped._via = {"kind": "spawned-run", "session_id": session_id, "trigger": trigger}
+        return scoped
+
     def _scheduled_run(self) -> bool:
-        return self._via is not None and self._via.get("kind") == "scheduled-run"
+        """A scheduled or spawned run: automated runs whose job chains must stay paced."""
+        return self._via is not None and self._via.get("kind") in ("scheduled-run", "spawned-run")
 
     # --- reads ------------------------------------------------------------------------------
 
@@ -968,7 +976,9 @@ class ScheduleService:
             raise ForbiddenError("scheduled jobs are globally disabled")
         if self._scheduled_run():
             # Run-now chains would bypass the minimum interval; a once job is the paced equivalent.
-            raise ForbiddenError("a scheduled run may not run a job now; create a once job instead")
+            raise ForbiddenError(
+                "a scheduled or spawned run may not run a job now; create a once job instead"
+            )
         job = self.get(job_id)
         self._check_can_modify(job, actor)
         self._check_confirmation(job, actor, trigger_id)

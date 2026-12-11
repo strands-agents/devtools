@@ -81,7 +81,7 @@ Paths are relative to this folder.
 | Path | Contents |
 |---|---|
 | `harness/src/strandly/core/` | Agent factory, config, prompt, event contract |
-| `harness/src/strandly/tools/` | `use_github`, `use_slack`, `schedule`, `subagent` |
+| `harness/src/strandly/tools/` | `use_github`, `use_slack`, `schedule`, `spawn`, `sessions`, `subagent` |
 | `harness/src/strandly/plugins/` | Per-turn context, goal check, tool metrics |
 | `harness/src/strandly/memory/` | Session store, transcript, long-term memory, actor scopes |
 | `harness/src/strandly/sandbox/` | Sandbox selection, the runtime client, session TTL |

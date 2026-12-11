@@ -24,8 +24,8 @@ SLACK_USER_KEY = "slackUserId"
 SLACK_THREAD_KEY = "slackThreadTs"
 
 # How the run started (``slack:<user>``, ``github:@<login>``, ``portal:chat``,
-# ``github-actions:<owner>/<repo>/<workflow>``, ``scheduled:<job>[:manual]``), set by every
-# ingress. Read by the ledger and by the ``schedule`` tool's authorization (``tools/schedule.py``).
+# ``github-actions:<owner>/<repo>/<workflow>``, ``scheduled:<job>[:manual]``,
+# ``spawn:<parent session>``), set by every ingress. Read by the ledger and by the ``schedule`` tool's authorization (``tools/schedule.py``).
 TRIGGER_SOURCE_KEY = "triggerSource"
 # The immutable Cognito subject and issuer verified by the dashboard API.
 PORTAL_USER_KEY = "portalUser"
@@ -53,6 +53,9 @@ GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com"
 # Invocation-state key ``run_turn`` stamps with the CURRENT turn's ``RuntimeContext``: the agent is
 # cached per session, so a tool that depends on who triggered the turn reads it from here.
 RUN_CONTEXT_STATE_KEY = "strandly.run_context"
+# A spawned run's nesting depth (1 = spawned by a run that was not itself spawned), set only by the
+# scheduled invoker's spawn launch (``ops/schedules/spawn.py``).
+SPAWN_DEPTH_KEY = "spawnDepth"
 
 # Slack channel-id prefix for an IM (a 1:1 direct message). Channel ids are typed by their first
 # letter — ``D`` is a DM, ``C``/``G`` are (multi-person) channels and group DMs. This matters because
@@ -137,6 +140,12 @@ class RunPerson:
         from strandly.ops.people import Person
 
         return Person(self.person_id, self.name, self.role, self.github, self.slack_user_id).introduction()
+
+
+def is_team_run(ctx: RuntimeContext) -> bool:
+    """Whether the run acts as the team rather than a person: a scheduled or a spawned run."""
+    source = str((ctx.event or {}).get(TRIGGER_SOURCE_KEY) or "")
+    return (ctx.session_id or "").startswith(("sched-", "spawn-")) or source.startswith(("scheduled:", "spawn:"))
 
 
 def is_direct_invoke_payload(payload: Any) -> bool:

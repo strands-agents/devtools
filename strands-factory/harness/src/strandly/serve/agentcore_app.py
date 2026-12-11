@@ -503,8 +503,8 @@ def _trigger_source(payload: dict[str, Any]) -> str | None:
     """HOW this run started, for the ledger's ``trigger_source``.
 
     The ingresses already stamp the payload with ``triggerSource``:
-    ``mention:@user`` / ``slack:<id>`` / ``scheduled:<job>`` and, for the portal, ``portal:curate``
-    / ``portal:chat``. Passed through verbatim; only a non-empty string is written.
+    ``mention:@user`` / ``slack:<id>`` / ``scheduled:<job>`` / ``spawn:<parent session>`` and, for
+    the portal, ``portal:curate`` / ``portal:chat``. Passed through verbatim; only a non-empty string is written.
     """
     value = payload.get("triggerSource")
     return value if isinstance(value, str) and value else None
