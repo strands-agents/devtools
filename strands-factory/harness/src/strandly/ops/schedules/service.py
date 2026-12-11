@@ -54,9 +54,6 @@ from strandly.ops.schedules.timer import JobTimer, TimerSettings, error_code
 
 logger = logging.getLogger(__name__)
 
-# The ``trigger_id`` prefix of a job's own scheduled run. It marks a pending job as waiting but
-# never confirms one: only a new authenticated requester mention does.
-SCHEDULED_TRIGGER_PREFIX = "scheduled:"
 ENV_TABLE = "STRANDLY_SCHEDULES_TABLE"
 ENV_GROUP = "STRANDLY_SCHEDULES_GROUP"
 ENV_TARGET_ARN = "STRANDLY_SCHEDULES_TARGET_ARN"
@@ -515,25 +512,6 @@ class ScheduleService:
         limits_for(actor)
 
     @staticmethod
-    def _require_trigger(trigger_id: str | None) -> None:
-        if not trigger_id or not trigger_id.strip():
-            raise ForbiddenError("A verified requester mention with triggerId is required")
-
-    def _check_confirmation(self, job: Job, actor: Actor, trigger_id: str | None) -> None:
-        if actor.namespace == "github":
-            self._require_trigger(trigger_id)
-        if not job.pending_trigger:
-            return
-        self._require_trigger(trigger_id)
-        if (
-            actor.namespace != "github"
-            or not job.created_by.same_as(actor)
-            or trigger_id == job.pending_trigger
-            or str(trigger_id).startswith(SCHEDULED_TRIGGER_PREFIX)
-        ):
-            raise ForbiddenError("Job awaits confirmation in a NEW authenticated requester mention")
-
-    @staticmethod
     def _expiry(kind: str, expires_at: str | None, now: datetime) -> str | None:
         """A recurring job's expiry: ``expires_at``, but never unset (default) and never later
         than :data:`RECURRING_TTL_DAYS` from ``now`` (clamped). A once job has none."""
@@ -579,17 +557,13 @@ class ScheduleService:
 
     def create(
         self, spec: JobSpec, actor: Actor, *,
-        origin: Mapping[str, str] | None = None, trigger_id: str | None = None,
-        slack_from: NotifyTarget | None = None,
+        origin: Mapping[str, str] | None = None, slack_from: NotifyTarget | None = None,
     ) -> Job:
         """Create a job; ``slack_from`` is the Slack conversation the caller speaks from (see
         :func:`resolve_notify`)."""
         now = self._clock()
         job = self._job_from_spec(spec, actor, now, slack_from=slack_from)
         job = job.with_changes(origin=dict(origin) if origin else None)
-        if actor.namespace == "github":
-            self._require_trigger(trigger_id)
-            job = job.with_changes(status=STATUS_PAUSED, pending_trigger=trigger_id)
         rev = self.store.latest_rev(job.id) + 1
         job = job.with_changes(version=rev)
         revision = self._revision(job, "create", actor, now)
@@ -624,7 +598,6 @@ class ScheduleService:
         actor: Actor,
         *,
         expected_version: int | None = None,
-        trigger_id: str | None = None,
         slack_from: NotifyTarget | None = None,
     ) -> Job:
         """Change editable fields (``None`` clears ``skill`` / ``notify`` / ``starts_at`` /
@@ -633,7 +606,7 @@ class ScheduleService:
         job = self.get(job_id)
         self._check_can_modify(job, actor)
         return self._update(
-            job, changes, actor, expected_version, "update", trigger_id=trigger_id, slack_from=slack_from
+            job, changes, actor, expected_version, "update", slack_from=slack_from
         )
 
     def _update(
@@ -645,18 +618,9 @@ class ScheduleService:
         action: str,
         *,
         clear_window: bool = False,
-        trigger_id: str | None = None,
         slack_from: NotifyTarget | None = None,
     ) -> Job:
         new, new_start, moved = self._prepare_update(job, changes, slack_from=slack_from)
-        # Execution-affecting edits from GitHub must be confirmed by another mention.
-        # Non-sensitive edits preserve any existing pending marker, never clear it.
-        sensitive = set(changes) - {"name"}
-        if sensitive and (actor.namespace == "github" or job.pending_trigger):
-            self._require_trigger(trigger_id)
-            if not job.created_by.same_as(actor):
-                raise ForbiddenError("Only the requester may change a pending job")
-            new = new.with_changes(status=STATUS_PAUSED, pending_trigger=trigger_id)
         return self._edit(
             job,
             new,
@@ -736,23 +700,16 @@ class ScheduleService:
         *,
         expires_at: str | None = None,
         expected_version: int | None = None,
-        trigger_id: str | None = None,
     ) -> Job:
         """Re-enable a paused, expired or completed job (a once job needs a future time). A rate
         job resumes on its phase."""
         job = self.get(job_id)
         self._check_can_modify(job, actor)
         self._check_version(job, expected_version)
-        if actor.namespace == "github" and expires_at and expires_at != job.expires_at:
-            return self._update(
-                job, {"expires_at": expires_at}, actor, expected_version, "update",
-                trigger_id=trigger_id,
-            )
-        self._check_confirmation(job, actor, trigger_id)
-        if job.status == STATUS_ACTIVE and not job.pending_trigger:
+        if job.status == STATUS_ACTIVE:
             return job
         now = self._clock()
-        new = job.with_changes(status=STATUS_ACTIVE, pending_trigger=None)
+        new = job.with_changes(status=STATUS_ACTIVE)
         if expires_at:
             new = new.with_changes(expires_at=expires_at)
         elif job.is_expired(now):
@@ -787,8 +744,7 @@ class ScheduleService:
         return rev
 
     def revert(
-        self, job_id: str, rev: int, actor: Actor, *, expected_version: int | None = None,
-        trigger_id: str | None = None,
+        self, job_id: str, rev: int, actor: Actor, *, expected_version: int | None = None
     ) -> Job:
         """Restore the definition saved in revision ``rev`` (re-creates a deleted job).
 
@@ -817,7 +773,6 @@ class ScheduleService:
                 expected_version,
                 "revert",
                 clear_window=job.kind == KIND_ONCE,
-                trigger_id=trigger_id,
             )
         latest = revisions[0].rev if revisions else 0
         if expected_version is not None and expected_version != latest:
@@ -837,9 +792,6 @@ class ScheduleService:
             expires_at=snapshot.get("expires_at"),
             enabled=snapshot.get("status") != STATUS_PAUSED,
         )
-        if any(r.snapshot.get("pending_trigger") for r in revisions):
-            # A delete/restore cannot erase a pending security confirmation.
-            raise ForbiddenError("A deleted pending job cannot be restored; create a new request")
         now = self._clock()
         restored = self._job_from_spec(spec, actor, now).with_changes(
             version=latest + 1, created_by=creator or actor, origin=snapshot.get("origin"),
@@ -847,9 +799,6 @@ class ScheduleService:
         original = next((r for r in revisions if r.action == "create"), None)
         if original is not None:
             restored = restored.with_changes(created_at=original.at)
-        if actor.namespace == "github":
-            self._require_trigger(trigger_id)
-            restored = restored.with_changes(status=STATUS_PAUSED, pending_trigger=trigger_id)
         revision = self._revision(restored, "revert", actor, now)
         self._write_counted(
             restored,
@@ -959,9 +908,7 @@ class ScheduleService:
             self._config = Config.load()
         return self._config
 
-    def run_now(
-        self, job_id: str, actor: Actor, *, trigger_id: str | None = None
-    ) -> RunOutcome:
+    def run_now(self, job_id: str, actor: Actor) -> RunOutcome:
         """Launch the job immediately (any status), the same way a schedule fire does. The agent
         surface may run one job at most once per ``run_now_gap_seconds``."""
         if not dispatch.schedules_enabled():
@@ -971,12 +918,6 @@ class ScheduleService:
             raise ForbiddenError("a scheduled run may not run a job now; create a once job instead")
         job = self.get(job_id)
         self._check_can_modify(job, actor)
-        self._check_confirmation(job, actor, trigger_id)
-        if job.pending_trigger:
-            job = self._edit(
-                job, job.with_changes(pending_trigger=None), "confirm", actor,
-                job.version, check_quota=False,
-            )
         now = self._clock()
         gap = limits_for(actor).run_now_gap_seconds
         if gap and not self.store.claim_manual_run(
@@ -1002,8 +943,6 @@ class ScheduleService:
         invoker's half of a ``run_now`` made through :func:`dispatch.remote_launcher` (the caller
         guards and records)."""
         job = self.get(job_id)
-        if job.pending_trigger:
-            raise ForbiddenError("Job awaits confirmation in a new requester mention")
         return self._launcher(
             job, self._config_or_load(), now=self._clock(),
             trigger_source=f"scheduled:{job.id}:manual",
@@ -1030,8 +969,6 @@ class ScheduleService:
             self._drop_schedule(job_id)
             return "missing"
         now = self._clock()
-        if job.pending_trigger:
-            return "pending-confirmation"
         if job.status in (STATUS_COMPLETED, STATUS_EXPIRED):
             self._drop_schedule(job.id)
             return f"skipped-{job.status}"

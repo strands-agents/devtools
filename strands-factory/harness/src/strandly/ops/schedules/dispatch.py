@@ -160,7 +160,7 @@ def remote_launcher(lambda_client: Any, function_arn: str) -> Any:
             logger.warning("scheduled: malformed invoker response: %r", body)
             return RunOutcome(MAYBE, job.session_id(now), detail="Acceptance uncertain; do not retry this launch")
         status = out.get("status")
-        if status not in {DISPATCHED, MAYBE, BUSY, ERROR, "missing", "disabled", "pending-confirmation"}:
+        if status not in {DISPATCHED, MAYBE, BUSY, ERROR, "missing", "disabled"}:
             logger.warning("scheduled: unrecognized invoker outcome: %r", out)
             return RunOutcome(MAYBE, job.session_id(now), detail="Acceptance uncertain; do not retry this launch")
         return RunOutcome(

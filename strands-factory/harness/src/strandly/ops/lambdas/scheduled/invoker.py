@@ -16,7 +16,6 @@ from typing import Any
 from strandly.ops.lambdas import configure_logging
 from strandly.ops.schedules import dispatch
 from strandly.ops.schedules.service import (
-    ForbiddenError,
     NotFoundError,
     ScheduleService,
     ScheduleSettings,
@@ -73,8 +72,6 @@ def _launch(request: dict[str, Any], service: ScheduleService | None) -> dict[st
         outcome = service.launch(str(request.get("job_id") or ""))
     except NotFoundError:
         return {"status": "noop", "outcome": {"status": "missing", "session_id": ""}}
-    except ForbiddenError:
-        return {"status": "noop", "outcome": {"status": "pending-confirmation", "session_id": ""}}
     return {"status": "ok", "outcome": asdict(outcome)}
 
 

@@ -57,7 +57,6 @@ DEFINITION_FIELDS = (
     "starts_at",
     "expires_at",
     "origin",
-    "pending_trigger",
 )
 
 
@@ -91,13 +90,6 @@ class Actor:
     def namespace(self) -> str:
         ns, sep, rest = self.actor.partition(":")
         return ns if sep and rest else ""
-
-    def same_identity(self, other: Actor) -> bool:
-        """Exact issuer + namespaced subject; never compare mutable aliases or email."""
-        return self.actor == other.actor and self.issuer == other.issuer
-
-    def same_as(self, other: Actor) -> bool:
-        return self.same_identity(other) and self.surface == other.surface
 
     def to_item(self) -> dict[str, str]:
         item = {"actor": self.actor, "surface": self.surface}
@@ -194,7 +186,6 @@ class Job:
     sync_state: str = SYNC_PENDING
     sync_error: str | None = None
     origin: dict[str, str] | None = None
-    pending_trigger: str | None = None
 
     @property
     def enabled(self) -> bool:
@@ -315,7 +306,6 @@ class Job:
             "manual_run_at": self.manual_run_at,
             "sync_error": self.sync_error,
             "origin": self.origin,
-            "pending_trigger": self.pending_trigger,
         }
         item.update({k: v for k, v in optional.items() if v})
         return item
@@ -346,7 +336,6 @@ class Job:
             sync_state=str(item.get("sync_state") or SYNC_PENDING),
             sync_error=item.get("sync_error") or None,
             origin=dict(item["origin"]) if isinstance(item.get("origin"), dict) else None,
-            pending_trigger=item.get("pending_trigger") or None,
         )
 
     def with_changes(self, **changes: Any) -> Job:
