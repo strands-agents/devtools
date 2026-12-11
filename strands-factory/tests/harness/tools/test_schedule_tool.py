@@ -1238,3 +1238,71 @@ def test_a_scheduled_run_of_a_legacy_dm_job_passes_on_no_dm(env):
     assert child.notify is None
     status, text = _sched_call(env, job.id, action="update", job_id=child.id, notify="slack:D0BBB")
     assert status == "error" and env.service.get(child.id).notify is None
+
+
+# ---- spawned runs act as the team --------------------------------------------------------------
+
+
+SPAWN_SESSION = "spawn-triage-7-0a1b2c3d"
+
+
+def _spawned(**extra: Any) -> dict[str, Any]:
+    """A spawned run's payload, as the invoker launches it."""
+    return {"triggerSource": "spawn:slack-T-C0HOME-1", "spawnDepth": 1, **extra}
+
+
+@pytest.mark.parametrize(
+    ("extra", "notify"),
+    [
+        ({}, None),
+        ({"githubUrl": "https://github.com/o/r/pull/42"}, NotifyTarget("github", url="https://github.com/o/r/pull/42")),
+        ({"slackChannelId": HOME, "slackThreadTs": THREAD}, NotifyTarget("slack", channel=HOME, thread_ts=THREAD)),
+    ],
+)
+def test_a_spawned_run_acts_as_the_team_reporting_where_the_spawn_said(extra, notify):
+    requester = requester_of(_ctx(_spawned(**extra), SPAWN_SESSION))
+    assert requester.origin == "spawn" and requester.actor == TEAM and requester.notify == notify
+    assert requester.provenance == {"surface": "spawn", "session_id": SPAWN_SESSION, "trigger": "spawn:slack-T-C0HOME-1"}
+
+
+@pytest.mark.parametrize(
+    ("event", "session"),
+    [
+        (_spawned(), "portal-1"),  # a spawn trigger outside a spawn session
+        ({"triggerSource": "portal:chat"}, SPAWN_SESSION),  # a spawn session another surface reached
+        ({"triggerSource": "spawn:"}, SPAWN_SESSION),
+    ],
+)
+def test_a_spawned_run_is_read_only_unless_bound(env, event, session):
+    assert requester_of(_ctx(event, session)).actor is None
+    status, text = env.call(event, session=session, action="create", name="x", prompt="p", when="rate(2 hours)")
+    assert status == "error" and "session does not match its trigger" in text
+
+
+def test_a_spawned_run_writes_as_the_team_via_its_session(env):
+    status, text = env.call(_spawned(), session=SPAWN_SESSION, action="create", name="x", prompt="p", when="rate(2 hours)")
+    assert status == "success", text
+    job = env.only_job()
+    assert job.created_by == TEAM and job.origin == {"surface": "spawn", "session_id": SPAWN_SESSION,
+                                                       "trigger": "spawn:slack-T-C0HOME-1"}
+    (rev,) = env.service.revisions(job.id)
+    assert rev.via == {"kind": "spawned-run", "session_id": SPAWN_SESSION, "trigger": "spawn:slack-T-C0HOME-1"}
+
+
+def test_a_spawned_run_keeps_the_scheduled_run_pacing(env):
+    job = _slack_job(env)
+    status, text = env.call(_spawned(), session=SPAWN_SESSION, action="run_now", job_id=job.id)
+    assert status == "error" and "may not run a job now" in text and env.launches == []
+    status, text = env.call(_spawned(), session=SPAWN_SESSION, action="create", name="y", prompt="p",
+                            when="2030-01-01T12:10")
+    assert status == "error" and "at least 15 minutes ahead" in text
+
+
+def test_a_spawned_run_may_notify_its_own_home_thread_only(env):
+    event = _spawned(slackChannelId=HOME, slackThreadTs=THREAD)
+    status, text = env.call(event, session=SPAWN_SESSION, action="create", name="x", prompt="p",
+                            when="rate(2 hours)", notify=f"slack:{HOME}/{THREAD}")
+    assert status == "success", text
+    status, text = env.call(_spawned(), session=SPAWN_SESSION, action="create", name="y", prompt="p",
+                            when="rate(2 hours)", notify=f"slack:{HOME}/{THREAD}")
+    assert status == "error"

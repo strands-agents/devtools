@@ -249,6 +249,14 @@ _CAPABILITY_BLOCKS: list[tuple[str, str]] = [
         "Explain pending confirmation clearly. Slack notify stays in the requester's origin channel; "
         "GitHub/portal cannot select Slack destinations.",
     ),
+    (
+        "spawn",
+        "**Spawned sessions** (`spawn` tool) — fire-and-forget parallel work; read the result with `sessions`.",
+    ),
+    (
+        "sessions",
+        "**Sessions** (`sessions` tool) — check other sessions before redoing work they may have done.",
+    ),
     (_MEMORY_SIGNAL, _MEMORY_SEARCH + _MEMORY_LEARNING),
 ]
 

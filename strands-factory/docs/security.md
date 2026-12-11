@@ -21,6 +21,8 @@ Anyone who can put text in front of the agent can try to make it use any token, 
 
 The sandbox runs in its own runtime, without the agent's GitHub token, config secret, memory, or session store ([Credentials and network](operations.md#credentials-and-network)). The Strands deployment keeps its sandbox Bedrock grants because it builds and tests agents; a deployment that only reviews code does not need them.
 
+The agent cannot invoke its own runtime. To run a job now or spawn a session it asks the scheduled invoker, which reads the job, or checks the spawn's destination and depth (at most 3), and starts the run as the team. A run that cannot change schedules cannot spawn. So an injected instruction can start team runs, and every run can read every session; the schedules kill switch and the cost alarms bound that ([Spawn parallel sessions](using-strands-factory.md#spawn-parallel-sessions)).
+
 Cost monitoring catches only cost abuse. It does not catch a leaked GitHub token pushing code or private text posted to Slack. Branch protection and the Slack app's scopes bound those ([Deployer checklist](#deployer-checklist)).
 
 ## Portal and CLI users

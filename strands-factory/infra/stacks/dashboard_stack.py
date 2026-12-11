@@ -864,10 +864,11 @@ _ROOT = Path(__file__).resolve().parents[2]
 
 
 # The other stdlib-only harness modules the handler imports: the people directory (ops/people.py),
-# the constants it reads and the chat upload contract (core/uploads.py).
+# session titles (ops/session_titles.py), the constants it reads and the chat upload contract
+# (core/uploads.py).
 _SHARED_MODULES = (
     "strandly/core/constants.py", "strandly/core/uploads.py", "strandly/ops/__init__.py",
-    "strandly/ops/people.py",
+    "strandly/ops/people.py", "strandly/ops/session_titles.py",
 )
 
 

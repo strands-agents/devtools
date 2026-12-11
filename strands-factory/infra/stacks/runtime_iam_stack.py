@@ -17,6 +17,8 @@ from constructs import Construct
 
 from .common import (
     MEMORY_RUNTIME_ACTIONS,
+    RUN_LEDGER_GSI,
+    SESSION_TITLE_KEY_PREFIX,
     Naming,
     memory_arn,
     sandbox_ttl_statements,
@@ -87,13 +89,29 @@ class RuntimeIamStack(Stack):
             # deterministic (Naming), so this needs no Sandbox stack import.
             statements.extend(sandbox_ttl_statements(naming, self.region, self.account))
         if run_ledger_table:
+            ledger_arn = f"arn:aws:dynamodb:{self.region}:{self.account}:table/{run_ledger_table}"
+            statements.append(
+                iam.PolicyStatement(sid="RunLedger", actions=["dynamodb:PutItem"], resources=[ledger_arn])
+            )
+            # The `sessions` tool: list runs newest-first on the recent GSI, and read session titles
+            # (only the session-title rows of the base table).
             statements.append(
                 iam.PolicyStatement(
-                    sid="RunLedger",
-                    actions=["dynamodb:PutItem"],
-                    resources=[
-                        f"arn:aws:dynamodb:{self.region}:{self.account}:table/{run_ledger_table}"
-                    ],
+                    sid="RunLedgerRecent",
+                    actions=["dynamodb:Query"],
+                    resources=[f"{ledger_arn}/index/{RUN_LEDGER_GSI}"],
+                )
+            )
+            statements.append(
+                iam.PolicyStatement(
+                    sid="SessionTitlesRead",
+                    actions=["dynamodb:BatchGetItem"],
+                    resources=[ledger_arn],
+                    conditions={
+                        "ForAllValues:StringLike": {
+                            "dynamodb:LeadingKeys": [f"{SESSION_TITLE_KEY_PREFIX}*"]
+                        }
+                    },
                 )
             )
         if work_product_table:

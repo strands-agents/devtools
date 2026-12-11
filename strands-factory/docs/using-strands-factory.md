@@ -258,12 +258,19 @@ A job created from a GitHub mention starts paused. A new mention from the same p
 
 The agent can schedule itself. A scheduled run acts as the team: it uses team memory, the agent's limits above, and its job's notify destination as its origin, so a follow-up job it creates reports to the same home-channel thread or GitHub item. A one-time job it creates must be at least 15 minutes away, it never runs a job now, and it never confirms a job waiting for a GitHub mention. Each run's prompt names its job, and the run can pause that job, for example when its goal is done. The revision history records each change a run made as coming from that job's run.
 
+## Spawn parallel sessions
+
+The agent can start independent sessions itself. Its `spawn` tool sends a self-contained prompt, a name, an optional skill, and an optional destination to the scheduled invoker, which starts a new `spawn-<name>-<random>` session with its own runtime session and sandbox, and returns the session id at once. Nothing waits for it. A spawned run acts as the team, like a scheduled run, with the same limits: it can spawn again (at most 3 levels deep) and never runs a job now. It can create and change schedules, so a run that cannot change schedules cannot spawn. Its result stays in its session unless the spawn names a GitHub issue or PR in an allowed owner's repository, or the Slack home channel. The scheduled jobs kill switch (`STRANDLY_SCHEDULES_ENABLED`) stops spawns too.
+
+Any run, including a subagent's, can read the team's sessions with the `sessions` tool: the recent list, or one session (an id or a GitHub issue, PR, or discussion URL) with its latest run's status and result and its last messages. Every session is readable from every run.
+
 ## Who can do what
 
-| Action | Portal and CLI | Slack | GitHub | GitHub Actions | Scheduled run |
+| Action | Portal and CLI | Slack | GitHub | GitHub Actions | Scheduled or spawned run |
 |---|---|---|---|---|---|
 | Chat with the agent | Yes | Yes | Yes | Yes | Not applicable |
 | See all sessions | Yes | No | No | No, only its own runs | No |
+| Agent spawns sessions | Yes | Yes | Yes | Opted-in repositories only | Yes, up to 3 levels deep |
 | Agent writes to GitHub | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only |
 | Agent posts to Slack | No | Reply in thread | No | No, unless home channel is on | Home channel only, when it is on; never a DM |
 | Create schedules | Yes (ACP: with a bound person) | Yes | Yes, after confirmation | Opted-in repositories only | Yes |

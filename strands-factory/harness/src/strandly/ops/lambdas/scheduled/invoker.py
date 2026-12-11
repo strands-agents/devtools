@@ -2,9 +2,10 @@
 
 EventBridge Scheduler sends ``{"job_id", "scheduled_time"}`` from a job's schedule (the table wins:
 a paused, deleted, completed or expired job does not run), ``{"reconcile": true}`` from the hourly
-reconcile tick, or ``{"launch": {"job_id"}}`` from the agent's ``run_now``. Each fire window runs a job
-at most once, so a redelivery never double-fires. The handler reports and never raises, so
-EventBridge does not redeliver.
+reconcile tick, ``{"launch": {"job_id"}}`` from the agent's ``run_now``, or ``{"spawn": {...}}`` from
+its ``spawn`` tool (``ops/schedules/spawn.py``). Each fire window runs a job at most once, so a
+redelivery never double-fires. The handler reports and never raises, so EventBridge does not
+redeliver.
 """
 
 from __future__ import annotations
@@ -13,8 +14,9 @@ import logging
 from dataclasses import asdict
 from typing import Any
 
+from strandly.core.config import Config
 from strandly.ops.lambdas import configure_logging
-from strandly.ops.schedules import dispatch
+from strandly.ops.schedules import dispatch, spawn
 from strandly.ops.schedules.service import (
     ForbiddenError,
     NotFoundError,
@@ -96,6 +98,8 @@ def _handle(event: dict[str, Any]) -> dict[str, Any]:
         enabled = dispatch.schedules_enabled()
         if isinstance(event.get("launch"), dict) and not enabled:
             return {"status": "noop", "outcome": {"status": "disabled", "session_id": ""}}
+        if "spawn" in event:
+            return spawn.handle(event["spawn"], Config.load)
         service = _service()
         if service is not None and enabled and not event.get("reconcile"):
             _cold_start_reconcile(service)
