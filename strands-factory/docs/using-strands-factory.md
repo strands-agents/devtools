@@ -231,6 +231,7 @@ You schedule work by asking for it ("every weekday at 9:00 Istanbul time, triage
 stateDiagram-v2
     direction LR
     [*] --> active: create
+    [*] --> paused: create paused (portal)
     paused --> active: resume
     active --> paused: pause
     active --> completed: one-time job fires

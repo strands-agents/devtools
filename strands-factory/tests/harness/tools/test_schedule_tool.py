@@ -867,7 +867,7 @@ def test_an_opted_in_repository_creates_and_owns_its_job(env):
     assert status == "success", text
     job = env.only_job()
     assert job.created_by == Actor("github-actions:1000001", "agent", ACTIONS_ISSUER)
-    assert job.status == "active"  # no mention confirmation: the opt-in is the gate
+    assert job.status == "active"
     assert job.notify is not None and job.notify.url == ACTIONS["githubUrl"]
     assert job.origin and job.origin["repository"] == "strands-agents/harness-sdk"
     assert _actions_call(env, ("strands-agents/harness-sdk",), action="pause", job_id=job.id)[0] == "success"
