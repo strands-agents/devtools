@@ -62,7 +62,7 @@ class CloudRuntime:
             now = datetime.now(timezone.utc)
             if (now - datetime.fromisoformat(state["updated"])).total_seconds() > 180:
                 pulse = self.read(prefix + "heartbeat.json")
-                updated = datetime.fromisoformat(pulse.get("updated", state["updated"]))
+                updated = datetime.fromisoformat(pulse.get("updated") or state["updated"])
                 if (now - updated).total_seconds() > 180:
                     return {
                         **state,
