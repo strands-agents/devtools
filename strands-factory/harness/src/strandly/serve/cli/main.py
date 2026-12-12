@@ -50,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     ui = sub.add_parser("ui", help="Open the portal with a machine-local workspace")
     ui.add_argument("--workspace", help="Working folder for local file tools")
     ui.add_argument("--state-dir", help="Private launcher data directory")
-    ui.add_argument("--port", type=int, default=0, help="Loopback port (default: an available port)")
+    ui.add_argument("--port", type=int, default=0, help="Loopback port (default: reuse this workspace's port)")
     ui.add_argument("--cloud", action="store_true", help="Also connect the deployment from your CLI login")
     ui.add_argument("--no-open", action="store_true", help="Print the launch URL without opening a browser")
 

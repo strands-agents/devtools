@@ -439,7 +439,10 @@ def serve(args: argparse.Namespace) -> int:
         runtime = LocalRuntime(state, workspace, cloud=args.cloud)
         secret = secrets.token_urlsafe(32)
         portal = Portal(SQLiteRecords(state / "portal.db"), "machine", "local", runtime)
-        with make_server(args.port, dist, portal, secret) as server:
+        port_file = state / "port"
+        port = args.port or (int(port_file.read_text()) if port_file.exists() else 0)
+        with make_server(port, dist, portal, secret) as server:
+            port_file.write_text(str(server.server_port))
             url = f"http://127.0.0.1:{server.server_port}/#launch={secret}"
             print(url, flush=True)
             if not args.no_open:
