@@ -415,6 +415,17 @@ class DashboardStack(Stack):
                 # AWS_REGION is provided by the Lambda runtime automatically (reserved).
             },
         )
+        portal_table = dynamodb.Table(self, "PortalWorkspaceRecords",
+            partition_key=dynamodb.Attribute(name="bucket", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="id", type=dynamodb.AttributeType.STRING),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST, removal_policy=RemovalPolicy.RETAIN)
+        for name in ("mine", "team"):
+            portal_table.add_global_secondary_index(index_name=name,
+                partition_key=dynamodb.Attribute(name=name, type=dynamodb.AttributeType.STRING),
+                sort_key=dynamodb.Attribute(name="id", type=dynamodb.AttributeType.STRING))
+        fn.add_environment("PORTAL_TABLE", portal_table.table_name)
+        fn.add_to_role_policy(iam.PolicyStatement(actions=["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"],
+            resources=[portal_table.table_arn, portal_table.table_arn + "/index/*"]))
         table.grant_read_data(fn)
         # Session titles (PATCH /api/sessions/{id}): PutItem on the title rows only, never a run row.
         fn.add_to_role_policy(
@@ -542,6 +553,11 @@ class DashboardStack(Stack):
                 integration=integration,
                 authorizer=authorizer,
             )
+        for resource in ("tasks", "conversations", "profiles", "capabilities"):
+            for suffix in ("", "/{proxy+}") if resource != "capabilities" else ("",):
+                http_api.add_routes(path=f"/api/{resource}{suffix}",
+                    methods=[apigw.HttpMethod.GET, apigw.HttpMethod.POST, apigw.HttpMethod.PUT],
+                    integration=integration, authorizer=authorizer)
         # Session title rename.
         http_api.add_routes(
             path="/api/sessions/{id}",
@@ -605,7 +621,7 @@ class DashboardStack(Stack):
         return self._cr_logs
 
     def _upload_cors(self, bucket: str, origins: list[str]) -> None:
-        """The session bucket's CORS rule: the portal may POST a presigned upload, nothing else.
+        """Allow the hosted portal to upload inputs and fetch authorized outputs.
 
         The bucket belongs to the Data stack, which deploys before the portal's distribution exists,
         so this stack sets the rule (``PutBucketCors``) and removes it on delete. Both calls replace
@@ -616,7 +632,7 @@ class DashboardStack(Stack):
         """
         cors = {"CORSRules": [{
             "AllowedOrigins": origins,
-            "AllowedMethods": ["POST"],
+            "AllowedMethods": ["GET", "POST"],
             "AllowedHeaders": ["content-type"],
             "MaxAgeSeconds": 3600,
         }]}
@@ -867,7 +883,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 # the constants it reads and the chat upload contract (core/uploads.py).
 _SHARED_MODULES = (
     "strandly/core/constants.py", "strandly/core/uploads.py", "strandly/ops/__init__.py",
-    "strandly/ops/people.py",
+    "strandly/ops/people.py", "strandly/ops/portal.py", "strandly/ops/portal_store.py", "strandly/ops/portal_cloud.py",
 )
 
 

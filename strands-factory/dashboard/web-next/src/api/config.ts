@@ -15,6 +15,7 @@ export type DataSource = "mock" | "live";
 export interface RuntimeConfig {
   dataSource: DataSource;
   apiBase: string;
+  loopback?: boolean;
   // Cognito Hosted-UI + PKCE fields (see auth/cognito.ts). Auth engages ONLY when BOTH cognitoDomain
   // and cognitoClientId are present; when absent (local dev / mock) the app is login-free. redirectUri
   // is optional and defaults to `${origin}/`. Written into the runtime config.json at deploy time.
@@ -53,6 +54,7 @@ export async function loadConfig(): Promise<RuntimeConfig> {
       cached = {
         dataSource: (j.dataSource as DataSource) || base.dataSource,
         apiBase: j.apiBase || base.apiBase,
+        loopback: j.loopback === true && location.hostname === "127.0.0.1",
         // Cognito: a real config.json value wins; an empty scaffold ("") falls back to the env/dev
         // value (usually unset → auth stays disabled, keeping local/mock login-free).
         cognitoDomain: j.cognitoDomain || base.cognitoDomain,

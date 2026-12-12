@@ -133,6 +133,7 @@ function SessionView({ sessionId }: { sessionId: string }) {
           </Tooltip>
         ) : null}
         <Tooltip label={copied ? "Copied" : "Copy link"} withArrow>
+          {isPortalSession(sessionId) && <a href={"#/desk/cloud/track/" + encodeURIComponent(sessionId)}>Track as task</a>}
           <ActionIcon variant="subtle" color="gray" size={40} aria-label="Copy link to this session" onClick={() => void copyLink()}>
             {copied ? <IconCheck size={18} /> : <IconLink size={18} />}
           </ActionIcon>

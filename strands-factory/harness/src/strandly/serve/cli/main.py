@@ -47,6 +47,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="strands-factory", description="Deploy, operate and talk to a Strands Factory deployment.")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    ui = sub.add_parser("ui", help="Open the portal with a machine-local workspace")
+    ui.add_argument("--workspace", help="Working folder for local file tools")
+    ui.add_argument("--state-dir", help="Private launcher data directory")
+    ui.add_argument("--port", type=int, default=0, help="Loopback port (default: an available port)")
+    ui.add_argument("--cloud", action="store_true", help="Also connect the deployment from your CLI login")
+    ui.add_argument("--no-open", action="store_true", help="Print the launch URL without opening a browser")
+
     p_chat = client.add_chat_parser(sub)
     p_chat.add_argument(
         "--agentcore",
@@ -323,6 +330,11 @@ def _resolve_cognito_sub(args: argparse.Namespace, region: str | None, username:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _quiet_noisy_loggers()
+
+    if args.command == "ui":
+        from strandly.serve.portal_local import serve
+
+        return serve(args)
 
     if args.command == "acp":
         try:

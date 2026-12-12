@@ -56,7 +56,17 @@ dashboard/
 | `POST /api/schedules/{id}/pause` · `/resume` · `/run` · `/revert` | portal | Pause, resume, run now, restore revision `rev` |
 | `GET /api/schedules/{id}/runs?days=&limit=` | portal | Past runs: the run-ledger rows of the job's sessions |
 
-Any other path returns 404.
+The Inbox uses the same Cognito authorizer. Requests to `/api/conversations`, `/api/tasks` and `/api/profiles` create or list records. Conversation and task subroutes expose turns, tracking, run progress, stop/resume, artifacts and model settings. `GET /api/capabilities` reports the host's configured models and reasoning levels. Record creation uses a stable client request ID. Each read and mutation checks the verified caller against the parent record.
+
+For a local checkout, run these commands from the project directory with Node, npm and uv installed:
+
+```bash
+python3 build.py web
+uv sync --locked --all-extras
+uv run strands-factory ui --workspace /absolute/path/to/project
+```
+
+Configure a model provider before sending a message. The full distribution includes the compiled portal and local file tools. See [Run on this machine](../docs/using-strands-factory.md#run-on-this-machine).
 
 **Chat.** A chat turn can run for minutes, past API Gateway's 30 s integration cap, so `POST
 /api/chat` launches it as a background task on the runtime and returns; the client then polls

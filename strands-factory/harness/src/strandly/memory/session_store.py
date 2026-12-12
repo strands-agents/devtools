@@ -182,7 +182,7 @@ def build_storage(config: Config) -> FailClosedStorage:
     # Read through the module attribute so the test suite can point it at a tmp dir.
     import strandly.memory.session_store as this
 
-    return FailClosedStorage(LocalFileStorage(this.LOCAL_SESSION_STORE_DIR), backend="local")
+    return FailClosedStorage(LocalFileStorage(config.local_store or this.LOCAL_SESSION_STORE_DIR), backend="local")
 
 
 def build_reader(config: Config) -> Any:
@@ -194,7 +194,7 @@ def build_reader(config: Config) -> Any:
     bucket = config.session_bucket
     if bucket:
         return SessionStoreReader(bucket, boto_session=config.boto_session())
-    return SessionStoreReader(local_dir=this.LOCAL_SESSION_STORE_DIR)
+    return SessionStoreReader(local_dir=config.local_store or this.LOCAL_SESSION_STORE_DIR)
 
 
 __all__ = [

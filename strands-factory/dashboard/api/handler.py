@@ -130,6 +130,11 @@ from strandly.ops.people import (
     direct_invoke_person,
     is_direct_invoke,
 )
+from strandly.ops.portal import PREFIX as DESK_PREFIX
+from strandly.ops.portal import Portal, PortalError
+from strandly.ops.portal import session_id as desk_session_id
+from strandly.ops.portal_cloud import CloudRuntime
+from strandly.ops.portal_store import DynamoRecords
 
 logger = logging.getLogger(__name__)
 
@@ -541,7 +546,7 @@ class RuntimeInvoker:
         resp = client.invoke_agent_runtime(
             agentRuntimeArn=self._runtime_arn,
             runtimeSessionId=_runtime_session_id(session_id),
-            payload=json.dumps(payload).encode(),
+            payload=json.dumps(payload, cls=_DecimalEncoder).encode(),
             contentType="application/json",
         )
         body = resp.get("response")
@@ -1765,6 +1770,7 @@ def route(
     people: PeopleDirectory | None = None,
     uploads: UploadSigner | None = None,
     transcriber: Transcriber | None = None,
+    portal: Portal | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Pure router: (status_code, body) for an HTTP API v2 event. No AWS unless a reader is used."""
     http = (event.get("requestContext") or {}).get("http") or {}
@@ -1773,6 +1779,37 @@ def route(
     path = path.rstrip("/") or "/"
     segments = _path_segments(path)
     not_found = (404, {"error": "not found", "path": path})
+
+    if segments[1:2] in (["tasks"], ["conversations"], ["profiles"], ["capabilities"]) and segments[:1] == ["api"]:
+        if portal is None:
+            return 401, {"error": "Sign in to the portal"}
+        try:
+            return portal.handle(method, segments[1:], _parse_body(event), event.get("queryStringParameters") or {})
+        except RuntimeStarting:
+            return 504, dict(RUNTIME_STARTING)
+
+    try:
+        raw = _parse_body(event) if method in {"POST", "PATCH"} else event.get("queryStringParameters") or {}
+        values = _session_values(raw)
+        sid = values.get("session_id") or ""
+        if segments[:2] == ["api", "sessions"] and len(segments) == 3:
+            sid = _canonical_session_id((event.get("pathParameters") or {}).get("id") or segments[2])
+        if sid.startswith(DESK_PREFIX):
+            if portal is None:
+                return 404, {"error": "Conversation not found"}
+            preparing = segments == ["api", "chat", "uploads"] and values.get("requestId")
+            if not preparing or desk_session_id(portal.owner, values["requestId"]) != sid:
+                row = portal.conversation(sid)
+                if segments == ["api", "chat"] and method == "POST" and values.get("action") != "cancel":
+                    row = portal.submit({**values, "requestId": values.get("requestId") or uuid.uuid4().hex}, sid, "turns")
+                    return 200, {"status": "accepted", "taskId": row["lastRun"], "sessionId": sid}
+                if segments == ["api", "chat"] and method == "GET":
+                    rid = values.get("task_id", "")
+                    if portal.db.get("turn#" + sid, rid):
+                        return 200, portal.runtime.poll(sid, rid, int(values.get("since", 0)))
+                    return 404, {"error": "Run not found"}
+    except ValueError as exc:
+        return getattr(exc, "status", 400), {"error": str(exc)}
 
     # Chat (launch/poll) talks to the runtime, not the ledger — handle before the GET-only gate.
     if segments == ["api", "chat"]:
@@ -1805,6 +1842,19 @@ def route(
 
     if is_sessions:
         sessions = _sessions(reader.recent(SESSIONS_WINDOW))
+        visible = []
+        for session in sessions:
+            if session["session_id"].startswith(DESK_PREFIX):
+                if portal is None:
+                    continue
+                try:
+                    session["audience"] = portal.conversation(session["session_id"])["audience"]
+                except PortalError:
+                    continue
+            else:
+                session["audience"] = "legacy"
+            visible.append(session)
+        sessions = visible
         known = _read_titles(titles, [s["session_id"] for s in sessions])
         for s in sessions:
             s["title"] = known.get(s["session_id"])
@@ -2031,16 +2081,39 @@ def _build_transcriber() -> Transcriber | None:
 def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     """AWS Lambda entrypoint: route, then serialize to an HTTP API v2 proxy response."""
     try:
+        invoker = _build_invoker()
+        transcript = _build_transcript_reader()
+        people = _build_people()
+        sub, issuer = _portal_identity(event)
+        signer = _build_upload_signer()
+        portal = None
+        ledger = _build_reader()
+        if sub and issuer and os.environ.get("PORTAL_TABLE") and invoker and transcript:
+            import boto3
+
+            table = boto3.resource("dynamodb").Table(os.environ["PORTAL_TABLE"])
+            def identity() -> dict[str, Any]:
+                return {"portalUser": sub, "portalIssuer": issuer, **person_fields(event, people)}
+
+            def historical(sid: str) -> list[dict[str, Any]]:
+                messages, _ = transcript.pagination_transcript(sid)
+                if messages or not ledger:
+                    return messages
+                return _ledger_messages(_session_detail(ledger.recent(SESSIONS_WINDOW), sid)["turns"])
+
+            portal = Portal(DynamoRecords(table), sub, "cloud", CloudRuntime(
+                invoker, transcript, os.environ["STRANDLY_SESSION_BUCKET"], identity, signer), historical)
         status, body = route(
             event,
-            _build_reader(),
-            _build_invoker(),
-            _build_transcript_reader(),
+            ledger,
+            invoker,
+            transcript,
             _build_work_product_reader(),
             _build_title_store(),
-            _build_people(),
-            _build_upload_signer(),
+            people,
+            signer,
             _build_transcriber(),
+            portal,
         )
     finally:
         _report_unknown_payload_members()

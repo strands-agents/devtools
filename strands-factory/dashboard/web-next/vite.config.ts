@@ -59,7 +59,7 @@ export default defineConfig({
         launch_handler: { client_mode: "navigate-existing" },
       },
       workbox: {
-        globPatterns: ["**/*.{js,css,html,png,svg,woff2}"],
+        globPatterns: ["**/*.{js,mjs,css,html,png,svg,woff2,ttf}"],
         globIgnores: ["**/config.json"],
         navigateFallback: "index.html",
         // Never serve a cached config.json; never touch cross-origin.
