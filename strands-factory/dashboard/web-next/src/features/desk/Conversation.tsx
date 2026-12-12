@@ -188,13 +188,7 @@ function Inspector({
                 ) : /^image\/(png|jpeg|gif|webp)$/.test(item.type) ? (
                   <img src={url} alt={item.name} />
                 ) : preview.data.pdf && url ? (
-                  <object
-                    aria-label={item.name}
-                    type="application/pdf"
-                    data={url}
-                  >
-                    <p>Download this PDF to open it in your reader.</p>
-                  </object>
+                  <iframe title={item.name} src={url} referrerPolicy="no-referrer" />
                 ) : (
                   <p>Download this file to open it.</p>
                 )}

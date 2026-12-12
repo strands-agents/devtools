@@ -304,7 +304,7 @@ class _TaskStore:
 
     def belongs_elsewhere(self, task_id: str, session: str | None) -> bool:
         owner = self._sessions.get(task_id)
-        return owner is not None and owner != session
+        return owner is not None and owner.startswith("desk-") and owner != session
 
     def issued_for(self, task_id: str, session: str | None) -> bool:
         """Whether this instance started ``task_id`` on ``session`` (and still remembers it)."""
@@ -1030,6 +1030,7 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         tool_errors = 0
         progress = portal_run.PortalRun(config, payload) if payload.get("portalAssignment") and payload.get("resultId") else None
         progress_token = portal_run.current.set(progress)
+        heartbeat = asyncio.create_task(progress.heartbeat()) if progress and not config.local_workspace else None
         receipt_watch: asyncio.Task[None] | None = None
         try:
             if payload.get("resultId"):
@@ -1235,6 +1236,9 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
                 )
             await _terminal_reaction(payload, REACTION_FAILED)
         finally:
+            if heartbeat:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
             if receipt_watch is not None:
                 receipt_watch.cancel()
                 try:
@@ -1370,6 +1374,9 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
                 return {"model": model, "effort": effort}
             except (ValueError, TypeError, ImportError) as exc:
                 return {"status": "error", "error": str(exc)}
+            except Exception as exc:  # noqa: BLE001 - provider constructors can raise provider-specific errors
+                logger.warning("Portal model configuration failed (%s)", type(exc).__name__)
+                return {"status": "error", "error": "Check the selected provider's credentials and endpoint on this host."}
         if "resultId" in payload:
             try:
                 run_receipts.key(payload)

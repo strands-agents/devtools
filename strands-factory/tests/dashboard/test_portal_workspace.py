@@ -275,3 +275,77 @@ def test_local_cloud_file_transfers_keep_login_out_of_object_requests(monkeypatc
         "GET", ["cloud", "api", "conversations", "desk-id", "files", aid], b""
     ) == (200, b"abc")
     assert all(dest == url and "headers" not in kw for _, dest, kw in requests)
+
+
+@pytest.mark.parametrize(
+    "verdicts,expected", [(["RETRY", "PASS"], "Done"), (["RETRY", "RETRY"], "Needs review")]
+)
+async def test_real_goal_retries_update_the_same_portal_run(
+    tmp_path, monkeypatch, verdicts, expected
+):
+    import strands
+    from strands import Agent
+
+    from harness.plugins._interrupt_fixtures import ScriptedModel, text_response_events
+    from strandly.core.config import Config
+    from strandly.plugins.goal import CriticEvaluation, build_goal_loop
+    from strandly.serve.portal_run import PortalRun, current
+
+    remaining = iter(verdicts)
+
+    class Critic:
+        def __init__(self, **kwargs):
+            pass
+
+        async def invoke_async(self, prompt):
+            verdict = CriticEvaluation(
+                verdict=next(remaining), reason="Checked output", feedback="Complete the report"
+            )
+            return type("Result", (), {"structured_output": verdict})()
+
+    monkeypatch.setattr(strands, "Agent", Critic)
+    model = ScriptedModel([text_response_events("draft"), text_response_events("final")])
+    actor = Agent(
+        model=model,
+        plugins=[build_goal_loop("Produce a report", max_attempts=2)],
+        callback_handler=None,
+    )
+    run = PortalRun(
+        Config({}, local_store=str(tmp_path)),
+        {
+            "sessionId": "desk-example",
+            "resultId": "c" * 32,
+            "portalAssignment": {"goal": "Produce a report", "attempts": 2},
+        },
+    )
+    token = current.set(run)
+    try:
+        result = await actor.invoke_async("Write a report")
+        await run.finish({"status": "completed", "result": str(result)})
+    finally:
+        current.reset(token)
+    state = json.loads(next(tmp_path.rglob("progress.json")).read_text())
+    assert state["status"] == expected
+    assert [(e["attempt"], e["disposition"]) for e in state["goalEvents"]] == list(
+        enumerate(verdicts, 1)
+    )
+    assert any(
+        json.loads(f.read_text())["name"] == "Attempt 1.log"
+        for f in tmp_path.glob("session/*/outputs/*.json")
+    )
+
+
+def test_cloud_heartbeat_distinguishes_a_long_model_call_from_a_missing_worker(monkeypatch):
+    from datetime import datetime, timezone
+
+    from strandly.ops.portal_cloud import CloudRuntime
+
+    cloud = CloudRuntime(None, None, "bucket", lambda: {})
+    state = {"status": "In progress", "updated": "2026-01-01T00:00:00+00:00"}
+    pulse = {"updated": datetime.now(timezone.utc).isoformat()}
+    monkeypatch.setattr(
+        cloud, "read", lambda key: pulse if key.endswith("heartbeat.json") else state
+    )
+    assert cloud.state("s", "r")["status"] == "In progress"
+    pulse.clear()
+    assert cloud.state("s", "r")["status"] == "Needs review"

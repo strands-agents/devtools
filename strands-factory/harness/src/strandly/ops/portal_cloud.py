@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
@@ -57,6 +58,18 @@ class CloudRuntime:
     def state(self, sid: str, rid: str) -> Record:
         prefix = f"session/{sid}/runs/{rid}/"
         state = self.read(prefix + "progress.json")
+        if state and state.get("updated") and not state.get("terminal"):
+            now = datetime.now(timezone.utc)
+            if (now - datetime.fromisoformat(state["updated"])).total_seconds() > 180:
+                pulse = self.read(prefix + "heartbeat.json")
+                updated = datetime.fromisoformat(pulse.get("updated", state["updated"]))
+                if (now - updated).total_seconds() > 180:
+                    return {
+                        **state,
+                        "status": "Needs review",
+                        "terminal": True,
+                        "reason": "The runtime stopped reporting. Review its files before retrying.",
+                    }
         if state:
             return state
         receipt = self.read(prefix + "result.json")

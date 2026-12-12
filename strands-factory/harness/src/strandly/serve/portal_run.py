@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 import mimetypes
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -15,6 +17,7 @@ from strands import tool
 from strandly.core.config import Config
 from strandly.memory.session_store import build_storage
 
+logger = logging.getLogger(__name__)
 current: ContextVar[PortalRun | None] = ContextVar("portal_run", default=None)
 
 
@@ -57,9 +60,20 @@ class PortalRun:
         self.reason = ""
         self.events: list[dict[str, Any]] = []
 
+    async def heartbeat(self) -> None:
+        key = f"session/{self.sid}/runs/{self.rid}/heartbeat.json"
+        while True:
+            await asyncio.sleep(60)
+            try:
+                stamp = {"updated": datetime.now(timezone.utc).isoformat()}
+                await self.storage.write(key, json.dumps(stamp).encode())
+            except Exception:  # noqa: BLE001 - terminal receipts and cancellation have independent storage paths
+                logger.exception("Portal heartbeat failed (session=%s run=%s)", self.sid, self.rid)
+
     async def progress(self, status: str, reason: str, **fields: Any) -> None:
         state = {
             "goalEvents": self.events,
+            "updated": datetime.now(timezone.utc).isoformat(),
             "runId": self.rid,
             "attempt": self.attempt,
             "status": status,

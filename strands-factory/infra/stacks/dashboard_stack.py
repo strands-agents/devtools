@@ -239,6 +239,7 @@ class DashboardStack(Stack):
                 "worker-src 'self'",
                 "manifest-src 'self'",
                 "object-src 'none'",
+                "frame-src blob:",
                 "base-uri 'self'",
                 "form-action 'self'",
                 "frame-ancestors 'none'",
