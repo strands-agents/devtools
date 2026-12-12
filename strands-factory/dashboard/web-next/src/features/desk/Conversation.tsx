@@ -107,7 +107,13 @@ function Inspector({
       : [],
   );
   const preview = useRead(
-    scope + session.id + (aid || "") + ":" + (item?.id || "pending"),
+    scope +
+      "/preview/" +
+      session.id +
+      "/" +
+      (aid || "") +
+      ":" +
+      (item?.id || "pending"),
     async () => {
       if (!item) return null;
       const blob = await api.file(session.id, item);
@@ -684,7 +690,7 @@ export function Thread({
 }) {
   const { api, go, scope, refresh } = useDesk();
   const read = useRead(
-    scope + id,
+    scope + "/thread/" + id,
     async () => {
       const [session, turns, files] = await Promise.all([
         api.session(id),

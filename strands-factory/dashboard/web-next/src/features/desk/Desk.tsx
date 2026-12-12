@@ -157,12 +157,16 @@ function Chats({ phone = false }: { phone?: boolean }) {
 }
 function TaskPreview({ row }: { row: Conversation }) {
   const { api, go, scope } = useDesk(),
-    files = useRead(scope + row.id + row.lastRun, () => api.artifacts(row.id));
+    files = useRead(scope + "/outputs/" + row.id + "/" + row.lastRun, () =>
+      api.artifacts(row.id),
+    );
   const a: Artifact | undefined = files.data?.[0];
-  const proof = useRead(scope + row.id + (a?.id || ""), async () =>
-    a && a.type.startsWith("text/")
-      ? await (await api.file(row.id, a)).slice(0, 800).text()
-      : "",
+  const proof = useRead(
+    scope + "/excerpt/" + row.id + "/" + (a?.id || ""),
+    async () =>
+      a && a.type.startsWith("text/")
+        ? await (await api.file(row.id, a)).slice(0, 800).text()
+        : "",
   );
   return (
     <aside className="task-preview">
@@ -339,7 +343,7 @@ function Inbox({
 }
 function Track({ id }: { id: string }) {
   const { api, go, scope } = useDesk(),
-    state = useRead(scope + id, () => api.session(id));
+    state = useRead(scope + "/tracking/" + id, () => api.session(id));
   useEffect(() => {
     if (state.data?.task) go("c/" + id);
   }, [id, state.data, go]);
