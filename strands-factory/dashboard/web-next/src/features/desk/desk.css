@@ -557,19 +557,21 @@
   box-shadow: 2px 7px 12px #192e2433;
   transform: rotate(-6deg);
   margin: 13px;
+  contain: size;
+  overflow: hidden;
 }
 .paper b {
+  display: block;
   font:
     700 20px Georgia,
     serif;
   overflow-wrap: anywhere;
 }
-.paper i {
+.paper small {
   display: block;
-  width: 83%;
-  height: 2px;
-  background: #999b89;
   margin-top: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .output-cover > span:last-child {
   font-size: 12px;
