@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   IconArrowLeft,
   IconArrowUp,
@@ -28,8 +28,6 @@ import { Frog } from "./Frog";
 import { ModelLens, modelName, resolveChoice } from "./ModelLens";
 import { useDraft } from "./drafts";
 import { useDesk, useRead, usePosition, Notice, message } from "./context";
-
-const PdfPreview = lazy(() => import("./PdfPreview"));
 
 export function LocationLabel({ local }: { local: boolean }) {
   return local ? (
@@ -116,7 +114,14 @@ function Inspector({
       const text =
         /^text\//.test(item.type) ||
         /\.(patch|diff|log|json|md|txt)$/i.test(item.name);
-      return { blob, text: text ? await blob.slice(0, 200000).text() : null };
+      const pdf =
+        item.type === "application/pdf" &&
+        (await blob.slice(0, 5).text()) === "%PDF-";
+      return {
+        blob,
+        pdf,
+        text: text ? await blob.slice(0, 200000).text() : null,
+      };
     },
   );
   const [url, setUrl] = useState("");
@@ -149,7 +154,8 @@ function Inspector({
                 Strandly: session.persona.name,
                 Audience: session.audience === "team" ? "Team" : "Only me",
                 Model: (session.assignmentModel || session.effective).model,
-                Reasoning: (session.assignmentModel || session.effective).effort,
+                Reasoning: (session.assignmentModel || session.effective)
+                  .effort,
                 "Runs on": session.workspace || "Cloud",
               }).map(([k, v]) => (
                 <div key={k}>
@@ -175,10 +181,14 @@ function Inspector({
                   <pre>{preview.data.text}</pre>
                 ) : /^image\/(png|jpeg|gif|webp)$/.test(item.type) ? (
                   <img src={url} alt={item.name} />
-                ) : item.type === "application/pdf" ? (
-                  <Suspense fallback={<p>Opening PDF…</p>}>
-                    <PdfPreview blob={preview.data.blob} />
-                  </Suspense>
+                ) : preview.data.pdf && url ? (
+                  <object
+                    aria-label={item.name}
+                    type="application/pdf"
+                    data={url}
+                  >
+                    <p>Download this PDF to open it in your reader.</p>
+                  </object>
                 ) : (
                   <p>Download this file to open it.</p>
                 )}

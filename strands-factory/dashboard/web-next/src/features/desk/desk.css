@@ -965,7 +965,7 @@
   max-width: 100%;
   height: auto;
 }
-.inspector-body iframe {
+.inspector-body object {
   width: 100%;
   height: 70vh;
 }
