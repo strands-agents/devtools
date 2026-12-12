@@ -70,6 +70,8 @@ Ingresses check authorization before the agent sees a request, so the agent itse
 
 The portal is the deployment's web app. You sign in with the account your operator created for you. Your first sign-in asks you to register an authenticator app (TOTP); every sign-in after that asks for its code.
 
+- **Inbox** opens on **Mine**. Switch to **Team** for shared tasks. Select a task to see its latest result or open its conversation. **Track as task** keeps a chat’s history and audience. Add success criteria and choose an attempt limit. The default is three. Open **Brief** to review the assignment or **Artifacts** to preview and download the outputs from each attempt.
+- **Strandlys** stores your personal assistants. Set role instructions, voice, model, reasoning, location and portrait. Each new chat or assignment records the revision it uses.
 - **Today, Pulls, Issues:** your repositories' open work, read from GitHub in the browser with your own GitHub token. That token never leaves the browser.
 - **Strandly:** start a chat, watch a run's events stream in, rename sessions, cancel a run, and open the work products (reviews, comments, pull requests) a run produced.
 - **Schedules:** create, edit, pause, resume, run, revert, and delete scheduled jobs.
@@ -77,7 +79,13 @@ The portal is the deployment's web app. You sign in with the account your operat
 
 A chat turn can run for many minutes. The portal launches it detached and polls for events, so closing the tab does not stop the run.
 
-The model field under the chat input chooses the model and effort for your next turns. Leave it empty to run the deployment's model, or type any [harness model string](architecture.md#models); the suggestions are examples, not a list. Leave **Effort** empty for the model's default. When the harness cannot build your choice, the chat shows its reason and no turn starts. The browser remembers your choice. You can switch models between turns of one session: the next turn replays the conversation to the new model, which starts with a cold prompt cache. Each run records its model and effort, and the chat shows the newest run's model.
+Open **Model and reasoning** below the composer. Search by name, provider or ID, or paste a custom model ID. Use **Apply** to pin the selection for future turns in this conversation. Each previous turn retains the model and reasoning level it used.
+
+### Run on this machine
+
+Install the full `strands-factory` distribution and configure a model provider. Run `strands-factory ui --workspace /path/to/project` with an existing folder. The launcher opens the packaged portal on loopback and stores private history and outputs under `~/.strandly/portal`. Use `--state-dir` to select another location outside the workspace. Keep the launcher running while work continues. After a process interruption, reopen the launch URL and choose **Resume interrupted run** to continue the original request.
+
+The local agent can read, write and edit files in the selected folder. `STRANDLY_MODEL` sets its default provider and model. For optional deployment access, sign in using `strands-factory login`, then start the launcher with `--cloud`. Choose the run location before sending the first message. Team tasks run in the deployment.
 
 ### Attach files
 
@@ -263,7 +271,7 @@ The agent can schedule itself. A scheduled run acts as the team: it uses team me
 | Action | Portal and CLI | Slack | GitHub | GitHub Actions | Scheduled run |
 |---|---|---|---|---|---|
 | Chat with the agent | Yes | Yes | Yes | Yes | Not applicable |
-| See all sessions | Yes | No | No | No, only its own runs | No |
+| See shared sessions and own private chats | Yes | No | No | No, only its own runs | No |
 | Agent writes to GitHub | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only |
 | Agent posts to Slack | No | Reply in thread | No | No, unless home channel is on | Home channel only, when it is on; never a DM |
 | Create schedules | Yes (ACP: with a bound person) | Yes | Yes, after confirmation | Opted-in repositories only | Yes |

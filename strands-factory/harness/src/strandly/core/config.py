@@ -227,6 +227,8 @@ class Config:
     """Resolved deployment config — a thin view over the loaded values dict."""
 
     values: dict[str, str]
+    local_workspace: str | None = None
+    local_store: str | None = None
 
     def __post_init__(self) -> None:
         # Trusted installation defaults merge BELOW secret/.env/process values, including empty

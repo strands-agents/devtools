@@ -82,7 +82,7 @@ export function presignedPost(
 export class LiveApi implements PortalApi {
   constructor(private readonly apiBase: string) {}
 
-  private async req<T>(path: string, init?: RequestInit): Promise<T> {
+  async req<T>(path: string, init?: RequestInit): Promise<T> {
     // The advisory "who are you" login (src/lib/person.ts) rides on every request.
     const headers: Record<string, string> = { "content-type": "application/json", ...personHeaders() };
     // Dashboard bearer only (Cognito/JWT). Never the GitHub token — see module header.
@@ -93,6 +93,10 @@ export class LiveApi implements PortalApi {
       throw new Error("Sign in to the portal to load this data.");
     }
     if (token) headers.authorization = `Bearer ${token}`;
+    if (typeof window !== "undefined" && window.location.hostname === "127.0.0.1" && new URL(this.apiBase, window.location.origin).origin === window.location.origin) {
+      const launch = sessionStorage.getItem("strandly.launch");
+      if (launch) headers.authorization = `Bearer ${launch}`;
+    }
     const r = await fetch(this.apiBase + path, { ...init, headers: { ...headers, ...(init?.headers ?? {}) } });
     if (!r.ok) {
       const body = await r.text().catch(() => "");

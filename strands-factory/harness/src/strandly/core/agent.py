@@ -27,6 +27,7 @@ from strandly.core.constants import (
     CONTEXT_TRUNCATE_THRESHOLD_TOKENS,
     CONTEXT_USER_TEXT_PREVIEW_TOKENS,
     CONTEXT_USER_TEXT_THRESHOLD_TOKENS,
+    GOAL_DEFAULT,
     SKILLS_TOOL_NAME,
     SUBAGENT_MAX_DEPTH,
     WEB_FETCH_MODEL,
@@ -124,7 +125,13 @@ def assemble_agent(
     from strandly.skills.loader import build_skills_plugin
     from strandly.tools.github import resolve_self_login
 
-    if sandbox is None:
+    if config.local_workspace:
+        from strandly.sandbox.workspace import WorkspaceSandbox
+
+        sandbox = WorkspaceSandbox(Path(config.local_workspace))
+        allowed_tools = frozenset({"read", "write", "edit"})
+        mcp_clients = []
+    elif sandbox is None:
         sandbox = build_sandbox(config, ctx)
     builtin_tools = [
         name
@@ -152,7 +159,7 @@ def assemble_agent(
     )
 
     plugins: list[Any] = [
-        SandboxEnvironment(),
+        *([] if config.local_workspace else [SandboxEnvironment()]),
         SandboxNotices(sandbox, depth=spawn_depth),
         CallerContext(),
         ToolMetrics(),
@@ -160,11 +167,25 @@ def assemble_agent(
     ]
     # The top agent owns convergence on a subagent's output, and a subagent returns only its final
     # text, so a goal loop inside a subagent would cost critic passes nobody sees.
+    assignment = (ctx.event or {}).get("portalAssignment") if spawn_depth == 0 else None
+    if assignment:
+        from strandly.serve.portal_run import artifact_tool
+
+        tools.append(artifact_tool(sandbox))
+        persona = assignment["persona"]
+        role = persona["instructions"]
+        system_prompt = "\n\n".join(filter(None, [system_prompt if persona["mode"] == "append" else "", role]))
+        if config.local_workspace:
+            system_prompt += "\n\nLocal files are in /workspace. Use absolute paths under /workspace."
+        if persona.get("voice"):
+            system_prompt += "\n\n## Voice preference\nUse this tone subject to the work instructions:\n" + persona["voice"]
     if spawn_depth == 0:
         plugins += [
             SkillGoals(goals=builtin_goals(skill_root)),
-            build_goal_loop(),
-            Attachments(sandbox, session_bucket(config)),
+            build_goal_loop(goal=(GOAL_DEFAULT + "\n\nSuccess criteria:\n" + assignment["goal"]
+                                  if assignment["goal"] else None),
+                            max_attempts=int(assignment["attempts"])) if assignment else build_goal_loop(),
+            *([] if config.local_workspace else [Attachments(sandbox, session_bucket(config))]),
         ]
 
     # Only the top agent of a named session persists. Subagents are built with a session-less
@@ -184,7 +205,7 @@ def assemble_agent(
     # A subagent must not detach work: the parent awaits its result, and a task outliving it would
     # report into a conversation that no longer exists.
     background_tasks: Any = False
-    if spawn_depth == 0:
+    if spawn_depth == 0 and not config.local_workspace:
         background_tasks = {
             # Pinned over the harness default: the prompt and replayed session histories name it.
             "manage_tool_name": _BACKGROUND_MANAGER_TOOL_NAME,

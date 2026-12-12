@@ -16,7 +16,7 @@ import { EmptyBlock, ErrorBlock, LoadingBlock } from "../../components/StateBloc
 import { useGitHub } from "../../github/GitHubContext";
 import { relTime } from "../../lib/format";
 import { sessionLink } from "../../lib/links";
-import { kindLabel, newPortalSessionId, portalSessionOwner, type ParsedItem } from "../../lib/sessionId";
+import { kindLabel, portalSessionOwner, type ParsedItem } from "../../lib/sessionId";
 import { useAsync } from "../../lib/useAsync";
 import {
   defaultScope,
@@ -122,9 +122,7 @@ export function SessionsPage() {
   };
 
   const startNew = (firstMessage?: string) => {
-    const id = newPortalSessionId(login);
-    const state: SessionNavState | undefined = firstMessage ? { firstMessage } : undefined;
-    navigate(sessionLink(id), { state });
+    navigate("/desk/cloud/new-chat", { state: { firstMessage } });
   };
 
   const draftItem = useMemo(() => splitItemDraft(draft), [draft]);

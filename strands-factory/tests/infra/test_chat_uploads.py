@@ -71,7 +71,7 @@ def test_the_bucket_cors_rule_names_the_portal_origin_only(dashboard: Template):
     create = json.dumps(cors["Properties"]["Create"])
     assert "putBucketCors" in create and _BUCKET in create
     assert "PortalDistribution" in create  # the origin is the portal's own distribution
-    assert '\\"AllowedMethods\\":[\\"POST\\"]' in create
+    assert '\\"AllowedMethods\\":[\\"GET\\",\\"POST\\"]' in create
     assert "localhost" not in create  # dev origins only with dev_callbacks
     delete = json.dumps(cors["Properties"]["Delete"])
     assert "deleteBucketCors" in delete

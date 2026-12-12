@@ -63,7 +63,7 @@ from strandly.ops.work_product import (
     WorkProductStore,
 )
 from strandly.otel_guard import cap_cloudwatch_log_batches
-from strandly.serve import run_receipts
+from strandly.serve import portal_run, run_receipts
 from strandly.serve.cache import session_key
 from strandly.serve.instance_init import InstanceInit, ReseedRandomnessMiddleware
 from strandly.serve.turn import cancel_session_background_tasks, run_turn
@@ -301,6 +301,10 @@ class _TaskStore:
         if task_id in self._tasks:
             self._tasks[task_id] = {"status": "failed", "error": error}
         self._close_subs(task_id)
+
+    def belongs_elsewhere(self, task_id: str, session: str | None) -> bool:
+        owner = self._sessions.get(task_id)
+        return owner is not None and owner.startswith("desk-") and owner != session
 
     def issued_for(self, task_id: str, session: str | None) -> bool:
         """Whether this instance started ``task_id`` on ``session`` (and still remembers it)."""
@@ -770,7 +774,7 @@ def poll_result(
     run's session id to the instance holding the buffer; on a miss the events are simply empty and
     the durable status signals still apply.
     """
-    if issued_only and not store.issued_for(task_id, session_id):
+    if store.belongs_elsewhere(task_id, session_id) or (issued_only and not store.issued_for(task_id, session_id)):
         return {"taskId": task_id, "status": "unknown", POLL_ISSUED_KEY: False}
     sentinel = store.get(task_id)
     status = sentinel.get("status", "unknown")
@@ -1024,10 +1028,15 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         # Per run, across its turns. Initialized OUTSIDE the try so the failure path below can
         # always record it.
         tool_errors = 0
+        progress = portal_run.PortalRun(config, payload) if payload.get("portalAssignment") and payload.get("resultId") else None
+        progress_token = portal_run.current.set(progress)
+        heartbeat = asyncio.create_task(progress.heartbeat()) if progress and not config.local_workspace else None
         receipt_watch: asyncio.Task[None] | None = None
         try:
             if payload.get("resultId"):
                 await run_receipts.write(config, payload, {"status": "running"})
+                if progress:
+                    await progress.progress("In progress", "Working on the request.")
                 if await run_receipts.cancel_requested(config, payload):
                     run.cancel.set()
                 receipt_watch = asyncio.create_task(run_receipts.watch_cancel(config, payload, run.cancel))
@@ -1075,6 +1084,8 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
                         store.emit(task_id, _event_dict(ev))
                     if ev.kind not in ("text", "reasoning"):
                         text_break = True
+                    if progress and ev.kind == "tool_start" and ev.tool:
+                        await progress.progress("In progress", f"Using {ev.tool}.")
                     if ev.kind == "turn_start":
                         # A new turn (the original ask, a background-results continuation, or a
                         # critic retry — ``ev.data["reason"]`` says which). A retry SUPERSEDES the draft
@@ -1225,6 +1236,9 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
                 )
             await _terminal_reaction(payload, REACTION_FAILED)
         finally:
+            if heartbeat:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
             if receipt_watch is not None:
                 receipt_watch.cancel()
                 try:
@@ -1234,9 +1248,15 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
             if payload.get("resultId"):
                 store.settle_receipt(task_id)
                 try:
+                    if progress:
+                        await progress.finish(store.get(task_id))
+                except Exception:  # noqa: BLE001 - the native receipt persists independently of task projection
+                    logger.exception("portal outcome write failed (task_id=%s)", task_id)
+                try:
                     await run_receipts.persist_terminal(config, payload, store.get(task_id))
                 except Exception:  # noqa: BLE001 — a storage failure must not strand runtime cleanup
                     logger.exception("durable run receipt failed (task_id=%s)", task_id)
+            portal_run.current.reset(progress_token)
             # Land this run's metrics now rather than at the emitter's next timed flush (direct
             # PutMetricData on the runtime): WAKE the background flusher and move on — an awaited
             # flush would queue behind a slow in-flight one. ``request_flush`` never raises.
@@ -1345,6 +1365,18 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         await instance.ensure_ready()  # per-instance state, post-snapshot (no-op once wired)
         if payload.get("action") == "poll" and payload.get("capabilities") == "runReceipts":
             return {"runReceipts": 1}
+        if payload.get("action") == "portalCapabilities":
+            return portal_run.model_capabilities(config)
+        if payload.get("action") == "validatePortalModel":
+            try:
+                model, effort = _model_choice(payload) or (config.model, config.effort)
+                await asyncio.to_thread(check_model, model, effort)
+                return {"model": model, "effort": effort}
+            except (ValueError, TypeError, ImportError) as exc:
+                return {"status": "error", "error": str(exc)}
+            except Exception as exc:  # noqa: BLE001 - provider constructors can raise provider-specific errors
+                logger.warning("Portal model configuration failed (%s)", type(exc).__name__)
+                return {"status": "error", "error": "Check the selected provider's credentials and endpoint on this host."}
         if "resultId" in payload:
             try:
                 run_receipts.key(payload)
@@ -1453,6 +1485,10 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         # or watched live via `since`. The new run starts before the old one is cancelled, so a
         # failure to start it leaves the old run going rather than losing the message.
         stream = _is_stream(payload)
+        if payload.get("resultId"):
+            exact = store.receipt(run_receipts.key(payload))
+            if exact["status"] != "unknown":
+                return {"status": exact["status"], "taskId": exact.get("taskId")}
         task_id = _start_run(payload)
         if current is not None:
             logger.info("new message on %s supersedes run %s", key, current.task_id)

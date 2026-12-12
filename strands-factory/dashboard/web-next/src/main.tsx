@@ -35,6 +35,10 @@ const updateSW = registerSW({
 
 // Share-target launch (`?share_url=…` from the OS share sheet): resolve to the item's route and
 // rewrite the URL BEFORE the HashRouter mounts, so it starts on that page. Must run before render.
+if (location.hostname === "127.0.0.1" && /^#launch=[A-Za-z0-9_-]+$/.test(location.hash)) {
+  sessionStorage.setItem("strandly.launch", location.hash.slice(8));
+  history.replaceState(null, "", location.pathname);
+}
 const shareLaunch = consumeShareLaunch();
 
 // HashRouter (not BrowserRouter): the portal is served as static assets behind CloudFront with no

@@ -24,6 +24,7 @@ from strandly.core.constants import (
     GOAL_MAX_ATTEMPTS,
 )
 from strandly.core.events import REASON_RESUME, RESUME_MARK_KEY
+from strandly.serve.portal_run import report
 
 if TYPE_CHECKING:
     from strands.agent.agent import Agent
@@ -104,9 +105,9 @@ def has_running_background_tasks(agent: Any) -> bool:
 class CriticEvaluation(BaseModel):
     """Structured verdict the critic returns via structured output."""
 
-    verdict: Literal["BYPASS", "PASS", "RETRY"] = Field(
+    verdict: Literal["BYPASS", "PASS", "RETRY", "NEEDS_INPUT"] = Field(
         description=(
-            "BYPASS if the task is not verifiable (a question, research, an opinion/proposal, a "
+            "NEEDS_INPUT if the actor needs a human decision to continue. BYPASS if the task is not verifiable (a question, research, an opinion/proposal, a "
             "conversation) and the actor produced a substantive response. PASS if the actor "
             "completed a verifiable task correctly. RETRY if there are concrete, objective gaps."
         )
@@ -153,7 +154,8 @@ Return ONLY the CriticEvaluation structured output.
   RETRY, PASS — don't create busywork.
 - For RETRY, `feedback` must name the specific unmet requirement and the concrete fix, actionable
   enough to correct in one more attempt.
-- For BYPASS/PASS, `feedback` is null.
+- NEEDS_INPUT when a human decision blocks completion. Name the question in the reason.
+- For BYPASS/PASS/NEEDS_INPUT, `feedback` is null.
 """
 
 _RETRY_TEMPLATE = (
@@ -286,12 +288,17 @@ def _make_critic_validator(goal: str) -> Any:
         # (``event.result is None`` — a mid-stream drop). It is visible only on the event, which a
         # validator is never given, so it needs a guard inside ``GoalLoop`` itself (upstream).
         if is_parked_on_an_interrupt(agent) or has_a_pending_cancel(agent):
+            if is_parked_on_an_interrupt(agent):
+                await report("human", "Waiting for your answer.")
+            else:
+                await report("cancelled", "The run was stopped.")
             logger.info("goal loop: the turn did not finish (cancelled or paused to ask); not grading it")
             return ValidationOutcome(passed=True)
         # Background work still outstanding: its results are delivered as a continuation, a new
         # invocation the goal loop grades on its own. Grading now would judge a draft that is
         # still waiting on them.
         if has_background_work_outstanding(agent):
+            await report("background", "Waiting for background work.")
             logger.info("goal loop: background results are still due; grading the turn they continue")
             return ValidationOutcome(passed=True)
 
@@ -308,15 +315,18 @@ def _make_critic_validator(goal: str) -> Any:
             )
             result = await critic.invoke_async(_build_critic_prompt(goal, agent))
         except Exception as e:  # noqa: BLE001 — critic infra failure: don't trap the actor, accept
+            await report("unavailable", "The critic could not verify the result.")
             logger.warning("critic failed (%s); accepting the actor's work", e, exc_info=True)
             return ValidationOutcome(passed=True)
 
         verdict = result.structured_output
         if not isinstance(verdict, CriticEvaluation):
+            await report("unavailable", "The critic returned no verdict.")
             logger.warning("critic produced no structured verdict; accepting")
             return ValidationOutcome(passed=True)
 
-        if verdict.verdict in ("BYPASS", "PASS"):
+        await report(verdict.verdict, verdict.reason)
+        if verdict.verdict in ("BYPASS", "PASS", "NEEDS_INPUT"):
             logger.info("critic %s — %s", verdict.verdict, verdict.reason)
             return ValidationOutcome(passed=True)
         logger.info("critic RETRY — %s", verdict.reason)

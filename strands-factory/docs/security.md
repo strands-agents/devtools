@@ -25,15 +25,17 @@ Cost monitoring catches only cost abuse. It does not catch a leaked GitHub token
 
 ## Portal and CLI users
 
-The portal is not a boundary between team members. Cognito decides who may sign in ([Sign-in](#sign-in)), and every signed-in user shares the same sessions and schedules:
+Cognito verifies the caller for every hosted request. The dashboard enforces each new portal conversation’s audience on its history, actions, live runs and output files.
 
 - A user's person is the people-directory row bound to their Cognito user ([Decide who can use it](deploy.md#decide-who-can-use-it)). The dashboard API reads it from the verified sign-in and never from the `X-Strandly-Person` header, which it ignores for requests through API Gateway. An unbound user gets team memory.
-- Any user can list, read, rename, and post into every session, including Slack DMs and GitHub threads.
+- New direct chats, personal presets and **Only me** tasks belong to the verified user. Tracking a chat retains its audience. Every signed-in user can participate in **Team** tasks.
+- Sessions created through the historical shared interfaces, including Slack and GitHub, retain deployment-wide visibility. Operators must decide how to assign historical ownership before migrating those sessions.
+- The loopback launcher keeps local sessions under the operating-system user’s account. It accepts private requests only from the launch URL on loopback. The workspace’s file tools operate within the folder selected at startup. Model providers receive the content needed for inference.
 - Any user can edit, pause, run, or delete any schedule, because every job belongs to the team ([Schedule work](using-strands-factory.md#schedule-work)).
 - Personal memory is a convenience layer, not a private store. One memory follows each person between their Slack DMs and their portal, CLI, and ACP runs: `slack-user-<UID>` when the people directory has their Slack id, else `person-<person_id>`. Only the Cognito user bound to a person reaches it from the portal, CLI, or ACP.
 - A direct invoke of the dashboard API or schedules Lambda has no Cognito sign-in, so its `X-Strandly-Person` login names the person and that person's memory, and Cognito claims in its payload are trusted as that portal user. Treat `lambda:InvokeFunction` on those Lambdas like `InvokeAgentRuntime` on the runtime: either one lets the caller choose whom a run is for, so grant it only to principals you trust like the ingresses, such as a team site.
 
-If your users need isolation from each other, do not give them portal access.
+Grant deployment access only to people authorized to read shared history and operate shared schedules.
 
 ### Sign-in
 

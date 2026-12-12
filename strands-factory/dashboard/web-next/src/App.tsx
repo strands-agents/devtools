@@ -1,9 +1,10 @@
-import { Navigate, Route, Routes, useParams } from "react-router-dom";
+import { useLocation, Navigate, Route, Routes, useParams } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { ROUTES, issueLink, pullLink, sessionLink } from "./lib/links";
 import { TodayPage } from "./features/today/TodayPage";
 import { SessionsPage } from "./features/strandly/SessionsPage";
 import { SessionPage } from "./features/strandly/SessionPage";
+import { DeskPage } from "./features/desk/Desk";
 import { IssuesPage } from "./features/issues/IssuesPage";
 import { IssuePage } from "./features/issues/IssuePage";
 import { PullsPage } from "./features/pulls/PullsPage";
@@ -29,6 +30,8 @@ function LegacyTriage() {
 }
 
 export function App() {
+  const { pathname } = useLocation();
+  if (pathname === "/" || pathname.startsWith("/desk/")) return <DeskPage/>;
   return (
     <AppShell>
       <Routes>

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -126,6 +127,9 @@ def agent_cache_key(ctx: RuntimeContext) -> str | None:
     from strandly.memory.scopes import personal_actor
 
     parts = [key]
+    assignment = (ctx.event or {}).get("portalAssignment")
+    if assignment:
+        parts.append(hashlib.sha256(json.dumps(assignment, sort_keys=True).encode()).hexdigest())
     namespace = personal_actor(ctx)
     if namespace:
         parts.append(namespace)
