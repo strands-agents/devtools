@@ -70,10 +70,14 @@ def build_tools(
     # allows shared home notifications; neither a token nor a destination alone enables them.
     home_channel = config.slack_home_channel
     scheduled = is_team_run(ctx)
-    # A stored/forged shared-channel context cannot bypass the operator switch, and a scheduled
-    # or message-started run never replies in a DM, whatever its payload carries: it posts only to the home channel.
+    # A stored/forged shared-channel context cannot bypass the operator switch or the channel
+    # allow-list, and a scheduled or message-started run never replies in a DM or an allow-listed
+    # channel, whatever its payload carries: it posts only to the home channel.
     reply_channel = ctx.slack_channel_id
-    if reply_channel and reply_channel != home_channel and (scheduled or not reply_channel.startswith("D")):
+    allowed_channels = config.slack.allowed_channels
+    if reply_channel and reply_channel != home_channel and (
+        scheduled or not (reply_channel.startswith("D") or reply_channel in allowed_channels)
+    ):
         reply_channel = None
     if config.slack_enabled and (reply_channel or home_channel) and allowed("use_slack"):
         from strandly.tools.slack import make_use_slack
@@ -86,6 +90,7 @@ def build_tools(
                 private_dm=ctx.is_slack_dm,
                 default_thread_ts=ctx.slack_thread_ts,
                 pin_destination=scheduled,
+                allowed_channels=allowed_channels,
             )
         )
 

@@ -29,24 +29,20 @@ _CALL_HELPERS = frozenset({"_slack_api", "_slack_post", "_slack_get"})
 # The one call with a variable method: ``use_slack``, which accepts only ALLOWED_METHODS.
 _VARIABLE_METHOD_CALLS = frozenset({("harness/src/strandly/tools/slack.py", "method")})
 
-# The bot scope each called method needs. ``conversations.replies`` reads only home-channel
-# threads (``handler.fetch_thread_root``), so it needs the private channel's history scope; a
-# public home channel would need ``channels:history`` instead.
+# The bot scope each called method needs. ``conversations.replies`` reads the thread a tagged
+# message replies in (``thread_context``): ``im:history`` in a DM, and in a channel the history
+# scope that channel's message event already needs.
 _METHOD_SCOPES = {
     "chat.postMessage": "chat:write",
     "reactions.add": "reactions:write",
     "reactions.remove": "reactions:write",
-    "conversations.replies": "groups:history",
+    "conversations.replies": "im:history",
     "users.info": "users:read",
 }
-# Scopes only the home channel needs.
-_HOME_ONLY_SCOPES = frozenset({"groups:history"})
 
 # The event that delivers each ``channel_type`` the ingress accepts, and the scope it needs.
 _CHANNEL_EVENTS = {"im": "message.im", "group": "message.groups", "channel": "message.channels"}
-_EVENT_SCOPES = {"message.im": "im:history", "message.groups": "groups:history"}
-# The checked-in home channel is private (``group``); the public variant is in the manifest comments.
-_HOME_CHANNEL_TYPE = "group"
+_EVENT_SCOPES = {"message.im": "im:history", "message.groups": "groups:history", "message.channels": "channels:history"}
 
 # In the documented app, but no current call needs them. Drop them only after a live DM test.
 _DOCUMENTED_EXTRA_SCOPES = frozenset({"im:read", "im:write"})
@@ -99,15 +95,15 @@ def _called_methods() -> set[str]:
     return methods | ALLOWED_METHODS | _HOME_METHODS
 
 
-def _required_scopes(home: bool) -> set[str]:
+def _required_scopes(channels: bool) -> set[str]:
     scopes = {_METHOD_SCOPES[method] for method in _called_methods()}
-    if not home:
-        scopes -= _HOME_ONLY_SCOPES
-    return scopes | {_EVENT_SCOPES[event] for event in _required_events(home)}
+    return scopes | {_EVENT_SCOPES[event] for event in _required_events(channels)}
 
 
-def _required_events(home: bool) -> set[str]:
-    return {_CHANNEL_EVENTS["im"]} | ({_CHANNEL_EVENTS[_HOME_CHANNEL_TYPE]} if home else set())
+def _required_events(channels: bool) -> set[str]:
+    """DMs, plus private and public channels (home or allow-listed) in the channel manifest."""
+    types = {"im"} | (set(CHANNEL_TYPES) if channels else set())
+    return {_CHANNEL_EVENTS[channel_type] for channel_type in types}
 
 
 def _events_path() -> str:
@@ -140,7 +136,6 @@ def test_every_called_method_has_a_scope_mapping() -> None:
 
 def test_every_accepted_channel_type_has_an_event() -> None:
     assert set(CHANNEL_TYPES) | {"im"} == set(_CHANNEL_EVENTS)
-    assert _HOME_CHANNEL_TYPE in CHANNEL_TYPES
 
 
 @pytest.mark.parametrize(("path", "home"), [(_DM, False), (_HOME, True)])
@@ -153,9 +148,9 @@ def test_manifest_scopes_and_events_are_exactly_what_the_code_needs(path: Path, 
 def test_scope_sets_match_the_documented_app() -> None:
     dm = {"chat:write", "im:history", "im:read", "im:write", "reactions:write", "users:read"}
     assert _bot_scopes(_load(_DM)) == dm
-    assert _bot_scopes(_load(_HOME)) == dm | {"groups:history"}
+    assert _bot_scopes(_load(_HOME)) == dm | {"groups:history", "channels:history"}
     assert _bot_events(_load(_DM)) == {"message.im"}
-    assert _bot_events(_load(_HOME)) == {"message.im", "message.groups"}
+    assert _bot_events(_load(_HOME)) == {"message.im", "message.groups", "message.channels"}
 
 
 def test_manifests_differ_only_in_channel_scope_events_and_description() -> None:

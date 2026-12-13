@@ -87,6 +87,7 @@ def make_use_slack(
     pin_destination: bool = False,
     home_channel: str | None = None,
     private_dm: bool = False,
+    allowed_channels: frozenset[str] = frozenset(),
 ) -> Any:
     """Return a ``use_slack`` tool bound to the harness's Slack settings (the bot token).
 
@@ -99,6 +100,7 @@ def make_use_slack(
     ``default_thread_ts`` (the run's ``slackThreadTs``) is applied to a ``chat.postMessage`` into
     ``default_channel_id`` that omits ``thread_ts``: every Slack DM conversation is a thread, so a
     reply the model forgot to thread would otherwise land at the DM root, outside the session.
+    A run from one of ``allowed_channels`` may post and react only in its own channel and thread.
     """
     from strands import tool
 
@@ -170,46 +172,58 @@ def make_use_slack(
         channel, thread = default_channel_id, default_thread_ts
         if current_scheduled and isinstance(current, RuntimeContext):
             channel, thread = current.slack_channel_id, current.slack_thread_ts
-        # A cached tool must not trust a newly supplied shared-channel context as an
-        # additional destination. Only the configured home is permitted, even when scheduled.
-        if channel and not channel.startswith("D") and channel != home_channel:
-            if home_mode or pin_destination or current_scheduled:
-                channel, thread = None, None
-        # A scheduled run never posts to a Slack DM, even one its payload names (a legacy job's
-        # stored DM): its only Slack destination is the enabled home channel.
-        if (pin_destination or current_scheduled) and channel and channel.startswith("D"):
-            channel, thread = None, None
-        # Scheduled runs keep only a stored home-channel thread; the explicitly enabled home is the
-        # only other destination. Shared-channel tools cannot read history or send DMs.
-        personal_dm = private_dm or (isinstance(current, RuntimeContext) and current.is_slack_dm)
-        # Without the home channel the run's own DM is the only destination. Fail closed when
-        # there is none: a missing channel must not fall through to an unrestricted call.
-        if not home_mode and (not channel or not channel.startswith("D")):
-            return _result("error", "This run has no Slack DM to reply in; use_slack is unavailable.")
-        # Confine to the run's own DM and thread whatever the home-channel switch says: the bot
-        # token's chat:write reaches every DM, so this check, not the token, is the boundary.
-        if (not home_mode or personal_dm) and channel_id != channel:
-            return _result("error", "DM runs may reply only in their own DM.")
-        # Inside its own DM a run keeps to its own thread, home switch or not; with no recorded
-        # thread (``thread`` is None) any explicit ``thread_ts`` is foreign, so it is refused too.
-        own_dm = bool(channel and channel.startswith("D") and channel_id == channel)
-        if own_dm and thread_ts and thread_ts != thread:
-            return _result("error", "DM runs may reply only in their own thread.")
-        if home_mode and channel_id not in {home_channel, channel}:
-            return _result("error", "Home-channel runs may only post/react in the enabled home channel or their own thread.")
-        is_home = bool(home_channel and channel_id == home_channel)
-        shared_run = bool(home_mode and (not channel or not channel.startswith("D")))
-        if (is_home or shared_run) and (
+        # An allow-listed channel's run keeps to its own thread there (the home channel keeps its rules).
+        channel_run = bool(channel and channel != home_channel and channel in allowed_channels) and not (
+            pin_destination or current_scheduled
+        )
+        if channel_run and (
             method not in _HOME_METHODS
-            or channel_id not in {home_channel, channel}
-            or (channel_id == channel and thread_ts and thread_ts != thread)
-        ):
-            return _result("error", "Home-channel runs may only post/react in the enabled home channel or their own thread.")
-        if (pin_destination or current_scheduled) and not is_home and (
-            not channel or channel_id != channel
+            or channel_id != channel
+            or not thread
             or (thread_ts and thread_ts != thread)
         ):
-            return _result("error", "Scheduled runs may use only their stored Slack destination.")
+            return _result("error", "Channel runs may only post/react in their own channel thread.")
+        if not channel_run:
+            # A cached tool must not trust a newly supplied shared-channel context as an
+            # additional destination. Only the configured home is permitted, even when scheduled.
+            if channel and not channel.startswith("D") and channel != home_channel:
+                if home_mode or pin_destination or current_scheduled:
+                    channel, thread = None, None
+            # A scheduled run never posts to a Slack DM, even one its payload names (a legacy job's
+            # stored DM): its only Slack destination is the enabled home channel.
+            if (pin_destination or current_scheduled) and channel and channel.startswith("D"):
+                channel, thread = None, None
+            # Scheduled runs keep only a stored home-channel thread; the explicitly enabled home is the
+            # only other destination. Shared-channel tools cannot read history or send DMs.
+            personal_dm = private_dm or (isinstance(current, RuntimeContext) and current.is_slack_dm)
+            # Without the home channel the run's own DM is the only destination. Fail closed when
+            # there is none: a missing channel must not fall through to an unrestricted call.
+            if not home_mode and (not channel or not channel.startswith("D")):
+                return _result("error", "This run has no Slack DM to reply in; use_slack is unavailable.")
+            # Confine to the run's own DM and thread whatever the home-channel switch says: the bot
+            # token's chat:write reaches every DM, so this check, not the token, is the boundary.
+            if (not home_mode or personal_dm) and channel_id != channel:
+                return _result("error", "DM runs may reply only in their own DM.")
+            # Inside its own DM a run keeps to its own thread, home switch or not; with no recorded
+            # thread (``thread`` is None) any explicit ``thread_ts`` is foreign, so it is refused too.
+            own_dm = bool(channel and channel.startswith("D") and channel_id == channel)
+            if own_dm and thread_ts and thread_ts != thread:
+                return _result("error", "DM runs may reply only in their own thread.")
+            if home_mode and channel_id not in {home_channel, channel}:
+                return _result("error", "Home-channel runs may only post/react in the enabled home channel or their own thread.")
+            is_home = bool(home_channel and channel_id == home_channel)
+            shared_run = bool(home_mode and (not channel or not channel.startswith("D")))
+            if (is_home or shared_run) and (
+                method not in _HOME_METHODS
+                or channel_id not in {home_channel, channel}
+                or (channel_id == channel and thread_ts and thread_ts != thread)
+            ):
+                return _result("error", "Home-channel runs may only post/react in the enabled home channel or their own thread.")
+            if (pin_destination or current_scheduled) and not is_home and (
+                not channel or channel_id != channel
+                or (thread_ts and thread_ts != thread)
+            ):
+                return _result("error", "Scheduled runs may use only their stored Slack destination.")
         payload: dict[str, Any] = {"channel": channel_id}
         if text:
             payload["text"] = text

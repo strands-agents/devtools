@@ -192,3 +192,73 @@ def test_a_scheduled_run_never_gets_a_dm_to_reply_in(monkeypatch, session, event
     for kwargs in ({}, {"tool_context": state}):
         assert tool(action="chat.postMessage", channel_id="D0DM", text="x", **kwargs)["status"] == "error"
     assert calls == []
+
+
+ALLOWED = "STRANDLY_SLACK_ALLOWED_CHANNELS"
+THREAD = "1712345678.000100"
+
+
+def _channel_tools(monkeypatch, values, event):
+    monkeypatch.setattr("strandly.mcp_clients.build_mcp_clients", lambda _: [])
+    tools = toolset.build_tools(Config(values=values), RuntimeContext(**event), sandbox=None, spawn_depth=1)
+    return {getattr(t, "tool_name", None): t for t in tools}
+
+
+@pytest.mark.parametrize("home", [False, True])
+def test_allowed_channel_run_replies_only_in_its_own_thread(monkeypatch, home):
+    calls = []
+    monkeypatch.setattr(slack, "_slack_api", lambda method, payload, token: calls.append(payload) or {"ok": True})
+    values = {TOKEN: "test", ALLOWED: "C0OPEN, bogus"}
+    if home:
+        values |= {FLAG: "true", CHANNEL: "C0HOME"}
+    event = {"slackChannelId": "C0OPEN", "slackThreadTs": THREAD, "slackUserId": "U999"}
+    tool = _channel_tools(monkeypatch, values, {"event": event})["use_slack"]
+    assert tool(action="chat.postMessage", channel_id="C0OPEN", text="hi")["status"] == "success"
+    assert calls[-1]["thread_ts"] == THREAD
+    assert tool(action="reactions.add", channel_id="C0OPEN", timestamp="1.2", name="eyes")["status"] == "success"
+    refused = [
+        {"action": "chat.postMessage", "channel_id": "C0OPEN", "text": "x", "thread_ts": "1.9"},
+        {"action": "chat.postMessage", "channel_id": "C0OTHER", "text": "x"},
+        {"action": "chat.postMessage", "channel_id": "C0HOME", "text": "x", "thread_ts": THREAD},
+        {"action": "chat.postMessage", "channel_id": "D0DM", "text": "x"},
+        {"action": "reactions.remove", "channel_id": "C0OPEN", "timestamp": "1.2", "name": "eyes"},
+    ]
+    for kwargs in refused:
+        assert tool(**kwargs)["status"] == "error", kwargs
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("values", "event"),
+    [
+        ({TOKEN: "test"}, {"event": {"slackChannelId": "C0OPEN"}}),  # no allow-list
+        ({TOKEN: "test", ALLOWED: "C0OPEN"}, {"event": {"slackChannelId": "C0OTHER"}}),
+        ({TOKEN: "", ALLOWED: "C0OPEN"}, {"event": {"slackChannelId": "C0OPEN"}}),
+        ({TOKEN: "test", ALLOWED: "C0OPEN"}, {"event": {"slackChannelId": "C0OPEN"}, "session_id": "sched-job1"}),
+    ],
+)
+def test_allowed_channel_reply_tool_needs_the_list_the_token_and_a_live_run(monkeypatch, values, event):
+    assert "use_slack" not in _channel_tools(monkeypatch, values, event)
+
+
+def test_allowed_channel_run_without_a_thread_cannot_post(monkeypatch):
+    calls = []
+    monkeypatch.setattr(slack, "_slack_api", lambda *a: calls.append(a) or {"ok": True})
+    tool = _channel_tools(monkeypatch, {TOKEN: "test", ALLOWED: "C0OPEN"}, {"event": {"slackChannelId": "C0OPEN"}})
+    assert tool["use_slack"](action="chat.postMessage", channel_id="C0OPEN", text="x")["status"] == "error"
+    assert calls == []
+
+
+def test_cached_allowed_channel_tool_refuses_a_scheduled_run_context(monkeypatch):
+    from types import SimpleNamespace
+
+    from strandly.core.context import RUN_CONTEXT_STATE_KEY
+
+    calls = []
+    monkeypatch.setattr(slack, "_slack_api", lambda *a: calls.append(a) or {"ok": True})
+    event = {"slackChannelId": "C0OPEN", "slackThreadTs": THREAD}
+    tool = _channel_tools(monkeypatch, {TOKEN: "test", ALLOWED: "C0OPEN"}, {"event": event})["use_slack"]
+    scheduled = RuntimeContext(event=event, session_id="sched-job1")
+    state = SimpleNamespace(invocation_state={RUN_CONTEXT_STATE_KEY: scheduled})
+    result = tool(action="chat.postMessage", channel_id="C0OPEN", text="x", tool_context=state)
+    assert result["status"] == "error" and calls == []

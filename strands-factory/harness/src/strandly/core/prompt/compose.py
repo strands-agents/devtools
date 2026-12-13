@@ -207,7 +207,7 @@ _CAPABILITY_BLOCKS: list[tuple[str, str]] = [
     (
         _SLACK_SIGNAL,
         "**Slack** (`use_slack` tool) — you were invoked from Slack (a DM, or a thread in the "
-        "team's home channel), or a scheduled job with a Slack reply target. The channel named "
+        "team's home channel or an allow-listed channel), or a scheduled job with a Slack reply target. The channel named "
         "in your prompt is your reply target: when the task is done, post your answer there with "
         '`use_slack(action="chat.postMessage", channel_id=…, text=…)` — nothing is waiting on '
         "your return value, so a task without that post is invisible to the user. The prompt also "

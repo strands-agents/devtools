@@ -113,6 +113,10 @@ SLACK_ALLOWED_USERS = "STRANDLY_SLACK_ALLOWED_USERS"  # comma-separated Slack us
 # The Slack-stack Lambdas read the same id from the Slack secret's ``home_channel`` key.
 SLACK_HOME_CHANNEL_ENABLED = "STRANDLY_SLACK_HOME_CHANNEL_ENABLED"
 SLACK_HOME_CHANNEL = "STRANDLY_SLACK_HOME_CHANNEL"
+# Slack channels whose members may all tag the agent (comma-separated ``C…``/``G…`` ids). The agent
+# reads it to reply in those channels' threads; the ingress reads the Slack secret's
+# ``allowed_channels`` key. Unset ⇒ none.
+SLACK_ALLOWED_CHANNELS = "STRANDLY_SLACK_ALLOWED_CHANNELS"
 _SLACK_CHANNEL_ID_RE = re.compile(r"^[CG][A-Z0-9]{2,}$")
 
 
@@ -125,6 +129,12 @@ def slack_channel_id(raw: object) -> str | None:
     """A well-formed public/private Slack channel id (``C…``/``G…``), else ``None``."""
     value = raw.strip() if isinstance(raw, str) else ""
     return value if _SLACK_CHANNEL_ID_RE.match(value) else None
+
+
+def slack_channel_ids(raw: object) -> frozenset[str]:
+    """The well-formed channel ids in a comma-separated list; malformed entries are dropped."""
+    parts = raw.split(",") if isinstance(raw, str) else []
+    return frozenset(filter(None, (slack_channel_id(part) for part in parts)))
 
 # Independent GitHub write-audit (ops/lambdas/mention_poller/audit.py): an out-of-band scheduled job that asks
 # GitHub directly what our token's account actually did, and flags any write outside the
@@ -205,6 +215,7 @@ class SlackSettings:
     allowed_users: tuple[str, ...] = ()
     home_channel: str | None = None
     home_channel_enabled: bool = False
+    allowed_channels: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -386,6 +397,7 @@ class Config:
             allowed_users=users,
             home_channel=self.slack_home_channel,
             home_channel_enabled=home_channel_enabled(self.get(SLACK_HOME_CHANNEL_ENABLED)),
+            allowed_channels=slack_channel_ids(self.get(SLACK_ALLOWED_CHANNELS)),
         )
 
     @property

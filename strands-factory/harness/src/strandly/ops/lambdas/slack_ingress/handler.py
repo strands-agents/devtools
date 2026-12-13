@@ -1,4 +1,4 @@
-"""Slack ingress: the push-based Slack trigger for DMs and the team's home channel.
+"""Slack ingress: the push-based Slack trigger for DMs, the team's home channel and allow-listed channels.
 
 ``POST /slack/events`` reaches this Lambda, which dispatches the agent runtime fire-and-forget the
 way the GitHub poller does. Per request: verify the Slack signature (HMAC over
@@ -12,10 +12,13 @@ with ``eyes`` once it is accepted. It always answers 200, and a rejected dispatc
 dedup record so the next message retries.
 
 The home channel is handled only with the operator's enable flag, bot token and ``home_channel``
-set, and only for messages that @-mention Strandly (thread replies included); messages starting
-with ``//`` or addressed to someone else are ignored. Threads there are team-memory sessions, and a
-tagged reply in a notification's thread gets that notification's thread link
-(``strandly.ops.slack``) as context. The signing secret lives only in this Lambda's own secret
+set, and the channels in the secret's ``allowed_channels`` with the bot token; in either, only
+messages that @-mention Strandly (thread replies included) are handled, and messages starting with
+``//`` or addressed to someone else are ignored. In an allow-listed channel any member of this
+workspace is admitted without individual access. Channel threads are team-memory sessions. A tagged
+reply in a thread (DM or channel) gets the thread's earlier messages as quoted background
+(``thread_context``), and one in a notification's thread gets that notification's thread link
+(``strandly.ops.slack``). The signing secret lives only in this Lambda's own secret
 (``STRANDLY_SLACK_SECRETS_ARN``), never in the runtime's config. See docs/deploy.md.
 """
 
@@ -35,12 +38,17 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from strandly.core.config import SLACK_HOME_CHANNEL_ENABLED, home_channel_enabled, slack_channel_id
+from strandly.core.config import (
+    SLACK_HOME_CHANNEL_ENABLED,
+    home_channel_enabled,
+    slack_channel_id,
+    slack_channel_ids,
+)
 from strandly.core.context import SLACK_CHANNEL_KEY
 from strandly.ops import metrics, people, runtime_client
 from strandly.ops.lambdas import configure_logging
 from strandly.ops.lambdas.mention_poller import dedup
-from strandly.ops.lambdas.slack_ingress import profiles, render
+from strandly.ops.lambdas.slack_ingress import profiles, render, thread_context
 from strandly.ops.lambdas.slack_ingress.profiles import UserProfile
 from strandly.ops.lambdas.slack_ingress.sessions import (
     session_id_for_channel,
@@ -84,13 +92,12 @@ DEDUP_KEY_PREFIX = "slack-"
 USER_NAMES_SECRET_KEY = "user_names"
 # Secret key holding the team's Slack home channel id (``C…``/``G…``); unset ⇒ no home channel.
 HOME_CHANNEL_SECRET_KEY = "home_channel"
+# Secret key holding the channels (comma-separated ids) where every member may tag Strandly.
+ALLOWED_CHANNELS_SECRET_KEY = "allowed_channels"
 # ``channel_type`` of a public / private channel message (``im`` is a DM).
 CHANNEL_TYPES = frozenset({"channel", "group"})
-# A home-channel message starting with this is between humans: Strandly ignores it.
-QUIET_PREFIX = "//"
-# ``conversations.replies`` for the thread root: socket timeout and how much of the root to keep.
-THREAD_ROOT_TIMEOUT_SECONDS = 1.5
-THREAD_ROOT_MAX = 2000
+# A channel message starting with this is between humans: Strandly ignores it.
+QUIET_PREFIX = thread_context.QUIET_PREFIX
 # Start gate for the people-directory lookups of mentioned users, which spend Slack's 3-second ack
 # budget on context: no new lookup starts this long after the first. It cannot cut one in flight.
 MENTION_LOOKUP_BUDGET_SECONDS = 0.5
@@ -170,6 +177,14 @@ def load_secrets(*, now: float | None = None) -> dict[str, str]:
     return data
 
 
+def allowed_channels(secrets: Mapping[str, str]) -> frozenset[str]:
+    """The channels whose members may all tag Strandly: the secret's ``allowed_channels``. Off when empty.
+
+    Needs the bot token, like the home channel: without it nothing could answer there.
+    """
+    return slack_channel_ids(secrets.get(ALLOWED_CHANNELS_SECRET_KEY)) if secrets.get("bot_token") else frozenset()
+
+
 def allowed_users(secrets: dict[str, str]) -> frozenset[str]:
     """The DM allow-list: the secret's ``allowed_users`` key, else the env var. Case-preserved.
 
@@ -237,11 +252,12 @@ def event_iso_ts(event: dict[str, Any], envelope: dict[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class DirectMessage:
-    """Every field of a DM (or home-channel) message the dispatch needs — parsed once, in one place.
+    """Every field of a DM (or channel) message the dispatch needs — parsed once, in one place.
 
     ``origin`` is the thread link of the notification a home-channel reply answers (see
-    ``strandly.ops.slack``); without one, ``thread_root`` is the thread root's text when it is
-    Strandly's own post (filled by :func:`fetch_thread_root`).
+    ``strandly.ops.slack``); ``thread`` holds the thread's earlier messages (filled by
+    :func:`thread_context.fetch`). ``allowed_channel`` marks a channel on the operator's allow-list
+    that is not the home channel; ``user_team`` is the sender's workspace when Slack names it.
     """
 
     user_id: str
@@ -254,12 +270,14 @@ class DirectMessage:
     bot_user_id: str = ""
     channel_type: str = "im"
     app_id: str = ""
-    thread_root: str = ""
+    allowed_channel: bool = False
+    user_team: str = ""
+    thread: thread_context.ThreadContext = thread_context.ThreadContext()
     origin: Mapping[str, str] | None = None
 
     @property
     def in_channel(self) -> bool:
-        """A home-channel message rather than a DM."""
+        """A channel message rather than a DM."""
         return self.channel_type in CHANNEL_TYPES
 
     @property
@@ -292,16 +310,18 @@ def bot_user_id(envelope: Mapping[str, Any]) -> str:
 
 
 def parse_message(
-    envelope: Mapping[str, Any], home_channel: str | None
+    envelope: Mapping[str, Any],
+    home_channel: str | None,
+    allowed_channels: frozenset[str] = frozenset(),
 ) -> DirectMessage | None:
     """The event as a :class:`DirectMessage`, or ``None`` when it isn't one we answer (step 3).
 
     The filter: only ``message`` events, in a DM (``channel_type == "im"``) or in the
-    ``home_channel`` (``channel``/``group``; any other channel is ignored, and with no home channel
-    every channel is). ``subtype`` drops edits/deletes/joins, and ``bot_id`` drops bot posts,
+    ``home_channel`` or one of ``allowed_channels`` (``channel``/``group``; any other channel is
+    ignored). ``subtype`` drops edits/deletes/joins, and ``bot_id`` drops bot posts,
     ours included — without which the bot's ``use_slack`` post would re-trigger this ingress in a
     loop. In the home channel, threads included, only a message that @-mentions Strandly (the
-    envelope's bot user id) is handled; one starting with :data:`QUIET_PREFIX` or opening with an
+    envelope's bot user id) is handled there; one starting with :data:`QUIET_PREFIX` or opening with an
     @-mention of someone else is between humans and ignored. A message with no
     author, channel or ``ts`` can't be authorized or answered, so it is ignored too.
     """
@@ -315,7 +335,7 @@ def parse_message(
     text = str(event.get("text") or "")
     bot_id = bot_user_id(envelope)
     if channel_type in CHANNEL_TYPES:
-        if not home_channel or channel_id != home_channel:
+        if channel_id != home_channel and channel_id not in allowed_channels:
             return None
         if text.lstrip().startswith(QUIET_PREFIX):
             return None
@@ -346,44 +366,9 @@ def parse_message(
         bot_user_id=bot_id,
         channel_type=channel_type,
         app_id=str(envelope.get("api_app_id") or ""),
+        allowed_channel=channel_type in CHANNEL_TYPES and channel_id != home_channel,
+        user_team=str(event.get("user_team") or event.get("team") or ""),
     )
-
-
-def fetch_thread_root(token: str, dm: DirectMessage) -> str:
-    """The thread root's text when it is Strandly's own post (an alarm, a job result), else ``""``.
-
-    One ``conversations.replies`` call (needs ``channels:history`` / ``groups:history``), bounded
-    by :data:`THREAD_ROOT_TIMEOUT_SECONDS`. Never raises: without the root the run still has its
-    own session history.
-    """
-    if not token or not dm.in_channel or not dm.is_thread_reply:
-        return ""
-    try:
-        payload = profiles._slack_get(
-            "conversations.replies",
-            {"channel": dm.channel_id, "ts": dm.thread_ts, "limit": "1", "inclusive": "true"},
-            token,
-            timeout=THREAD_ROOT_TIMEOUT_SECONDS,
-        )
-    except Exception:  # noqa: BLE001 — context, not control flow
-        logger.warning("slack ingress: conversations.replies transport failure; no retry")
-        return ""
-    if not payload.get("ok"):
-        logger.warning("slack ingress: conversations.replies: %s", slack_error_message(payload))
-        return ""
-    messages = payload.get("messages")
-    root = messages[0] if isinstance(messages, list) and messages else None
-    if not isinstance(root, dict) or root.get("ts") != dm.thread_ts:
-        return ""
-    ours = (dm.bot_user_id and root.get("user") == dm.bot_user_id) or (
-        dm.app_id and root.get("app_id") == dm.app_id
-    )
-    if not ours:
-        return ""
-    text = str(root.get("text") or "").strip()
-    if len(text) > THREAD_ROOT_MAX:
-        text = text[:THREAD_ROOT_MAX] + "... (truncated)"
-    return text
 
 
 def mentioned_ids(dm: DirectMessage) -> list[str]:
@@ -476,7 +461,7 @@ def build_prompt(
     if len(body) > DM_BODY_MAX:
         body = body[:DM_BODY_MAX] + "... (truncated)"
 
-    where = "message in the team's home channel" if dm.in_channel else "DM"
+    where = f"message in {_channel_name(dm)}" if dm.in_channel else "DM"
     opening = f"NEW Slack {where} at {now.strftime('%Y-%m-%dT%H:%M:%SZ')} from {sender.label()}"
     local_time = sender.local_time(now)
     if local_time:
@@ -497,12 +482,7 @@ def build_prompt(
             trigger = dm.origin.get("origin", "")
             lines.append(f"It came from session `{source}`" + (f" ({trigger})." if trigger else "."))
         lines.append("")
-    elif dm.thread_root:
-        lines += [
-            "They replied in the thread under your own earlier post in the channel, which said:",
-            *(f"> {line}" for line in dm.thread_root.splitlines()),
-            "",
-        ]
+    lines += thread_context.render_block(dm.thread, labels)
     if body:
         lines += ["What they said:", body, ""]
     introductions = _mentioned_lines(dm, profiles_by_id, mentioned or {})
@@ -525,7 +505,7 @@ def build_prompt(
     # Only ask for a first-name greeting when we actually resolved one — an instruction the agent
     # cannot follow ("address them by name" with nothing but an id) is worse than no instruction.
     by_name = " and address them by name" if sender.known else ""
-    target = "this thread of the home channel" if dm.in_channel else "the SAME Slack DM"
+    target = f"this thread of {_channel_name(dm)}" if dm.in_channel else "the SAME Slack DM"
     lines += [
         "This is a NEW message. Do NOT dismiss it as a duplicate.",
         f"Reply in {target} when you are done: {_reply_call(dm)}. Nothing else is watching "
@@ -535,8 +515,8 @@ def build_prompt(
     if dm.in_channel:
         lines.append(
             "This is a team conversation: everyone in the channel sees your reply, and several "
-            "people may write in this thread. You see only messages that tag you; others in the "
-            "thread never reach you."
+            "people may write in this thread. Only messages that tag you reach you as requests; "
+            "earlier ones may be quoted above as background."
         )
     return "\n".join(lines)
 
@@ -569,9 +549,16 @@ def _mentioned_lines(
     return lines
 
 
+def _channel_name(dm: DirectMessage) -> str:
+    """Where the message was written, for the prompt."""
+    if not dm.in_channel:
+        return "this DM"
+    return "an allow-listed team channel" if dm.allowed_channel else "the team's home channel"
+
+
 def _ids_line(dm: DirectMessage) -> str:
     """Every id the agent needs to act on this message."""
-    here = "the team's home channel" if dm.in_channel else "this DM"
+    here = _channel_name(dm)
     parts = [f'channel_id="{dm.channel_id}" ({here})', f"their user id {dm.user_id}"]
     if dm.team_id:
         parts.append(f"team {dm.team_id}")
@@ -666,11 +653,14 @@ def process_event(
     """
     event = envelope.get("event") or {}
 
-    # Step 3: only fresh, human DMs and home-channel messages — ``parse_message`` owns the filter and pulls out every
-    # field the prompt is built from (ids, ts, thread, attachments, our own bot id).
-    dm = parse_message(envelope, (slack_channel_id(secrets.get(HOME_CHANNEL_SECRET_KEY))
-         if home_channel_enabled(os.environ.get(SLACK_HOME_CHANNEL_ENABLED)) and secrets.get("bot_token")
-         else None))
+    # Step 3: only fresh, human DMs and home- or allow-listed-channel messages — ``parse_message`` owns the filter and
+    # pulls out every field the prompt is built from (ids, ts, thread, attachments, our own bot id).
+    home = (slack_channel_id(secrets.get(HOME_CHANNEL_SECRET_KEY))
+            if home_channel_enabled(os.environ.get(SLACK_HOME_CHANNEL_ENABLED)) and secrets.get("bot_token")
+            else None)
+    # The home channel keeps individual access even when it is listed.
+    channels = allowed_channels(secrets) - {home}
+    dm = parse_message(envelope, home, channels)
     event_id = envelope.get("event_id") or ""
     if dm is None or not event_id:
         return "ignored"
@@ -678,10 +668,17 @@ def process_event(
     # Step 4: authorize — the static allow-list first (no I/O), then the people directory (one
     # DynamoDB query, fail-closed; also looked up for a static user because it is what tells the
     # prompt WHO they are). Silent no-op for strangers (never reveal the bot exists), fail-closed on
-    # an empty allow-list with no directory.
+    # an empty allow-list with no directory. In an allow-listed channel every member of this
+    # workspace is admitted too, unless the directory holds a row for them that does not admit them.
     directory = people.PeopleDirectory(ddb_client, os.environ.get(PEOPLE_TABLE_ENV))
     person = directory.find_by_slack(dm.user_id)
-    if dm.user_id not in allowed_users(secrets) and not directory.authorizes(person):
+    by_channel = (
+        dm.in_channel
+        and dm.channel_id in channels
+        and dm.user_team in ("", dm.team_id)
+        and (directory.authorizes(person) or (person is None and directory.slack_id_unclaimed(dm.user_id)))
+    )
+    if not by_channel and dm.user_id not in allowed_users(secrets) and not directory.authorizes(person):
         logger.info(
             "slack ingress: unauthorized user %s in %s — ignoring", dm.user_id, dm.channel_id
         )
@@ -733,12 +730,22 @@ def process_event(
         # the DM would never re-fire.
         introduced = directory.introduces(person)
         mentioned = find_mentioned_people(directory, dm)
-        token = secrets.get("bot_token") or ""
-        if dm.is_thread_reply and dm.in_channel:
-            link = read_thread_link(
-                ddb_client, os.environ.get(RUN_LEDGER_TABLE_ENV), dm.channel_id, dm.thread_ts
+        if dm.is_thread_reply:
+            link = (
+                read_thread_link(ddb_client, os.environ.get(RUN_LEDGER_TABLE_ENV), dm.channel_id, dm.thread_ts)
+                if dm.in_channel
+                else None
             )
-            dm = replace(dm, origin=link) if link else replace(dm, thread_root=fetch_thread_root(token, dm))
+            thread = thread_context.fetch(
+                secrets.get("bot_token") or "",
+                dm.channel_id,
+                dm.thread_ts,
+                dm.message_ts,
+                bot_user_id=dm.bot_user_id,
+                app_id=dm.app_id,
+            )
+            # A notification's link already shows its parent post.
+            dm = replace(dm, origin=link, thread=replace(thread, parent=None) if link else thread)
         prompt = build_prompt(
             dm,
             resolve_people(dm, secrets, introduced, mentioned),
