@@ -4,7 +4,8 @@ The harness provides ``shell``, ``read``, ``write``, ``edit``, ``web_fetch`` and
 ``programmatic_tool_caller``. This module adds ``subagent`` (depth 0 only), ``use_github`` (a GitHub
 token), ``use_slack`` (a Slack token and a Slack-triggered run, or the enabled home channel),
 ``schedule``, ``notify_team`` and ``set_session_title`` (depth 0, unscoped, when their backends are
-configured), and the MCP tool providers. ``allowed_tools`` narrows the set for a scoped subagent
+configured), ``sessions`` (any depth with a run ledger; send/cancel at depth 0, unscoped, with the
+schedules service), and the MCP tool providers. ``allowed_tools`` narrows the set for a scoped subagent
 (``constants.SUBAGENT_SCOPABLE_TOOLS``); the read-only MCP lookups stay available.
 """
 
@@ -12,9 +13,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from strandly.core.constants import SUBAGENT_MAX_DEPTH
+from strandly.core.context import is_team_run
 from strandly.tools.subagent import SUBAGENT_TOOL_NAME, make_subagent_tool
 
 logger = logging.getLogger(__name__)
@@ -66,11 +69,9 @@ def build_tools(
     # Slack replies keep their existing DM gate. The explicit operator switch additionally
     # allows shared home notifications; neither a token nor a destination alone enables them.
     home_channel = config.slack_home_channel
-    scheduled = (ctx.session_id or "").startswith("sched-") or str(
-        (ctx.event or {}).get("triggerSource", "")
-    ).startswith("scheduled:")
+    scheduled = is_team_run(ctx)
     # A stored/forged shared-channel context cannot bypass the operator switch, and a scheduled
-    # run never replies in a DM, whatever its payload carries: it posts only to the home channel.
+    # or message-started run never replies in a DM, whatever its payload carries: it posts only to the home channel.
     reply_channel = ctx.slack_channel_id
     if reply_channel and reply_channel != home_channel and (scheduled or not reply_channel.startswith("D")):
         reply_channel = None
@@ -110,8 +111,11 @@ def build_tools(
     # Subagents, only above the depth limit. Children SHARE the parent's sandbox and MCP providers
     # (same session/files, same started clients): a new sandbox is a different, empty workspace,
     # and new MCP clients deadlock the loop (see above).
-    # Scheduled jobs: the top agent only, unscoped, and only where the service is configured. Never
-    # a subagent's (a delegated task must not leave persistent work behind).
+    # Scheduled jobs, and messaging or cancelling sessions: the top agent only, unscoped, and only
+    # where the service (and so its invoker) is configured. Never a subagent's (a delegated task
+    # must not leave persistent work behind).
+    invoker = None
+    actions_repositories: tuple[str, ...] = ()
     if spawn_depth == 0 and allowed_tools is None:
         from strandly.tools.schedule import (
             ENV_ACTIONS_SCHEDULE_REPOSITORIES,
@@ -123,23 +127,28 @@ def build_tools(
 
         settings = schedule_settings(config)
         if settings is not None:
+            from strandly.tools.sessions import remote_invoker
+
+            actions_repositories = tuple(
+                r.strip()
+                for r in (config.get(ENV_ACTIONS_SCHEDULE_REPOSITORIES) or "").split(",")
+                if r.strip()
+            )
+            invoker = partial(remote_invoker, settings)
             tools.append(
                 make_schedule_tool(
                     ctx,
                     lambda: service_from_settings(settings),
                     default_timezone=config.get(ENV_DEFAULT_TIMEZONE) or "UTC",
                     allowed_owners=config.github.allowed_owners or (),
-                    actions_schedule_repositories=tuple(
-                        r.strip()
-                        for r in (config.get(ENV_ACTIONS_SCHEDULE_REPOSITORIES) or "").split(",")
-                        if r.strip()
-                    ),
+                    actions_schedule_repositories=actions_repositories,
                     home_channel=home_channel,
                 )
             )
 
         # Home-channel notifications: the top agent of any non-DM run once the operator switch,
-        # token and channel id are all set. A DM run's private context never reaches the team.
+        # token and channel id are all set. Not from a DM run (a message run into a DM session is a
+        # team run: every session is readable by the team anyway).
         if home_channel and not (ctx.slack_channel_id or "").startswith("D"):
             from strandly.tools.session_title import ledger_table_factory
             from strandly.tools.slack import make_notify_team
@@ -164,6 +173,12 @@ def build_tools(
             from strandly.tools.session_title import ledger_table_factory, make_session_title_tool
 
             tools.append(make_session_title_tool(ctx, ledger_table_factory(config)))
+
+    # Sessions: any agent wherever the run ledger exists; a subagent's reads only (no invoker).
+    if config.run_ledger_enabled and allowed("sessions"):
+        from strandly.tools.sessions import build_sessions_tool
+
+        tools.append(build_sessions_tool(config, invoker, actions_schedule_repositories=actions_repositories))
 
     if spawn_depth < SUBAGENT_MAX_DEPTH and allowed(SUBAGENT_TOOL_NAME):
         tools.append(

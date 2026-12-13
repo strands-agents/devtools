@@ -774,6 +774,7 @@ def schedules_statements(naming: Naming, region: str, account: str) -> list[iam.
             conditions={"StringEquals": {"iam:PassedToService": "scheduler.amazonaws.com"}},
         ),
         iam.PolicyStatement(
+            # The invoker: run_now, plus the sessions tool's messages and cancels.
             sid="ScheduledJobsRunNow",
             actions=["lambda:InvokeFunction"],
             resources=[f"arn:aws:lambda:{region}:{account}:function:{naming.scheduler_function}"],

@@ -157,7 +157,7 @@ An operator can give the team one home channel ([Configure integrations](deploy.
 - Scheduled jobs whose results go to the home channel, and monitoring alarms, use the same title and thread format.
 - Tag the agent (`@` its name) to talk to it there, including inside a notification's thread. It ignores untagged messages, messages that start with `//`, and messages that open by addressing someone else. In a DM, every message still reaches it.
 - When you tag the agent in a notification's thread, it starts with that notification's title, details, and the session it came from. The thread then works like a DM thread: one session, and it answers in the thread.
-- Home-channel threads feed team memory, never personal memory. Runs from a DM cannot post to the home channel.
+- Home-channel threads feed team memory, never personal memory. A person's runs in a DM cannot post to the home channel. A run another session's message starts in a DM session acts as the team: it sees that DM's history, can post to the home channel when it is on, and never replies in the DM ([Work across sessions](#work-across-sessions)).
 
 ## GitHub
 
@@ -263,18 +263,29 @@ The agent can schedule itself. A scheduled run acts as the team: it uses team me
 A run lives at most 8 hours, so the agent never waits inside one. To wait on something outside the sandbox (CI, a pull request review, a deploy, any URL), it arms a **watch** with the `watch` tool and ends its turn. A watch is a short Python check the agent writes. The watcher Lambda runs it every few minutes in the [Monty](https://github.com/pydantic/monty) interpreter, with no model and no sandbox. When the check fires, the watcher starts a new turn in the conversation that armed it, and that turn gets the check's summary. The agent uses this to see its own pull requests through CI and review (`skills/_shared/pr-babysit.md`).
 
 - **What a check can reach.** Only these host functions: `github_get` (REST reads of repositories the deployment manages, with the sandbox's git token), `pr_status` (a compact snapshot of one pull request), `http_get` (HTTPS to public addresses only, no credentials), and `now`. The check runs in a separate `monty` worker process with an empty environment and has no filesystem, environment, network, or process access of its own. Each run is limited to 60 seconds and 30 requests, and its `state` (up to 16 KB) carries over to the next run.
-- **What a wake-up is.** A run in the same session, with the arming run's trigger context: the same Slack thread, person, role, memory scope, and model, replayed as stored (for up to 14 days) without re-checking them. It is marked with `watchId`. It never interrupts a running turn (`queueStrategy: "reject"`); a busy session gets the wake-up on a later tick. It cannot create or change schedules.
+- **What a wake-up is.** A run in the same session, with the arming run's trigger context: the same Slack thread, person, role, memory scope, and model, replayed as stored (for up to 14 days) without re-checking them. It is marked with `watchId`. It never interrupts a running turn (`queueStrategy: "reject"`); a busy session gets the wake-up on a later tick. It cannot create or change schedules, or message or cancel sessions.
 - **GitHub rate limits.** GitHub answers are cached by ETag, and an unchanged answer doesn't count against the limit. A rate-limited check waits until the limit lifts and doesn't count as an error. A watch that reads GitHub needs `STRANDLY_SANDBOX_GIT_TOKEN`; without it the agent can't arm one.
 - **Limits.** A check runs every 60 seconds to 24 hours (default 5 minutes). A watch lasts up to 14 days (default 3) and wakes the conversation up to 50 times (default 10). A conversation can hold 10 active watches and the deployment 200. Three failed checks in a row end the watch and wake the conversation with the error, and an expired watch wakes it once to say so.
 
 The agent arms, tests, lists, and cancels its own watches; a watch belongs to the conversation that armed it.
 
+## Work across sessions
+
+The agent's `sessions` tool lists the team's recent sessions and reads one (an id or a GitHub issue, PR, or discussion URL): its latest run's status and result and its last messages. Any run can do that, including a subagent's, and every session is readable from every run.
+
+The same tool lets the agent message a session through the scheduled invoker, fire and forget. With no session named it starts a new `spawn-<name>-<random>` session with its own runtime session and sandbox, for parallel work; with a session named, the message joins that session's conversation, so a started session can answer the one that messaged it. The run sees the sender's session id on the first line of its prompt, and the prompt says where to post a result; otherwise it stays in the session. If the session is busy the message is refused, unless the agent interrupts, which supersedes the running turn as a new chat message does. The agent can also cancel a session's run and its background tasks, like the portal's Stop. Any session can be messaged, interrupted, or cancelled, including a person's live portal or Slack conversation.
+
+A run a message starts acts as the team, like a scheduled run, with the same limits: it never runs a job now, and team memory, not the person's, applies even in a Slack DM session. Because it acts as the team, only a run that can change schedules can send or cancel. A run a message starts in a Slack DM session sees that DM's history and can post to the home channel when it is on, never to the DM.
+
+Three limits bound how far messages spread. A chain of messages stops after 10 hops. Every message counts toward the other two, whether it starts a new session or goes to an existing one. One turn sends at most 5 messages. And the runs that messages start from one turn share a budget of 20: each message takes half of what is left, and its run spends one of that half and draws its own messages on the rest, so at most 20 runs descend from a turn. A run at the hop limit can still save a once job: its scheduled run starts again at hop 0 with a fresh budget, so only schedule pacing bounds that path. The scheduled jobs kill switch (`STRANDLY_SCHEDULES_ENABLED`) stops new messages; cancel still works.
+
 ## Who can do what
 
-| Action | Portal and CLI | Slack | GitHub | GitHub Actions | Scheduled run |
+| Action | Portal and CLI | Slack | GitHub | GitHub Actions | Scheduled or message-started run |
 |---|---|---|---|---|---|
 | Chat with the agent | Yes | Yes | Yes | Yes | Not applicable |
-| See all sessions | Yes | No | No | No, only its own runs | No |
+| See all sessions | Yes | No, but the agent can read any session | No, but the agent can read any session | No, but the agent can read any session | The agent can read any session |
+| Agent messages or cancels sessions | Yes | Yes | Yes | Opted-in repositories only | Yes, up to 10 hops |
 | Agent writes to GitHub | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only |
 | Agent posts to Slack | No | Reply in thread | No | No, unless home channel is on | Home channel only, when it is on; never a DM |
 | Create schedules | Yes (ACP: with a bound person) | Yes | Yes | Opted-in repositories only | Yes |

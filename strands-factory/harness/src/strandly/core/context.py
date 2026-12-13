@@ -24,8 +24,9 @@ SLACK_USER_KEY = "slackUserId"
 SLACK_THREAD_KEY = "slackThreadTs"
 
 # How the run started (``slack:<user>``, ``github:@<login>``, ``portal:chat``,
-# ``github-actions:<owner>/<repo>/<workflow>``, ``scheduled:<job>[:manual]``), set by every
-# ingress. Read by the ledger and by the ``schedule`` tool's authorization (``tools/schedule.py``).
+# ``github-actions:<owner>/<repo>/<workflow>``, ``scheduled:<job>[:manual]``,
+# ``message:<sender session>``), set by every ingress. Read by the ledger and by the ``schedule``
+# tool's authorization (``tools/schedule.py``).
 TRIGGER_SOURCE_KEY = "triggerSource"
 # The immutable Cognito subject and issuer verified by the dashboard API.
 PORTAL_USER_KEY = "portalUser"
@@ -57,6 +58,12 @@ WATCH_ID_KEY = "watchId"
 # Invocation-state key ``run_turn`` stamps with the CURRENT turn's ``RuntimeContext``: the agent is
 # cached per session, so a tool that depends on who triggered the turn reads it from here.
 RUN_CONTEXT_STATE_KEY = "strandly.run_context"
+# A run another session's message started: its trigger source prefix, its hop count (1 = sent by
+# a run no message started) and the message runs its lineage may still start, all set only by the
+# scheduled invoker (``ops/schedules/messages.py``).
+MESSAGE_TRIGGER_PREFIX = "message:"
+MESSAGE_HOPS_KEY = "messageHops"
+MESSAGE_BUDGET_KEY = "messageBudget"
 
 # Slack channel-id prefix for an IM (a 1:1 direct message). Channel ids are typed by their first
 # letter — ``D`` is a DM, ``C``/``G`` are (multi-person) channels and group DMs. This matters because
@@ -141,6 +148,12 @@ class RunPerson:
         from strandly.ops.people import Person
 
         return Person(self.person_id, self.name, self.role, self.github, self.slack_user_id).introduction()
+
+
+def is_team_run(ctx: RuntimeContext) -> bool:
+    """Whether the run acts as the team rather than a person: a scheduled or a message-started run."""
+    source = str((ctx.event or {}).get(TRIGGER_SOURCE_KEY) or "")
+    return (ctx.session_id or "").startswith("sched-") or source.startswith(("scheduled:", MESSAGE_TRIGGER_PREFIX))
 
 
 def is_direct_invoke_payload(payload: Any) -> bool:
