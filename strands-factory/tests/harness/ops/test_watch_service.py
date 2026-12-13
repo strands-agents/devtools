@@ -400,7 +400,7 @@ def test_a_check_reads_state_calls_the_host_and_answers():
         ("1 / 0", "ZeroDivisionError"),
         ("def f(:\n", "SyntaxError"),
         ("[1]", "None or a dict"),
-        ("{'fire': True, 'state': [1]}", "'state' must be a dict"),
+        ("{'fire': True, 'state': [1]}", "must be a dict"),
         ("{'state': {'x': 'y' * 20000}}", "over"),
         ("open('/etc/passwd').read()", ""),
     ],
@@ -573,8 +573,99 @@ def test_a_wake_up_cannot_rearm_past_the_watch_that_woke_it(svc, clock):
     with pytest.raises(WatchError, match="own conversation"):
         _arm(svc, session_id="other", parent_id=parent.id)
     clock.advance(hours=2)
-    with pytest.raises(WatchError, match="expired"):
+    with pytest.raises(WatchError, match="spent"):
         _arm(svc, parent_id=parent.id)
+
+
+def test_a_wake_up_cannot_rearm_more_wake_ups_than_its_watch_had_left(svc):
+    parent = _arm(svc, max_fires=3).with_changes(fires=2)
+    svc.store.save(parent, expected_version=parent.version)
+    assert _arm(svc, parent_id=parent.id, max_fires=50).max_fires == 1
+    spent = svc.store.get(parent.id).with_changes(fires=3)
+    svc.store.save(spent, expected_version=spent.version)
+    with pytest.raises(WatchError, match="spent"):
+        _arm(svc, parent_id=parent.id)
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["{'n': 10 ** 40}", "{'n': 1e300}", "{'n': 1e-300}", "deep", "{'n': 2.5, 'ok': [1, {'a': None}]}"],
+)
+def test_state_must_fit_dynamodb(state):
+    code = "d = {}\nfor _ in range(40):\n    d = {'x': d}\n{'state': d}" if state == "deep" else "{'state': " + state + "}"
+    result = _run(code)
+    if "ok" in state:
+        assert result.error is None and result.state == {"n": 2.5, "ok": [1, {"a": None}]}
+    else:
+        assert result.error and "can't be kept" in result.error
+
+
+def test_a_huge_error_is_truncated():
+    result = _run("raise ValueError('B' * 500_000)")
+    assert result.error and len(result.error) <= 4_000
+
+
+def test_a_store_refusal_still_advances_the_watch(svc, clock):
+    watch = _arm(svc, interval_seconds=3600)
+    clock.advance(hours=1)
+    real_save = svc.store.save
+    calls = {"n": 0}
+
+    def refuse_once(w: Any, *, expected_version: int) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("ValidationException: item too large")
+        return real_save(w, expected_version=expected_version)
+
+    svc.store.save = refuse_once  # type: ignore[method-assign]
+    run = Script(CheckResult(state={"big": 1}))
+    _tick(svc, run, Launcher())
+    stored = svc.store.get(watch.id)
+    assert stored.errors == 1 and stored.next_check_at == "2030-01-01T14:00:00Z"
+    clock.advance(minutes=1)
+    _tick(svc, Script(), Launcher())  # not due again for an hour
+    assert len(run.seen) == 1
+
+
+def test_a_failed_save_after_a_launch_is_retried_not_relaunched(svc, clock):
+    watch = _arm(svc)
+    clock.advance(seconds=60)
+    _tick(svc, Script(CheckResult(fire=True, summary="x")), Launcher(BUSY))
+    real_save = svc.store.save
+    calls = {"n": 0}
+
+    def flaky(w: Any, *, expected_version: int) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("ProvisionedThroughputExceededException")
+        return real_save(w, expected_version=expected_version)
+
+    svc.store.save = flaky  # type: ignore[method-assign]
+    launch = Launcher()
+    _tick(svc, Script(), launch)
+    svc.store.save = real_save  # type: ignore[method-assign]
+    _tick(svc, Script(), launch)
+    assert len(launch.calls) == 1 and svc.store.get(watch.id).fires == 1
+
+
+def test_a_fire_delivered_after_expiry_is_the_last_one(svc, clock):
+    watch = _arm(svc, expires_at=NOW + timedelta(minutes=5))
+    clock.advance(seconds=60)
+    _tick(svc, Script(CheckResult(fire=True, summary="reviewed")), Launcher(BUSY))
+    clock.advance(minutes=10)
+    launch = Launcher()
+    _tick(svc, Script(), launch)
+    _tick(svc, Script(), launch)
+    assert len(launch.calls) == 1 and "has ended" in launch.calls[0].wake_prompt()
+    assert svc.store.get(watch.id).status == STATUS_DONE
+
+
+def test_leftover_host_calls_are_refused_after_the_check(monkeypatch):
+    monkeypatch.setattr(Host, "_http_sync", lambda self, url, headers: {"status": 200})
+    host = Host(github_token=None, managed_owners=[])
+    _run("None", {}, host)
+    with pytest.raises(RuntimeError, match="finished"):
+        asyncio.run(host.http_get("https://example.com"))
 
 
 class _Runtime:
@@ -613,3 +704,17 @@ def test_the_launcher_maps_runtime_answers(monkeypatch, svc, answer, error, outc
     assert launcher("arn", "us-west-2")(watch) == outcome
     session_id, prompt, extra = fake.calls[0]
     assert session_id == SID and "s" in prompt and extra["queueStrategy"] == "reject"
+
+
+def test_a_slow_drip_response_is_cut_off(monkeypatch):
+    from strandly.ops.watches import host as host_module
+
+    ticks = iter(range(0, 1000, 5))
+    monkeypatch.setattr(host_module.time, "monotonic", lambda: next(ticks))
+
+    class Drip:
+        def read1(self, n: int) -> bytes:
+            return b"x"
+
+    with pytest.raises(RuntimeError, match="longer than"):
+        host_module._read(Drip())

@@ -90,6 +90,40 @@ def parse_iso(text: str) -> datetime:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
+_MAX_DEPTH = 30  # DynamoDB allows 32 levels; the item and its ``state`` attribute take two
+
+
+def state_problem(state: Any) -> str | None:
+    """Why ``state`` can't be kept (JSON, the size cap, DynamoDB's number and depth limits), or ``None``."""
+    from decimal import Context, Decimal, Inexact, Rounded
+
+    dynamo = Context(Emin=-128, Emax=126, prec=38, traps=[Inexact, Rounded])
+
+    def walk(value: Any, depth: int) -> str | None:
+        if depth > _MAX_DEPTH:
+            return f"nested deeper than {_MAX_DEPTH} levels"
+        if isinstance(value, dict):
+            return next((p for v in value.values() if (p := walk(v, depth + 1))), None)
+        if isinstance(value, list):
+            return next((p for v in value if (p := walk(v, depth + 1))), None)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                dynamo.create_decimal(Decimal(str(value)))
+            except ArithmeticError:
+                return f"the number {str(value)[:40]} is outside what DynamoDB stores (38 digits)"
+        return None
+
+    if not isinstance(state, dict):
+        return "it must be a dict"
+    try:
+        text = json.dumps(state, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        return f"it must be JSON ({error})"
+    if len(text) > MAX_STATE_CHARS:
+        return f"it is over {MAX_STATE_CHARS} characters of JSON"
+    return walk(state, 0)
+
+
 def resume_context(event: dict[str, Any] | None) -> dict[str, Any]:
     """The keys of the arming run's payload a wake-up replays (a stream ``mode`` is transport)."""
     event = event if isinstance(event, dict) else {}

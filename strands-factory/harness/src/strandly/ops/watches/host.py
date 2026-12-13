@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
@@ -38,10 +40,19 @@ _PUBLIC_OPENER = urllib.request.build_opener(_HttpsOnlyRedirect)
 
 
 def _read(resp: Any) -> bytes:
-    body = resp.read(MAX_RESPONSE_BYTES + 1)
-    if len(body) > MAX_RESPONSE_BYTES:
-        raise RuntimeError(f"response is larger than {MAX_RESPONSE_BYTES} bytes")
-    return body
+    """The body, within the size cap and :data:`REQUEST_TIMEOUT_SECONDS` in total (a socket
+    timeout alone bounds each read, not a slow drip)."""
+    deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
+    chunks: list[bytes] = []
+    size = 0
+    while chunk := resp.read1(65536):
+        size += len(chunk)
+        if size > MAX_RESPONSE_BYTES:
+            raise RuntimeError(f"response is larger than {MAX_RESPONSE_BYTES} bytes")
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"response took longer than {REQUEST_TIMEOUT_SECONDS}s")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class Host:
@@ -58,6 +69,17 @@ class Host:
         self._owners = {o for o in managed_owners if o}
         self._now = now or (lambda: datetime.now(timezone.utc))
         self.requests = 0
+        # Its own threads: requests a finished check left running can't hold up other checks.
+        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="watch-host")
+        self._closed = False
+
+    def close(self) -> None:
+        """Refuse further calls and abandon any still in flight (the check is over)."""
+        self._closed = True
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    async def _call(self, fn: Callable[..., Any], *args: Any) -> Any:
+        return await asyncio.get_running_loop().run_in_executor(self._pool, fn, *args)
 
     def functions(self) -> dict[str, Any]:
         return {
@@ -68,6 +90,8 @@ class Host:
         }
 
     def _count(self) -> None:
+        if self._closed:
+            raise RuntimeError("the check has finished")
         self.requests += 1
         if self.requests > MAX_REQUESTS:
             raise RuntimeError(f"a check makes at most {MAX_REQUESTS} requests")
@@ -102,7 +126,7 @@ class Host:
         """GET ``https://api.github.com{path}`` (a managed repository's ``/repos/...``) as JSON."""
         url = self._github_url(path, params)
         self._count()
-        return await asyncio.to_thread(self._github_sync, url)
+        return await self._call(self._github_sync, url)
 
     async def _pages(self, path: str) -> list[Any]:
         items: list[Any] = []
@@ -173,7 +197,7 @@ class Host:
             raise ValueError("http_get fetches https:// URLs only")
         clean = {str(k): str(v) for k, v in (headers or {}).items() if str(k).lower() != "authorization"}
         self._count()
-        return await asyncio.to_thread(self._http_sync, url, clean)
+        return await self._call(self._http_sync, url, clean)
 
     def now(self) -> str:
         """The current UTC time as ``YYYY-MM-DDTHH:MM:SSZ``."""

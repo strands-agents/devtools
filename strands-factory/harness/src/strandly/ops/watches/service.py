@@ -34,7 +34,6 @@ from strandly.ops.watches.model import (
     MAX_INTERVAL_SECONDS,
     MAX_LIFETIME,
     MAX_NAME_CHARS,
-    MAX_STATE_CHARS,
     MIN_INTERVAL_SECONDS,
     RETENTION,
     STATUS_CANCELLED,
@@ -44,6 +43,7 @@ from strandly.ops.watches.model import (
     Watch,
     iso,
     parse_iso,
+    state_problem,
     utcnow,
 )
 from strandly.ops.watches.runner import CheckResult, run_check
@@ -130,11 +130,12 @@ class WatchService:
             if parent is None or parent.session_id != session_id:
                 raise WatchError("a wake-up can only re-arm a watch of its own conversation")
             expires = min(expires, parse_iso(parent.expires_at))
-            if expires <= now:
-                raise WatchError("the watch that woke this turn has expired; a person must ask again")
+            max_fires = min(max_fires, parent.max_fires - parent.fires)
+            if expires <= now or max_fires < 1:
+                raise WatchError("the watch that woke this turn is spent; a person must ask again")
         state = state or {}
-        if len(json.dumps(state, default=str)) > MAX_STATE_CHARS:
-            raise WatchError(f"state is over {MAX_STATE_CHARS} characters of JSON")
+        if problem := state_problem(state):
+            raise WatchError(f"state can't be kept: {problem}")
         active = self.store.list_active()
         if len(active) >= MAX_ACTIVE_TOTAL:
             raise WatchError(f"the deployment already has {MAX_ACTIVE_TOTAL} active watches")
@@ -152,7 +153,7 @@ class WatchService:
             created_at=iso(now),
             created_by=created_by,
             next_check_at=iso(now + timedelta(seconds=interval_seconds)),
-            state=json.loads(json.dumps(state, default=str)),
+            state=json.loads(json.dumps(state)),
         )
         self.store.create(watch)
         return watch
@@ -200,7 +201,8 @@ class WatchService:
                 logger.exception("watches: %s failed this tick", watch.id)
                 counts["errors"] += 1
 
-        await asyncio.gather(*(one(w) for w in self.store.list_active()))
+        due_first = sorted(self.store.list_active(), key=lambda w: w.next_check_at)
+        await asyncio.gather(*(one(w) for w in due_first))
         return TickSummary(**counts)
 
     async def _advance(
@@ -239,7 +241,15 @@ class WatchService:
                                        expected_version=watch.version)
         if "pending" in changes:
             counts["queued"] += 1
-        return self.store.save(watch.with_changes(**changes), expected_version=watch.version)
+        try:
+            return self.store.save(watch.with_changes(**changes), expected_version=watch.version)
+        except ConflictError:
+            raise
+        except Exception:  # noqa: BLE001 — an answer the table refuses is the check's error
+            logger.warning("watches: %s's answer could not be stored", watch.id, exc_info=True)
+            stalled = {"next_check_at": changes["next_check_at"], "errors": watch.errors + 1,
+                       "last_check": {"at": iso(now), "outcome": "error", "detail": "its answer could not be stored"}}
+            return self.store.save(watch.with_changes(**stalled), expected_version=watch.version)
 
     async def _deliver(self, watch: Watch, launch: Launch, counts: dict[str, int]) -> Watch:
         now = self._now()
@@ -249,6 +259,8 @@ class WatchService:
         fresh = self.store.get(watch.id)
         if fresh is None or fresh.version != watch.version:
             raise ConflictError(watch.id)  # cancelled (or changed) since the scan
+        if now >= parse_iso(watch.expires_at):
+            watch = watch.with_changes(pending={**(watch.pending or {}), "final": True})
         outcome = await asyncio.get_running_loop().run_in_executor(_LAUNCHES, launch, watch)
         if outcome == BUSY:
             counts["busy"] += 1
@@ -266,7 +278,12 @@ class WatchService:
         if pending.get("final") or fired.fires >= fired.max_fires:
             status = {"expired": STATUS_EXPIRED, "failed": STATUS_FAILED}.get(pending.get("reason", ""), STATUS_DONE)
             fired = self._finished(fired, status)
-        return self.store.save(fired, expected_version=watch.version)
+        try:
+            return self.store.save(fired, expected_version=watch.version)
+        except ConflictError:
+            raise
+        except Exception:  # noqa: BLE001 — one retry, or the next tick would wake the session again
+            return self.store.save(fired, expected_version=watch.version)
 
     def _finished(self, watch: Watch, status: str) -> Watch:
         return watch.with_changes(status=status, ttl=int((self._now() + RETENTION).timestamp()))

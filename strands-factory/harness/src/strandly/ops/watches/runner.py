@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from strandly.ops.watches.host import Host
-from strandly.ops.watches.model import MAX_STATE_CHARS, MAX_SUMMARY_CHARS
+from strandly.ops.watches.model import MAX_SUMMARY_CHARS, state_problem
 
 #: Interpreter time (host calls don't count), memory, and host round trips per check.
 LIMITS = {"max_feed_duration_secs": 10.0, "max_memory": 64 * 1024 * 1024, "max_suspensions": 200}
@@ -72,15 +72,9 @@ def _answer(value: Any) -> CheckResult:
         return CheckResult(error=f"a check must end with None or a dict, not {type(value).__name__}")
     state = value.get("state")
     if state is not None:
-        if not isinstance(state, dict):
-            return CheckResult(error="'state' must be a dict")
-        try:
-            text = json.dumps(state, default=str, allow_nan=False)
-        except (TypeError, ValueError) as error:
-            return CheckResult(error=f"'state' must be JSON: {error}")
-        if len(text) > MAX_STATE_CHARS:
-            return CheckResult(error=f"'state' is over {MAX_STATE_CHARS} characters of JSON")
-        state = json.loads(text)
+        if problem := state_problem(state):
+            return CheckResult(error=f"'state' can't be kept: {problem}")
+        state = json.loads(json.dumps(state))
     return CheckResult(
         fire=value.get("fire") is True,
         done=value.get("done") is True,
@@ -116,7 +110,10 @@ async def run_check(code: str, state: dict[str, Any], host: Host, *, pool: Any =
         result = CheckResult(error=str(error))
     else:
         result = _answer(value)
-    return CheckResult(**{**result.__dict__, "output": output.text(), "requests": host.requests})
+    finally:
+        host.close()
+    short = result.error[:MAX_SUMMARY_CHARS] if result.error else None
+    return CheckResult(**{**result.__dict__, "error": short, "output": output.text(), "requests": host.requests})
 
 
 async def _feed(pool: Any, code: str, state: dict[str, Any], host: Host, output: _Output) -> Any:
