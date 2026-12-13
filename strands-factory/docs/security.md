@@ -16,7 +16,9 @@ Anyone who can put text in front of the agent can try to make it use any token, 
 | AWS | Call Bedrock models and read AgentCore Identity tokens across its account | An injected instruction can use every grant the agent holds |
 | GitHub | Write to the managed repositories, as the bot account | A bad push or a misleading comment in your repositories does the most damage |
 | Slack | Answer DMs, and tags in the optional home channel, in the thread that started the run | Everything it reads is stored with the session, and everything it posts is visible to that conversation |
-| Watches | Run its own check code every few minutes in Monty, outside any run, and wake the conversation that armed it | The check holds no credential itself: the host functions read managed repositories with the sandbox's git token, or public HTTPS, and a wake-up replays the arming run's context but cannot change schedules |
+| Watches | Run its own check code every few minutes in Monty, outside any run, and wake the conversation that armed it | The check holds no credential itself: the host functions read managed repositories with the sandbox's git token, or public HTTPS. A wake-up replays the arming run's context (person, Slack thread, memory scope) but cannot change schedules |
+
+The watcher Lambda loads the config secret, like the other ingress Lambdas, and runs agent-written code in the same process; Monty's isolation is what keeps that code from the agent's token. Write access to the watches table amounts to resuming any session with the trigger context stored for it, so only the agent runtime and the watcher hold it.
 | Sandbox | Run every command the model writes, with open internet egress and, while `sandbox_bedrock_grants` is on, Bedrock access | Builds need `git`, `pip`, and `npm`; agent tests need a model |
 | Portal and CLI | Let any signed-in user read and post into every session and change every schedule | Signed-in users are not isolated from each other ([Portal and CLI users](#portal-and-cli-users)) |
 

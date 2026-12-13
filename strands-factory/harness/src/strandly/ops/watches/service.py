@@ -16,6 +16,7 @@ import logging
 import os
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -59,7 +60,11 @@ MAYBE = "maybe"
 ERROR = "error"
 #: A wake-up the session never took is dropped this long after the watch's expiry.
 DELIVERY_GRACE = timedelta(days=1)
+#: Refused launches in a row (e.g. a model the deployment no longer allows) before giving up.
+MAX_DELIVERY_ERRORS = 10
 _CHECK_CONCURRENCY = 8
+# Launches wait up to the runtime client's read timeout; keep them off the checks' threads.
+_LAUNCHES = ThreadPoolExecutor(max_workers=4, thread_name_prefix="watch-launch")
 
 Launch = Callable[[Watch], str]
 Runner = Callable[[Watch, Host], Awaitable[CheckResult]]
@@ -104,7 +109,10 @@ class WatchService:
         expires_at: datetime | None = None,
         max_fires: int = DEFAULT_MAX_FIRES,
         state: dict[str, Any] | None = None,
+        parent_id: str = "",
     ) -> Watch:
+        """Arm a watch. ``parent_id`` is the watch whose wake-up is arming this one: the new watch
+        cannot outlive it, so a conversation cannot keep waking itself with no person in it."""
         now = self._now()
         if not session_id:
             raise WatchError("this run has no session to wake")
@@ -116,7 +124,14 @@ class WatchService:
             raise WatchError(f"max_fires must be 1-{MAX_FIRES}")
         expires = expires_at or now + DEFAULT_LIFETIME
         if expires <= now or expires > now + MAX_LIFETIME:
-            raise WatchError(f"expires_at must be in the future and at most {MAX_LIFETIME.days} days away")
+            raise WatchError(f"a watch must expire in the future and within {MAX_LIFETIME.days} days")
+        if parent_id:
+            parent = self.store.get(parent_id)
+            if parent is None or parent.session_id != session_id:
+                raise WatchError("a wake-up can only re-arm a watch of its own conversation")
+            expires = min(expires, parse_iso(parent.expires_at))
+            if expires <= now:
+                raise WatchError("the watch that woke this turn has expired; a person must ask again")
         state = state or {}
         if len(json.dumps(state, default=str)) > MAX_STATE_CHARS:
             raise WatchError(f"state is over {MAX_STATE_CHARS} characters of JSON")
@@ -167,14 +182,17 @@ class WatchService:
         counts = {"checked": 0, "queued": 0, "delivered": 0, "busy": 0, "errors": 0}
         gate = asyncio.Semaphore(_CHECK_CONCURRENCY)
 
+        def late() -> bool:
+            return deadline is not None and self._now() >= deadline
+
         async def one(watch: Watch) -> None:
             try:
                 if watch.pending is None:
                     async with gate:
-                        if deadline is not None and self._now() >= deadline:
+                        if late():
                             return
                         watch = await self._advance(watch, run, host_factory, counts)
-                if watch.pending is not None:
+                if watch.pending is not None and not late():
                     await self._deliver(watch, launch, counts)
             except ConflictError:
                 logger.info("watches: %s changed during the tick; left for the next one", watch.id)
@@ -204,6 +222,7 @@ class WatchService:
             errors = watch.errors + 1
             changes.update(errors=errors, last_check={"at": iso(now), "outcome": "error", "detail": result.error[:500]})
             if errors >= MAX_CONSECUTIVE_ERRORS:
+                changes["errors"] = 0
                 changes["pending"] = {"reason": "failed",
                                       "summary": f"The check failed {errors} times in a row. Last error:\n{result.error}"
                                       + (f"\nIts output:\n{result.output}" if result.output else ""),
@@ -227,16 +246,23 @@ class WatchService:
         if now >= parse_iso(watch.expires_at) + DELIVERY_GRACE:
             logger.warning("watches: dropping %s's undelivered wake-up; its session never took it", watch.id)
             return self.store.save(self._finished(watch, STATUS_EXPIRED), expected_version=watch.version)
-        outcome = await asyncio.to_thread(launch, watch)
+        fresh = self.store.get(watch.id)
+        if fresh is None or fresh.version != watch.version:
+            raise ConflictError(watch.id)  # cancelled (or changed) since the scan
+        outcome = await asyncio.get_running_loop().run_in_executor(_LAUNCHES, launch, watch)
         if outcome == BUSY:
             counts["busy"] += 1
             return watch
         if outcome == ERROR:
             counts["errors"] += 1
-            return watch
+            refused = watch.with_changes(errors=watch.errors + 1)
+            if refused.errors >= MAX_DELIVERY_ERRORS:
+                logger.warning("watches: %s's session refused %d launches; giving up", watch.id, refused.errors)
+                refused = self._finished(refused, STATUS_FAILED)
+            return self.store.save(refused, expected_version=watch.version)
         counts["delivered"] += 1
         pending = watch.pending or {}
-        fired = watch.with_changes(fires=watch.fires + 1, pending=None)
+        fired = watch.with_changes(fires=watch.fires + 1, pending=None, errors=0)
         if pending.get("final") or fired.fires >= fired.max_fires:
             status = {"expired": STATUS_EXPIRED, "failed": STATUS_FAILED}.get(pending.get("reason", ""), STATUS_DONE)
             fired = self._finished(fired, status)

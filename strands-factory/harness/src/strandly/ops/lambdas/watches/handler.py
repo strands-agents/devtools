@@ -20,8 +20,9 @@ from strandly.ops.watches.service import WatchService, launcher, run_with, table
 
 logger = logging.getLogger(__name__)
 
-#: Stop starting checks this long before the Lambda's own timeout.
-_DEADLINE_MARGIN = timedelta(seconds=90)
+#: Stop starting checks and launches this long before the Lambda's timeout: one worst-case launch
+#: (the runtime client's 300 s read timeout) plus a check.
+_DEADLINE_MARGIN = timedelta(seconds=390)
 
 
 def lambda_handler(event: Any, context: Any = None) -> dict[str, Any]:  # noqa: ARG001

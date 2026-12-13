@@ -67,8 +67,18 @@ def test_test_runs_once_and_arms_nothing():
 
 def test_a_wake_up_rearms_without_carrying_its_watch_id():
     tool, svc = _tool()
-    _call(tool, event={**EVENT, WATCH_ID_KEY: "w-old"}, action="create", code="None")
-    assert WATCH_ID_KEY not in svc.list_for_session(SID)[0].context
+    _call(tool, action="create", code="None", name="parent")
+    parent = svc.list_for_session(SID)[0]
+    out = _call(tool, event={**EVENT, WATCH_ID_KEY: parent.id}, action="create", code="None", name="child")
+    assert out["status"] == "success"
+    child = next(w for w in svc.list_for_session(SID) if w.name == "child")
+    assert WATCH_ID_KEY not in child.context and child.expires_at <= parent.expires_at
+
+
+def test_a_wake_up_from_an_unknown_watch_cannot_arm():
+    tool, svc = _tool()
+    out = _call(tool, event={**EVENT, WATCH_ID_KEY: "w-gone"}, action="create", code="None")
+    assert out["status"] == "error" and svc.list_for_session(SID) == []
 
 
 def test_list_and_cancel_are_scoped_to_the_turns_session():

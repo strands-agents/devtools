@@ -23,7 +23,16 @@ from strandly.ops.watches.model import (
     resume_context,
 )
 from strandly.ops.watches.runner import CheckResult, run_check
-from strandly.ops.watches.service import ACCEPTED, BUSY, ERROR, WatchError, WatchService
+from strandly.ops.watches.service import (
+    ACCEPTED,
+    BUSY,
+    ERROR,
+    MAX_DELIVERY_ERRORS,
+    MAYBE,
+    WatchError,
+    WatchService,
+    launcher,
+)
 from strandly.ops.watches.store import WatchStore
 
 UTC = timezone.utc
@@ -421,7 +430,7 @@ def test_the_pr_babysit_check_runs_in_monty(monkeypatch):
 
     text = (Path(builtin_skills_dir()) / "_shared" / "pr-babysit.md").read_text()
     code = text.split("```python\n", 1)[1].split("```", 1)[0]
-    code = code.replace("OWNER/REPO", "o/r").replace("NUMBER", "7")
+    code = code.replace("OWNER/REPO", "o/r").replace("NUMBER", "7").replace("YOUR_LOGIN", "strandly-the-agent")
     pages = {
         "/pulls/7": {"state": "open", "merged": False, "draft": False, "head": {"sha": "abc1234"}},
         "/check-runs": {"check_runs": [{"name": "unit", "status": "completed", "conclusion": "failure", "id": 9}]},
@@ -459,7 +468,7 @@ def test_the_watcher_lambda_ticks_with_the_sandbox_token(monkeypatch):
 
     seen: dict[str, Any] = {}
 
-    async def fake_tick(self: WatchService, run: Any, launch: Any, host_factory: Any, *, deadline: Any = None) -> Any:
+    async def fake_tick(self: Any, run: Any, launch: Any, host_factory: Any, *, deadline: Any = None) -> Any:
         host = host_factory()
         seen.update(token=host._token, owners=host._owners, deadline=deadline)
         return service_module.TickSummary(checked=2)
@@ -471,7 +480,136 @@ def test_the_watcher_lambda_ticks_with_the_sandbox_token(monkeypatch):
     monkeypatch.setenv("STRANDLY_GITHUB_TOKEN", "agent-token")
     monkeypatch.setenv("STRANDLY_ALLOWED_OWNERS", "strands-agents")
     monkeypatch.delenv("STRANDLY_SECRETS_ARN", raising=False)
-    monkeypatch.setattr(WatchService, "tick", fake_tick)
+    monkeypatch.setattr(handler.WatchService, "tick", fake_tick)
     context = type("Ctx", (), {"get_remaining_time_in_millis": lambda self: 300_000})()
     assert handler.lambda_handler({}, context)["checked"] == 2
     assert seen["token"] == "sandbox-token" and seen["owners"] == {"strands-agents"} and seen["deadline"]
+
+
+# --- review follow-ups --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("state", ["{'x': float('nan')}", "{'x': float('inf')}", "{(1, 2): 'a'}"])
+def test_state_that_is_not_json_is_a_check_error(state):
+    result = _run("{'state': " + state + "}")
+    assert result.error and "JSON" in result.error
+
+
+def test_only_a_true_fire_fires():
+    assert not _run("{'fire': 'false', 'done': 1}").fire
+    assert not _run("{'fire': 'false', 'done': 1}").done
+
+
+def test_a_non_json_state_counts_toward_the_error_streak(svc, clock):
+    watch = _arm(svc, code="{'state': {'x': float('nan')}}")
+    host = lambda: Host(github_token=None, managed_owners=())  # noqa: E731
+
+    async def real(w: Any, h: Any) -> CheckResult:
+        return await run_check(w.code, w.state, h)
+
+    for _ in range(3):
+        clock.advance(seconds=60)
+        asyncio.run(svc.tick(real, Launcher(), host))
+    assert svc.store.get(watch.id).status == STATUS_FAILED
+
+
+def test_a_maybe_accepted_launch_counts_as_delivered(svc, clock):
+    watch = _arm(svc)
+    clock.advance(seconds=60)
+    launch = Launcher(MAYBE)
+    assert _tick(svc, Script(CheckResult(fire=True, summary="x")), launch).delivered == 1
+    stored = svc.store.get(watch.id)
+    assert stored.fires == 1 and stored.pending is None
+    _tick(svc, Script(), launch)
+    assert len(launch.calls) == 1
+
+
+def test_refused_launches_give_up(svc, clock):
+    watch = _arm(svc)
+    clock.advance(seconds=60)
+    launch = Launcher(*([ERROR] * MAX_DELIVERY_ERRORS))
+    _tick(svc, Script(CheckResult(fire=True, summary="x")), launch)
+    for _ in range(MAX_DELIVERY_ERRORS - 1):
+        _tick(svc, Script(), launch)
+    assert svc.store.get(watch.id).status == STATUS_FAILED
+    _tick(svc, Script(), launch)
+    assert len(launch.calls) == MAX_DELIVERY_ERRORS
+
+
+def test_a_cancel_after_the_scan_stops_the_delivery(svc, clock):
+    watch = _arm(svc)
+    clock.advance(seconds=60)
+    _tick(svc, Script(CheckResult(fire=True, summary="x")), Launcher(BUSY))
+    real_list = svc.store.list_active
+
+    def scan_then_cancel() -> list[Any]:
+        seen = real_list()
+        svc.cancel(watch.id, SID)
+        return seen
+
+    svc.store.list_active = scan_then_cancel  # type: ignore[method-assign]
+    launch = Launcher()
+    _tick(svc, Script(), launch)
+    assert launch.calls == [] and svc.store.get(watch.id).status == STATUS_CANCELLED
+
+
+def test_nothing_starts_after_the_deadline(svc, clock):
+    _arm(svc)
+    clock.advance(seconds=60)
+    _tick(svc, Script(CheckResult(fire=True, summary="x")), Launcher(BUSY))
+    run, launch = Script(CheckResult()), Launcher()
+    _arm(svc)
+    clock.advance(seconds=60)
+    summary = asyncio.run(
+        svc.tick(run, launch, lambda: Host(github_token=None, managed_owners=()), deadline=clock.now)
+    )
+    assert summary.checked == 0 and launch.calls == []
+
+
+def test_a_wake_up_cannot_rearm_past_the_watch_that_woke_it(svc, clock):
+    parent = _arm(svc, expires_at=NOW + timedelta(hours=1))
+    child = _arm(svc, parent_id=parent.id, expires_at=NOW + timedelta(days=3))
+    assert child.expires_at == parent.expires_at
+    with pytest.raises(WatchError, match="own conversation"):
+        _arm(svc, session_id="other", parent_id=parent.id)
+    clock.advance(hours=2)
+    with pytest.raises(WatchError, match="expired"):
+        _arm(svc, parent_id=parent.id)
+
+
+class _Runtime:
+    def __init__(self, answer: Any = None, error: BaseException | None = None) -> None:
+        self.answer, self.error, self.calls = answer, error, []
+
+    def launch_run(self, arn: str, region: str, session_id: str, prompt: str, extra: dict[str, Any]) -> Any:
+        self.calls.append((session_id, prompt, extra))
+        if self.error:
+            raise self.error
+        return self.answer
+
+    @staticmethod
+    def launch_maybe_accepted(error: BaseException) -> bool:
+        return isinstance(error, TimeoutError)
+
+
+@pytest.mark.parametrize(
+    ("answer", "error", "outcome"),
+    [
+        ({"status": "accepted", "taskId": "t"}, None, ACCEPTED),
+        ({"status": "rejected"}, None, BUSY),
+        ({"status": "error", "error": "bad model"}, None, ERROR),
+        ("garbled", None, MAYBE),
+        (None, TimeoutError(), MAYBE),
+        (None, ConnectionRefusedError(), ERROR),
+    ],
+)
+def test_the_launcher_maps_runtime_answers(monkeypatch, svc, answer, error, outcome):
+    from strandly.ops import runtime_client
+
+    fake = _Runtime(answer, error)
+    monkeypatch.setattr(runtime_client, "launch_run", fake.launch_run)
+    monkeypatch.setattr(runtime_client, "launch_maybe_accepted", fake.launch_maybe_accepted)
+    watch = _arm(svc).with_changes(pending={"reason": "fired", "summary": "s"})
+    assert launcher("arn", "us-west-2")(watch) == outcome
+    session_id, prompt, extra = fake.calls[0]
+    assert session_id == SID and "s" in prompt and extra["queueStrategy"] == "reject"

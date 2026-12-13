@@ -17,7 +17,12 @@ from typing import TYPE_CHECKING, Any
 
 from strands import ToolContext, tool
 
-from strandly.core.context import RUN_CONTEXT_STATE_KEY, TRIGGER_SOURCE_KEY, RuntimeContext
+from strandly.core.context import (
+    RUN_CONTEXT_STATE_KEY,
+    TRIGGER_SOURCE_KEY,
+    WATCH_ID_KEY,
+    RuntimeContext,
+)
 from strandly.ops.watches.host import Host
 from strandly.ops.watches.model import (
     DEFAULT_INTERVAL_SECONDS,
@@ -49,12 +54,14 @@ reviews[{id,author,state,submitted_at,commit}], comments[{id,author,created_at}]
 review_comments[{id,author,created_at,path,line,in_reply_to}]}`.
 - `await http_get(url, headers=None)`: public https GET without credentials -> `{status, content_type, text}`.
 - `now()`: the UTC time as an ISO string.
-Its last expression is the answer: `None` keeps waiting; a dict `{"fire": bool, "summary": str, \
-"state": dict, "done": bool}` wakes you with `summary` when `fire`, keeps `state` for the next run, and \
-ends the watch when `done`. Three errors in a row end it and wake you with the error.
+Its last expression is the answer: `None` keeps waiting; a dict `{"fire": True, "summary": str, \
+"state": dict, "done": True}` wakes you with `summary` when `fire`, keeps `state` (JSON, at most 16 KB) \
+for the next run, and ends the watch when `done`. Three errors in a row end it and wake you with the \
+error. The run at `create` counts: its `state` is kept.
 
-Actions: `create` (code, name, every_seconds 60-86400 = 300, expires_in_hours <= 336 = 72, max_fires \
-1-50 = 10, state), `test` (code, state: run once now, arm nothing), `list`, `cancel` (watch_id)."""
+Actions: `create` (code, name, every_seconds 60-86400 (default 300), expires_in_hours up to 336 \
+(default 72), max_fires 1-50 (default 10), state), `test` (code, state: run once now, arm nothing), \
+`list`, `cancel` (watch_id). A wake-up may re-arm, but not past the watch that woke it."""
 
 
 def _result(status: str, text: str) -> dict[str, Any]:
@@ -136,6 +143,9 @@ def make_watch_tool(
                 if not session_id or run_ctx is None:
                     return _result("error", "Not armed: this run has no conversation to wake.")
                 event = run_ctx.event if isinstance(run_ctx.event, dict) else {}
+                hours = float(expires_in_hours)
+                if not 0 < hours <= 336:
+                    return _result("error", "expires_in_hours must be more than 0 and at most 336.")
                 armed = await asyncio.to_thread(
                     service().create,
                     session_id=session_id,
@@ -144,11 +154,17 @@ def make_watch_tool(
                     created_by=str(event.get(TRIGGER_SOURCE_KEY) or "unknown"),
                     name=name,
                     interval_seconds=int(every_seconds),
-                    expires_at=service().now() + timedelta(hours=float(expires_in_hours)),
+                    expires_at=service().now() + timedelta(hours=hours),
                     max_fires=int(max_fires),
                     state=result.state if result.state is not None else dict(state or {}),
+                    parent_id=str(event.get(WATCH_ID_KEY) or ""),
                 )
-                first = "It would fire already: it will wake you on its first scheduled check. " if result.fire else ""
+                first = (
+                    "The first run fired, and its state was kept: it wakes you only if something is still "
+                    "new on a later check. "
+                    if result.fire
+                    else ""
+                )
                 return _result(
                     "success",
                     f"Armed {armed.id} `{armed.name}`: first check {armed.next_check_at}, then every "
@@ -161,7 +177,7 @@ def make_watch_tool(
             if verb == "cancel":
                 done = await asyncio.to_thread(service().cancel, watch_id.strip(), session_id)
                 return _result("success", f"{done.id} is {done.status}.")
-        except WatchError as error:
+        except (WatchError, ValueError, TypeError, OverflowError) as error:
             return _result("error", str(error))
         except Exception:  # noqa: BLE001 — reported to the model, never raised into the turn
             logger.exception("watch %s failed", verb)

@@ -74,13 +74,16 @@ def _answer(value: Any) -> CheckResult:
     if state is not None:
         if not isinstance(state, dict):
             return CheckResult(error="'state' must be a dict")
-        text = json.dumps(state, default=str)
+        try:
+            text = json.dumps(state, default=str, allow_nan=False)
+        except (TypeError, ValueError) as error:
+            return CheckResult(error=f"'state' must be JSON: {error}")
         if len(text) > MAX_STATE_CHARS:
             return CheckResult(error=f"'state' is over {MAX_STATE_CHARS} characters of JSON")
         state = json.loads(text)
     return CheckResult(
-        fire=bool(value.get("fire")),
-        done=bool(value.get("done")),
+        fire=value.get("fire") is True,
+        done=value.get("done") is True,
         summary=str(value.get("summary") or "")[:MAX_SUMMARY_CHARS],
         state=state,
     )

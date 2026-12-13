@@ -15,7 +15,7 @@ background `shell` `sleep 300` as a timer and check on wake.
 
 ```python
 pr = await pr_status("OWNER/REPO", NUMBER)
-me = "strandly-the-agent"  # your own login: your replies don't wake you
+me = "YOUR_LOGIN"  # your GitHub login, so your own replies don't wake you
 items = pr["reviews"] + pr["comments"] + pr["review_comments"]
 seen = state.get("seen", [])
 who = {}

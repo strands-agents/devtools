@@ -66,7 +66,7 @@ def test_the_watcher_runs_one_tick_at_a_time_with_monty(scheduler: Template):
     assert fn["Handler"] == "strandly.ops.lambdas.watches.handler.lambda_handler"
     assert fn["Runtime"] == "python3.12" and fn["Architectures"] == ["arm64"]
     assert fn["ReservedConcurrentExecutions"] == 1
-    assert (fn["Timeout"], fn["MemorySize"]) == (300, 1024)
+    assert (fn["Timeout"], fn["MemorySize"]) == (900, 1024)
     assert fn["Environment"]["Variables"] == {
         "STRANDLY_RUNTIME_ARN": _RUNTIME,
         ENV_TABLE: "example-agent-preview-watches",

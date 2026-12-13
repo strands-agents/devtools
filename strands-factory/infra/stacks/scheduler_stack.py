@@ -20,7 +20,12 @@ from aws_cdk import aws_logs as logs
 from aws_cdk import aws_scheduler as scheduler
 from constructs import Construct
 
-from .common import JOBS_RECONCILE_SCHEDULE, SINGLE_INVOKE_LAMBDA_TIMEOUT_S, Naming
+from .common import (
+    JOBS_RECONCILE_SCHEDULE,
+    POLLER_LAMBDA_TIMEOUT_S,
+    SINGLE_INVOKE_LAMBDA_TIMEOUT_S,
+    Naming,
+)
 from .monty_layer import MONTY_BIN, monty_layer_dir
 
 _DEFAULT_ASSET = Path(__file__).resolve().parents[1] / "build" / "poller"
@@ -242,7 +247,7 @@ class SchedulerStack(Stack):
             handler="strandly.ops.lambdas.watches.handler.lambda_handler",
             code=lambda_.Code.from_asset(str(asset_path)),
             layers=[layer],
-            timeout=Duration.seconds(300),
+            timeout=Duration.seconds(POLLER_LAMBDA_TIMEOUT_S),
             memory_size=1024,
             # One tick at a time; a tick throttled behind a long one is dropped, not queued for
             # hours by Lambda's async retries (the next minute's tick covers it).
