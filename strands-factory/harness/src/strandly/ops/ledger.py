@@ -14,13 +14,14 @@ from datetime import datetime, timezone
 from typing import Any
 
 from strandly.core.config import Config
+from strandly.core.constants import RUN_LEDGER_GSI_PARTITION
 from strandly.ops import metrics
 
 logger = logging.getLogger(__name__)
 
 # Constant partition key for the "recent runs" GSI: every row shares it so the dashboard can Query
 # newest-first (ScanIndexForward=False) instead of scanning. The GSI sort key is ``started_at``.
-GSI_PARTITION_VALUE = "RUN"
+GSI_PARTITION_VALUE = RUN_LEDGER_GSI_PARTITION
 
 # Run statuses. ``cancelled``: superseded by a newer message on its session, or stopped.
 STATUS_RUNNING = "running"

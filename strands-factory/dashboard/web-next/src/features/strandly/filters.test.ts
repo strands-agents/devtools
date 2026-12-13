@@ -14,6 +14,7 @@ import {
   isOwnedBy,
   itemTargets,
   splitItemDraft,
+  searchQuery,
   viewingFor,
 } from "./filters";
 
@@ -246,5 +247,19 @@ describe("filterSessions with an item target", () => {
     expect(filterSessions(rows, "mine", "https://github.com/acme-labs/tool/issues/12", "alice")).toEqual([theirs]);
     expect(filterSessions(rows, "mine", "https://github.com/acme/labs-tool/issues/1", "alice")).toEqual([one]);
     expect(rows.some((r) => isOwnedBy(r.session_id, "acme"))).toBe(false);
+  });
+});
+
+describe("searchQuery", () => {
+  it("searches free text of 3 to 500 characters", () => {
+    expect(searchQuery("  retry loop ")).toBe("retry loop");
+    expect(searchQuery("ab")).toBeNull();
+    expect(searchQuery("x".repeat(501))).toBeNull();
+  });
+
+  it("leaves GitHub URLs and item refs to the jump rows", () => {
+    expect(searchQuery("https://github.com/strands-agents/sdk-python/pull/12")).toBeNull();
+    expect(searchQuery("strands-agents/sdk-python#12")).toBeNull();
+    expect(searchQuery("github.com/strands-agents")).toBeNull();
   });
 });

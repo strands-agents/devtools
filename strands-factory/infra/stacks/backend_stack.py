@@ -32,6 +32,8 @@ from .common import (
     MEMORY_FACTS_STRATEGY,
     MEMORY_PREFERENCES_NAMESPACE_TEMPLATE,
     MEMORY_PREFERENCES_STRATEGY,
+    MEMORY_SUMMARIES_NAMESPACE_TEMPLATE,
+    MEMORY_SUMMARIES_STRATEGY,
     Naming,
 )
 from .runtime_common import bounded_log_group
@@ -43,15 +45,16 @@ _MERGE_SECRET_PAYLOAD_LAMBDA_DIR = (
 
 
 def memory_strategies() -> list[agentcore.CfnMemory.MemoryStrategyProperty]:
-    """The Memory's long-term strategies: semantic facts and user preferences, per actor.
+    """The Memory's long-term strategies: semantic facts and user preferences per actor, and a
+    summary per session.
 
     The transcript writer sends conversation text as ``conversational`` payload items (extraction
     on; a reply's reasoning rides along as a ``blob`` item, which is not extracted) and everything
     else with ``extractionMode=SKIP``, so these strategies only ever see conversation text.
     ``{actorId}`` is ``team`` for team runs and ``slack-user-<UID>`` for a Slack DM
     (``strandly.memory.scopes``), so a DM is extracted into that person's namespaces only.
-    No summary or episodic strategy: recall reads facts and preferences (the team's on every run,
-    plus the person's in a DM); per-session summaries would add records nothing reads.
+    Recall reads facts and preferences (the team's on every run, plus the person's in a DM);
+    session search (``strandly.ops.session_search``) reads the summaries of every actor's sessions.
 
     ``MemoryStrategies`` and ``EventExpiryDuration`` update in place (only ``Name`` and
     ``EncryptionKeyArn`` are create-only), so adding them keeps the resource and its events.
@@ -69,6 +72,16 @@ def memory_strategies() -> list[agentcore.CfnMemory.MemoryStrategyProperty]:
                 name=MEMORY_PREFERENCES_STRATEGY,
                 description="Working preferences of the person in a conversation.",
                 namespaces=[MEMORY_PREFERENCES_NAMESPACE_TEMPLATE],
+            )
+        ),
+        agentcore.CfnMemory.MemoryStrategyProperty(
+            summary_memory_strategy=agentcore.CfnMemory.SummaryMemoryStrategyProperty(
+                name=MEMORY_SUMMARIES_STRATEGY,
+                description="What happened in each session, for session search.",
+                namespaces=[MEMORY_SUMMARIES_NAMESPACE_TEMPLATE],
+                record_expiry_specification=agentcore.CfnMemory.RecordExpirySpecificationProperty(
+                    record_expiry_duration_days=MEMORY_EVENT_EXPIRY_DAYS,  # gone with the transcript
+                ),
             )
         ),
     ]

@@ -262,6 +262,15 @@ export interface SessionSummary {
   title?: string | null;
 }
 
+/** One GET /api/sessions/search match (strandly.ops.session_search): best first. */
+export interface SessionSearchHit {
+  session_id: string;
+  title?: string | null;
+  last_activity?: string | null;
+  /** The matching summary text, or the matching prompt/result line. */
+  snippet: string;
+}
+
 // --- Scheduled jobs (/api/schedules*, ops/lambdas/schedules_api) ----------------------------------
 
 export type ScheduleKind = "once" | "recurring";
@@ -459,6 +468,11 @@ export interface PortalApi {
    * `limit` clips client-side (the route itself serves a fixed recent window, ≤200).
    */
   listSessions(limit?: number): Promise<SessionSummary[]>;
+  /**
+   * Past sessions matching free text (GET /api/sessions/search): Memory session summaries by
+   * meaning, then recent runs by keyword. Rejects with ApiError on a bad query (400).
+   */
+  searchSessions(query: string, limit?: number): Promise<SessionSearchHit[]>;
   /**
    * Set (or, with an empty string, clear) a session's title (PATCH /api/sessions/{id}). Resolves to
    * the title the server stored (normalized, or null when cleared); rejects with ApiError otherwise.

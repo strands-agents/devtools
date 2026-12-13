@@ -170,6 +170,17 @@ export function itemTargets(query: string): ParsedItem[] {
 
 const GITHUB_URL = /https?:\/\/github\.com\/\S+|(?<![\w.-])github\.com\/\S+/i;
 
+/** Search-box text the server searches too (strandly.ops.session_search QUERY_MAX_CHARS caps it). */
+export const SEARCH_MIN_CHARS = 3;
+export const SEARCH_MAX_CHARS = 500;
+
+/** The search-box text to search past sessions with, or null: GitHub URLs and item refs only jump. */
+export function searchQuery(query: string): string | null {
+  const raw = query.trim();
+  if (raw.length < SEARCH_MIN_CHARS || raw.length > SEARCH_MAX_CHARS) return null;
+  return itemTargets(raw).length > 0 || GITHUB_URL.test(raw) ? null : raw;
+}
+
 /**
  * Split a composer draft that contains a GitHub item URL into the item and the rest of the message
  * (the URL removed, whitespace collapsed). The sheet sends the rest as the first message of that

@@ -24,6 +24,7 @@ import type {
   SessionHistoryQuery,
   SessionRun,
   SessionSnapshot,
+  SessionSearchHit,
   SessionSummary,
   StartChatOptions,
   TranscriptionJob,
@@ -34,6 +35,7 @@ import {
   MOCK_HISTORY,
   MOCK_MODEL_PROVIDERS,
   MOCK_SCHEDULE_SKILLS,
+  MOCK_SESSION_SEARCH,
   MOCK_WORK_PRODUCTS,
   mockSchedules,
 } from "./fixtures";
@@ -474,6 +476,16 @@ export class MockApi implements PortalApi {
     }
     const sessions = [...bySession.values()].map((s) => ({ ...s, title: this.titles.get(s.session_id) ?? null }));
     return limit ? sessions.slice(0, limit) : sessions;
+  }
+
+  async searchSessions(query: string, limit?: number): Promise<SessionSearchHit[]> {
+    await delay();
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = MOCK_SESSION_SEARCH.filter((h) => {
+      const text = `${h.session_id} ${h.title ?? ""} ${h.snippet}`.toLowerCase();
+      return words.length > 0 && words.every((w) => text.includes(w));
+    });
+    return limit ? hits.slice(0, limit) : hits;
   }
 
   async renameSession(sessionId: string, title: string): Promise<string | null> {

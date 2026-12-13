@@ -64,6 +64,7 @@ Launch = Callable[[str, str], Awaitable[dict[str, Any]]]  # (session, prompt) ->
 Poll = Callable[[str, str], Awaitable[dict[str, Any]]]  # (session, task_id) -> run status
 RecentSessions = Callable[[int], Awaitable[list[dict[str, Any]]]]
 SessionDetail = Callable[[str], Awaitable[dict[str, Any] | None]]  # raw API detail, None = never ran
+SearchSessions = Callable[[str, int], Awaitable[list[dict[str, Any]]]]  # (query, limit) -> matches
 
 
 def _annotations(*, read_only: bool) -> ToolAnnotations:
@@ -122,11 +123,12 @@ def build_server(
     poll: Poll,
     recent_sessions: RecentSessions | None = None,
     session_detail: SessionDetail | None = None,
+    search_sessions: SearchSessions | None = None,
 ) -> Any:
     """The two tools over the given transport callables.
 
-    ``recent_sessions``/``session_detail`` are ``None`` on a transport that cannot read the dashboard
-    API; ``session`` then answers from the runs this process launched, or says it cannot.
+    ``recent_sessions``/``session_detail``/``search_sessions`` are ``None`` on a transport that
+    cannot read the dashboard API; ``session`` then answers from the runs this process launched, or says it cannot.
     """
     label = os.environ.get("STRANDLY_MCP_DEPLOYMENT_LABEL", "configured deployment")
     repositories = os.environ.get("STRANDLY_MCP_REPOSITORIES", "not declared; ask the operator")
@@ -204,7 +206,9 @@ def build_server(
             "texts clipped; tool calls and results are left out unless `include_tools=true`) plus "
             "`latest_run`, the status/result of its newest run. Use it to collect "
             "the result of `ask(wait=false)`, and to see what Strandly already did on an issue or "
-            "PR before asking about it. A thread nothing has run on returns `exists: false`."
+            "PR before asking about it. A thread nothing has run on returns `exists: false`. With "
+            "`query` instead of `id`: the past threads where that happened (\"when did we fix X?\"), "
+            "best first, each with its title, last activity and a matching line."
         ),
         annotations=_annotations(read_only=True),
     )
@@ -213,7 +217,7 @@ def build_server(
             str | None,
             Field(description="A thread id or GitHub item URL. Omit to list recent threads."),
         ] = None,
-        limit: Annotated[int, Field(description="Max threads to list (no `id` only).")] = 20,
+        limit: Annotated[int, Field(description="Max threads to list or find (no `id` only).")] = 20,
         include_tools: Annotated[
             bool,
             Field(
@@ -223,7 +227,19 @@ def build_server(
                 )
             ),
         ] = False,
+        query: Annotated[
+            str | None,
+            Field(description="Search past threads by what happened in them (instead of `id`)."),
+        ] = None,
     ) -> str:
+        if query is not None and query.strip():
+            if id is not None and id.strip():
+                return "[error] pass `id` or `query`, not both"
+            if search_sessions is None:
+                return NOT_ON_AGENTCORE.format(what="searching sessions")
+            hits = await _transport(search_sessions(query.strip(), limit))
+            keys = ("title", "last_activity", "snippet")
+            return json.dumps([{"session": h.get("session_id"), **{k: h.get(k) for k in keys}} for h in hits])
         if id is None or not id.strip():
             if recent_sessions is None:
                 return NOT_ON_AGENTCORE.format(what="listing sessions")
@@ -289,12 +305,16 @@ def build_dashboard_proxy_server(client: DashboardClient) -> Any:
     async def session_detail(session_id: str) -> dict[str, Any] | None:
         return await asyncio.to_thread(client.session, session_id)
 
+    async def search_sessions(query: str, limit: int) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(client.search, query, limit)
+
     return build_server(
         collect=collect,
         launch=launch,
         poll=poll,
         recent_sessions=recent_sessions,
         session_detail=session_detail,
+        search_sessions=search_sessions,
     )
 
 

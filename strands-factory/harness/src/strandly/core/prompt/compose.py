@@ -259,8 +259,9 @@ _CAPABILITY_BLOCKS: list[tuple[str, str]] = [
     ),
     (
         "sessions",
-        "**Sessions** (`sessions` tool) — list and read any Strandly session, message one, or cancel "
-        "its run. `send` with no `session_id` starts a sibling: its own runtime session and an empty "
+        "**Sessions** (`sessions` tool) — list, search and read any Strandly session, message one, "
+        "or cancel its run. Use `search_memory` for facts, `sessions(action=\"search\")` to find "
+        "which session we did something in and what happened there. `send` with no `session_id` starts a sibling: its own runtime session and an empty "
         "sandbox of its own, outliving this turn. Use it for long or parallel work you don't need "
         "back now; use `subagent` when you do. It sees only your prompt, none of your files: hand "
         "work over via git branches or GitHub, and say where to post results. Replies arrive as new "

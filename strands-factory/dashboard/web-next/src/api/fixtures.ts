@@ -7,7 +7,7 @@
  * `strands-agents/harness-sdk`, plus `tools` / `samples` and the `strands-labs` org.
  */
 import type { WorkProduct } from "../types/workProduct";
-import type { Schedule } from "./types";
+import type { Schedule, SessionSearchHit } from "./types";
 
 function iso(minutesAgo: number): string {
   return new Date(Date.now() - minutesAgo * 60_000).toISOString();
@@ -250,6 +250,22 @@ export const MOCK_HISTORY: WorkProduct[] = [
     github_review_id: "PRR_kwABC123",
     curated_by: "example-maintainer",
     tldr: "Initial review posted; author addressed the backoff bug in a follow-up commit.",
+  },
+];
+
+// Session search matches (GET /api/sessions/search): a summary match, then a keyword match.
+export const MOCK_SESSION_SEARCH: SessionSearchHit[] = [
+  {
+    session_id: REVIEW_1.session_id,
+    title: "Bedrock retry backoff",
+    last_activity: iso(18),
+    snippet: "We reviewed the retry backoff fix: the backoff overflowed on the 10th attempt and Bedrock 429s hung the turn.",
+  },
+  {
+    session_id: "portal-example-maintainer-20260101-0123abcd",
+    title: null,
+    last_activity: iso(2880),
+    snippet: "…why does the Bedrock retry loop spin after a throttle?",
   },
 ];
 

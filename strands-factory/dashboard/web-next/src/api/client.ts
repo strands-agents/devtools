@@ -22,6 +22,7 @@ import type {
   ScheduleSpec,
   SessionHistoryQuery,
   SessionSnapshot,
+  SessionSearchHit,
   SessionSummary,
   StartChatOptions,
   TranscriptionJob,
@@ -229,6 +230,13 @@ export class LiveApi implements PortalApi {
     const res = await this.req<{ sessions: SessionSummary[] }>(`/api/sessions`);
     const sessions = res.sessions ?? [];
     return limit ? sessions.slice(0, limit) : sessions;
+  }
+
+  async searchSessions(query: string, limit?: number): Promise<SessionSearchHit[]> {
+    const params = new URLSearchParams({ q: query });
+    if (limit) params.set("limit", String(limit));
+    const res = await this.req<{ sessions: SessionSearchHit[] }>(`/api/sessions/search?${params}`);
+    return res.sessions ?? [];
   }
 
   // --- Scheduled jobs (/api/schedules*) -----------------------------------------------------------

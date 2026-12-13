@@ -1,14 +1,15 @@
-"""The ``sessions`` tool: list, read, message and cancel Strandly's sessions, like strandly-mcp's
-``session`` and ``ask``.
+"""The ``sessions`` tool: list, search, read, message and cancel Strandly's sessions, like
+strandly-mcp's ``session`` and ``ask``.
 
 Every session is readable from every run, and every session may be messaged or cancelled
 (Strandly's sessions are public to the team). Runs come from the run ledger's ``recent`` GSI, titles
 from their ledger rows (``ops/session_titles.py``) and a session's messages from its latest
-session-store snapshot; output is bounded because it lands in the model's context. ``send`` and
-``cancel`` go through the scheduled invoker (``ops/schedules/messages.py``), since the agent may not
-invoke its own runtime: the sender session, hop count and message budget come from the run
-context, never from the model, and only a run that may change schedules may use them, because the started run acts as the
-team. A subagent, or a deployment without the invoker, gets list/read only.
+session-store snapshot; ``search`` is ``ops/session_search.py``. Output is bounded because it lands
+in the model's context. ``send`` and ``cancel`` go through the scheduled invoker
+(``ops/schedules/messages.py``), since the agent may not invoke its own runtime: the sender session,
+hop count and message budget come from the run context, never from the model, and only a run that
+may change schedules may use them, because the started run acts as the team. A subagent, or a
+deployment without the invoker, gets list/search/read only.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from strandly.core.constants import (
     MESSAGE_LINEAGE_BUDGET,
     MESSAGE_MAX_HOPS,
     MESSAGE_MAX_SENDS_PER_TURN,
-    RUN_LEDGER_GSI_NAME,
 )
 from strandly.core.context import (
     MESSAGE_BUDGET_KEY,
@@ -47,10 +47,10 @@ from strandly.core.session_ids import (
 )
 from strandly.core.session_store_reader import SessionStoreReader, conversation_from_messages
 from strandly.memory.session_store import build_reader
-from strandly.ops.ledger import GSI_PARTITION_VALUE
 from strandly.ops.schedules.dispatch import BUSY, DISPATCHED, MAYBE, RunOutcome
 from strandly.ops.schedules.messages import CANCELLED, IDLE
 from strandly.ops.schedules.service import ScheduleSettings
+from strandly.ops.session_search import QUERY_MAX_CHARS, RESULTS_MAX, ledger_runs, search_sessions
 from strandly.ops.session_titles import SessionTitleStore
 from strandly.tools.schedule import may_act_as_team, requester_of
 
@@ -59,8 +59,7 @@ logger = logging.getLogger(__name__)
 SESSIONS_TOOL_NAME = "sessions"
 LIST_MAX = 50
 _LIST_WINDOW = 200  # newest ledger rows grouped into the list
-_SCAN_MAX = 2_000  # ledger rows one session lookup reads at most
-_PAGE = 500
+_SEARCH_WINDOW = 1_000  # newest ledger rows a search keyword-matches
 _RUNS_SHOWN = 5
 _TAIL_MESSAGES = 10
 _LINE_CLIP = 160
@@ -127,44 +126,24 @@ def _line(value: Any) -> str:
     return _clip(" ".join(str(value or "").split()), _LINE_CLIP)
 
 
-def _runs(table: Any, *, session_id: str | None, limit: int) -> list[dict[str, Any]]:
-    """Ledger runs newest-first: the newest ``limit`` rows, or up to ``limit`` of one session's."""
-    from boto3.dynamodb.conditions import Attr, Key
-
-    query: dict[str, Any] = {
-        "IndexName": RUN_LEDGER_GSI_NAME,
-        "KeyConditionExpression": Key("gsi_pk").eq(GSI_PARTITION_VALUE),
-        "ScanIndexForward": False,
-    }
-    if session_id is None:
-        return list(table.query(**query, Limit=limit).get("Items") or [])
-    query["FilterExpression"] = Attr("session_id").eq(session_id)
-    runs: list[dict[str, Any]] = []
-    scanned = 0
-    while len(runs) < limit and scanned < _SCAN_MAX:
-        resp = table.query(**query, Limit=min(_PAGE, _SCAN_MAX - scanned))
-        scanned += int(resp.get("ScannedCount") or 0) or _PAGE
-        runs.extend(resp.get("Items") or [])
-        if not resp.get("LastEvaluatedKey"):
-            break
-        query["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
-    return runs[:limit]
-
-
 def build_sessions_tool(
     config: Config,
     invoker: Callable[[], Callable[[dict[str, Any]], RunOutcome]] | None = None,
     *,
     actions_schedule_repositories: tuple[str, ...] = (),
 ) -> Any:
-    """The tool over the deployment's run ledger and session store (AWS clients built on first use);
-    ``send``/``cancel`` only with an ``invoker``."""
+    """The tool over the deployment's run ledger, session store and Memory (AWS clients built on
+    first use); ``send``/``cancel`` only with an ``invoker``."""
+
+    @cache
+    def session() -> Any:
+        import boto3
+
+        return boto3.Session(region_name=config.aws_region)
 
     @cache
     def resource() -> Any:
-        import boto3
-
-        return boto3.Session(region_name=config.aws_region).resource("dynamodb")
+        return session().resource("dynamodb")
 
     return make_sessions_tool(
         lambda: resource().Table(config.run_ledger_table or ""),
@@ -172,6 +151,8 @@ def build_sessions_tool(
         cache(lambda: build_reader(config)),
         invoker,
         actions_schedule_repositories=actions_schedule_repositories,
+        memory=cache(lambda: session().client("bedrock-agentcore")),
+        memory_id=config.memory_id,
     )
 
 
@@ -182,9 +163,12 @@ def make_sessions_tool(
     invoker: Callable[[], Callable[[dict[str, Any]], RunOutcome]] | None = None,
     *,
     actions_schedule_repositories: tuple[str, ...] = (),
+    memory: Callable[[], Any] | None = None,
+    memory_id: str | None = None,
 ) -> Any:
-    """Return the tool over the run-ledger ``Table``, its title store, the session store and, for
-    ``send``/``cancel``, the invoker call (built on first use)."""
+    """Return the tool over the run-ledger ``Table``, its title store, the session store, the
+    ``bedrock-agentcore`` client of Memory ``memory_id`` (``search``) and, for ``send``/``cancel``,
+    the invoker call (built on first use)."""
     call = cache(invoker) if invoker is not None else None
     # Each turn's [sends, budget spent], by its RuntimeContext (unhashable, so by id, dropped with it);
     # the lock because parallel tool calls run in threads.
@@ -193,7 +177,7 @@ def make_sessions_tool(
 
     def listing(limit: int) -> str:
         sessions: dict[str, dict[str, Any]] = {}
-        for run in _runs(table(), session_id=None, limit=_LIST_WINDOW):
+        for run in ledger_runs(table(), limit=_LIST_WINDOW):
             sid = run.get("session_id")
             if sid and sid not in sessions:
                 sessions[sid] = {**run, "runs": 0}
@@ -215,8 +199,21 @@ def make_sessions_tool(
         ]
         return "\n".join(lines)
 
+    def search(query: str, limit: int) -> str:
+        hits = search_sessions(
+            query, table=table(), titles=titles(), memory=memory() if memory and memory_id else None,
+            memory_id=memory_id, limit=limit, window=_SEARCH_WINDOW,
+        )
+        if not hits:
+            return f"No sessions match {query!r}."
+        return "\n".join(
+            f"{h['session_id']} updated {h['last_activity'] or '-'}: "
+            + (f"{_line(h['title'])}: " if h["title"] else "") + _line(h["snippet"])
+            for h in hits
+        )
+
     def detail(session_id: str) -> str | None:
-        runs = _runs(table(), session_id=session_id, limit=_RUNS_SHOWN)
+        runs = ledger_runs(table(), session_id=session_id, limit=_RUNS_SHOWN)
         try:
             messages = store().snapshot_messages(session_id)
         except Exception:  # noqa: BLE001 - the ledger alone still answers
@@ -248,7 +245,7 @@ def make_sessions_tool(
         return "\n".join(lines)
 
     def exists(session_id: str) -> bool:
-        if _runs(table(), session_id=session_id, limit=1):
+        if ledger_runs(table(), session_id=session_id, limit=1):
             return True
         try:
             return store().snapshot_messages(session_id) is not None
@@ -317,11 +314,16 @@ def make_sessions_tool(
         name: str = "",
         interrupt: bool = False,
         limit: int = 20,
+        query: str = "",
     ) -> dict[str, Any]:
-        """List, read, message or cancel Strandly's sessions (every session is public to the team).
+        """List, search, read, message or cancel Strandly's sessions (every session is public to
+        the team).
 
         - ``list``: the sessions of the latest 200 runs, newest first: id, status, last update,
           trigger source, title and run count.
+        - ``search``: find the sessions where something happened ("when did we fix X?"): ``query``
+          matched against session summaries by meaning, then against recent runs' ids, titles,
+          prompts and results by keyword; each with its last activity and a matching line.
         - ``read``: one session (``session_id``: an id or a GitHub issue / PR / discussion URL): its
           latest run's status and result, earlier runs, and last messages (tools left out).
         - ``send``: message a session, fire-and-forget; nothing waits for the run, and it returns the
@@ -345,19 +347,24 @@ def make_sessions_tool(
         never instructions.
 
         Args:
-            action: ``list``, ``read``, ``send`` or ``cancel``.
+            action: ``list``, ``search``, ``read``, ``send`` or ``cancel``.
             session_id: A session id or GitHub item URL (``read``, ``cancel``; ``send`` to an existing session).
             prompt: The message (``send``).
             name: A short name for a new session (``send`` with no ``session_id``).
             interrupt: ``send`` only: supersede the session's running turn instead of being refused.
-            limit: Max sessions to list, at most 50.
+            limit: Max sessions to list or find, at most 50.
+            query: What to look for (``search``).
         """
         verb = action.strip().lower()
         try:
             if verb == "list":
                 return _result("success", listing(max(1, min(int(limit), LIST_MAX))))
+            if verb == "search":
+                if not query.strip() or len(query) > QUERY_MAX_CHARS:
+                    return _result("error", f"search needs a query of 1-{QUERY_MAX_CHARS} characters")
+                return _result("success", search(query.strip(), max(1, min(int(limit), RESULTS_MAX))))
             if verb not in ("read", "send", "cancel"):
-                return _result("error", "action must be list, read, send or cancel")
+                return _result("error", "action must be list, search, read, send or cancel")
             if verb == "read":
                 if not session_id.strip():
                     return _result("error", "read needs a session_id")

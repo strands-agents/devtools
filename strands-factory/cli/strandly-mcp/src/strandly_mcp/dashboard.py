@@ -178,6 +178,11 @@ class DashboardClient:
         """Recent sessions, newest-active first (``GET /api/sessions``)."""
         return list(self._call("GET", "/api/sessions").get("sessions") or [])
 
+    def search(self, query: str, limit: int) -> list[dict[str, Any]]:
+        """Past sessions matching ``query``, best first (``GET /api/sessions/search``)."""
+        resp = self._call("GET", "/api/sessions/search", query={"q": query, "limit": limit})
+        return list(resp.get("sessions") or [])
+
     def session(self, session_id: str) -> dict[str, Any] | None:
         """One session's transcript (``GET /api/sessions/{id}``); ``None`` when nothing ran on it."""
         try:

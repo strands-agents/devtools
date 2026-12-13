@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import threading
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from fake_agentcore import MEMORY_ID, FakeAgentCoreClient
+from fake_ledger import FakeLedger, FakeTitles
 from strandly.core.config import Config
 from strandly.core.context import RUN_CONTEXT_STATE_KEY, RuntimeContext, is_team_run
 from strandly.core.session_ids import canonical_session_id, snapshot_key
@@ -328,46 +331,15 @@ def test_the_invoker_call_outwaits_a_cold_launch_and_is_never_retried(monkeypatc
 # ---- sessions ---------------------------------------------------------------------------------
 
 
-class FakeLedger:
-    """The run ledger's ``recent`` GSI, newest first, honouring a session_id equality filter."""
-
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = sorted(rows, key=lambda r: r["started_at"], reverse=True)
-
-    def query(self, **kw: Any) -> dict[str, Any]:
-        assert kw["IndexName"] == "recent" and kw["ScanIndexForward"] is False
-        start = kw.get("ExclusiveStartKey", {}).get("i", 0)
-        page = self.rows[start:start + kw["Limit"]]
-        want = kw["FilterExpression"].get_expression()["values"][1] if "FilterExpression" in kw else None
-        resp: dict[str, Any] = {
-            "Items": [r for r in page if want is None or r.get("session_id") == want],
-            "ScannedCount": len(page),
-        }
-        if start + kw["Limit"] < len(self.rows):
-            resp["LastEvaluatedKey"] = {"i": start + kw["Limit"]}
-        return resp
-
-
-class FakeTitles:
-    def __init__(self, titles: dict[str, str]) -> None:
-        self.titles_by_key = {f"session-title#{k}": v for k, v in titles.items()}
-
-    def batch_get_item(self, RequestItems: dict[str, Any]) -> dict[str, Any]:  # noqa: N803
-        ((table, req),) = RequestItems.items()
-        found = [{"task_id": k["task_id"], "title": self.titles_by_key[k["task_id"]]}
-                 for k in req["Keys"] if k["task_id"] in self.titles_by_key]
-        return {"Responses": {table: found}}
-
-
 def _row(i: int, session: str, **extra: Any) -> dict[str, Any]:
     started = f"2030-01-01T{23 - i % 24:02d}:{i // 24:02d}:00+00:00"
     return {"task_id": f"t{i}", "session_id": session, "status": "completed", "started_at": started, **extra}
 
 
-def _sessions(tmp_path, rows: list[dict[str, Any]], titles: dict[str, str] | None = None):
+def _sessions(tmp_path, rows: list[dict[str, Any]], titles: dict[str, str] | None = None, **kw: Any):
     store = SessionStoreReader(local_dir=str(tmp_path))
     tool = make_sessions_tool(lambda: FakeLedger(rows), lambda: SessionTitleStore(FakeTitles(titles or {}), "ledger"),
-                              lambda: store)
+                              lambda: store, **kw)
 
     def call(**args: Any) -> tuple[str, str]:
         out = tool(tool_context=SimpleNamespace(invocation_state={}), **args)
@@ -442,6 +414,39 @@ def test_an_unknown_session_says_so(tmp_path):
     assert status == "success" and text == "No session nope (nothing has run there)."
 
 
+def test_search_finds_sessions_by_summary_and_by_keyword(tmp_path):
+    plane = FakeAgentCoreClient()
+    now = datetime(2029, 6, 1, tzinfo=timezone.utc)
+    plane.records.append({"memoryRecordId": "mem-" + "0" * 40, "content": {"text": "We fixed the retry loop"},
+                          "memoryStrategyId": "summaries-0123456789", "namespaces": ["/summaries/team/slack-1"],
+                          "createdAt": now, "timestamp": now})
+    rows = [_row(0, "portal-2", prompt="why does the retry loop spin?"), _row(1, "slack-1", prompt="hi")]
+    call = _sessions(tmp_path, rows, {"slack-1": "Retry bug"}, memory=lambda: plane, memory_id=MEMORY_ID)
+    status, text = call(action="search", query="retry loop")
+    assert status == "success"
+    assert text.splitlines() == [
+        f"slack-1 updated {rows[1]['started_at']}: Retry bug: We fixed the retry loop",
+        f"portal-2 updated {rows[0]['started_at']}: why does the retry loop spin?",
+    ]
+    assert _sessions(tmp_path, rows)(action="search", query="retry loop")[1].startswith("portal-2 ")  # no Memory
+    assert call(action="search", query="nothing here") == ("success", "No sessions match 'nothing here'.")
+
+
+def test_search_keyword_matches_the_newest_thousand_runs(tmp_path):
+    rows = [_row(i, f"s-{i}") for i in range(1_000)]
+    old = _row(1_000, "s-old", prompt="needle", started_at="2000-01-01T00:00:00+00:00")
+    assert _sessions(tmp_path, [*rows, old])(action="search", query="needle") == (
+        "success", "No sessions match 'needle'.")
+    assert _sessions(tmp_path, [*rows[1:], old])(
+        action="search", query="needle")[1].startswith("s-old ")
+
+
+@pytest.mark.parametrize("query", ["", "   ", "x" * 501])
+def test_search_needs_a_bounded_query(tmp_path, query):
+    status, text = _sessions(tmp_path, [])(action="search", query=query)
+    assert status == "error" and "search needs a query" in text
+
+
 def test_a_ledger_failure_is_an_error_not_a_raise(tmp_path):
     tool = make_sessions_tool(lambda: None, lambda: None, lambda: None)  # type: ignore[arg-type,return-value]
     assert tool(tool_context=SimpleNamespace(invocation_state={}))["status"] == "error"
@@ -505,3 +510,17 @@ def test_send_only_for_the_top_unscoped_agent_where_schedules_are_configured(mon
 )
 def test_message_started_and_scheduled_runs_are_team_runs(session, event, team):
     assert is_team_run(RuntimeContext(session_id=session, event=event)) is team
+
+
+def test_the_built_tool_searches_the_deployments_memory(monkeypatch):
+    import boto3
+
+    plane = FakeAgentCoreClient()
+    ledger = FakeLedger([_row(0, "portal-1", prompt="retry loop")])
+    resource = SimpleNamespace(Table=lambda name: ledger, batch_get_item=FakeTitles({}).batch_get_item)
+    monkeypatch.setattr(boto3, "Session", lambda **kw: SimpleNamespace(
+        resource=lambda name: resource, client=lambda name: {"bedrock-agentcore": plane}[name]))
+    tool = _tool({**LEDGER_ENV, "AGENTCORE_MEMORY_ID": MEMORY_ID}, RuntimeContext(session_id="s"))
+    out = tool(tool_context=SimpleNamespace(invocation_state={}), action="search", query="retry loop")
+    assert out["content"][0]["text"].startswith("portal-1 ")
+    assert [p["memoryId"] for op, p in plane.calls if op == "RetrieveMemoryRecords"] == [MEMORY_ID]
