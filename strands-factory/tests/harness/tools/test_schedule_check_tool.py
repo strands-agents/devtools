@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fake_schedules import FakeDynamoDB, FakeScheduler
 
+from fake_schedules import FakeDynamoDB, FakeScheduler
 from strandly.core.config import Config
 from strandly.core.context import RUN_CONTEXT_STATE_KEY, WATCH_ID_KEY, RuntimeContext
 from strandly.ops.schedules.model import ACTS_AS_REQUESTER
@@ -82,9 +82,18 @@ def test_a_check_job_runs_on_a_rate_in_minutes_or_hours(env, when):
     assert status == "error" and "rate(N minutes)" in text
 
 
-def test_a_run_without_a_requester_cannot_arm_one(env):
-    status, text = env.call({"triggerSource": "unknown"}, action="create", name="x", check="None")
-    assert status == "error" and "no verified requester" in text
+@pytest.mark.parametrize(
+    ("event", "session"),
+    [
+        ({"triggerSource": "unknown"}, SID),
+        ({"triggerSource": "message:other-session"}, SID),  # acts as the team
+        ({"triggerSource": "scheduled:nightly-abc123"}, "sched-nightly-abc123-20300101"),
+    ],
+)
+def test_a_run_with_no_person_behind_it_cannot_arm_one(env, event, session):
+    status, text = env.call(event, session=session, action="create", name="x", check="None")
+    assert status == "error" and "never as the team" in text and "sleep" in text
+    assert env.checks() == []
 
 
 def test_a_wake_up_rearms_as_the_requester_of_the_check_that_woke_it(env):
@@ -120,3 +129,14 @@ def test_check_jobs_expire_within_fourteen_days(env):
     later = (NOW + timedelta(days=15)).strftime("%Y-%m-%dT%H:%M")
     status, text = env.call(SLACK, action="create", name="x", check="None", expires_at=later)
     assert status == "error" and "14 days" in text
+
+
+def test_a_wake_up_cancels_only_its_own_conversations_checks(env):
+    env.call(SLACK, action="create", name="mine", check="None")
+    env.call({**SLACK, "sessionId": "other"}, session="other", action="create", name="theirs", check="None")
+    mine = next(j for j in env.checks() if j.name == "mine")
+    theirs = next(j for j in env.checks() if j.name == "theirs")
+    woken = {**SLACK, WATCH_ID_KEY: mine.id}
+    assert env.call(woken, action="delete", job_id=theirs.id)[0] == "error"
+    assert env.call(woken, action="delete", job_id=mine.id) == ("success", f"Cancelled check job {mine.id}.")
+    assert [j.name for j in env.checks()] == ["theirs"]

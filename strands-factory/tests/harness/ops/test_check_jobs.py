@@ -10,10 +10,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
+
 from fake_schedules import FakeDynamoDB, FakeScheduler
 from fake_watches import FakeDynamo
-
-from strandly.core.context import SLACK_CHANNEL_KEY, SLACK_USER_KEY, TRIGGER_SOURCE_KEY, WATCH_ID_KEY
+from strandly.core.context import (
+    SLACK_CHANNEL_KEY,
+    SLACK_USER_KEY,
+    TRIGGER_SOURCE_KEY,
+    WATCH_ID_KEY,
+)
 from strandly.ops.schedules import checks, dispatch
 from strandly.ops.schedules.checks import CheckRequest
 from strandly.ops.schedules.dispatch import RunOutcome
@@ -445,7 +450,7 @@ def test_active_legacy_watches_become_check_jobs_once(env):
     job = env.job("w-0123456789ab")
     assert job.acts_as == ACTS_AS_REQUESTER and job.expression == "rate(2 minutes)"
     assert (job.check.session_id, job.check.context, job.check.state, job.check.fires) == (SID, CONTEXT, {"n": 2}, 1)
-    assert job.created_by == checks.MIGRATION_ACTOR and job.origin["trigger"] == "slack:U1"
+    assert job.created_by == Actor("slack:U1", "agent", "slack") and job.origin["trigger"] == "slack:U1"
     assert env.schedule(job.id) is not None
     assert ddb.items["w-0123456789ab"]["status"] == {"S": "migrated"}
     assert env.service.migrate_legacy_watches(legacy) == []
@@ -520,3 +525,55 @@ def test_the_portal_sees_who_a_check_acts_as_but_not_its_replayed_context(env):
     assert out["check"] == {"code": "None", "session_id": SID, "fires": 0, "max_fires": 10, "errors": 0,
                             "last_check": None, "pending": False, "outcome": None}
     assert "context" not in json.dumps(out) and "check_seq" not in out
+
+
+
+def test_a_migrated_watch_without_a_known_requester_says_so():
+    assert checks.actor_from_context({"triggerSource": "scheduled:x"}) == checks.MIGRATION_ACTOR
+    assert checks.actor_from_context({"triggerSource": "github:@bob", "githubUserId": "42"}).actor == "github:42"
+    assert checks.actor_from_context({"triggerSource": "portal:chat", "personId": "alice"}).actor == "person:alice"
+
+
+def test_an_ended_check_job_is_purged_after_its_retention(env):
+    job = env.arm()
+    env.results = [CheckResult(done=True)]
+    _due(env)
+    env.fire(job.id)
+    env.service.reconcile()
+    assert env.job(job.id) is not None
+    env.clock.advance(days=31)
+    env.service.reconcile()
+    assert env.job(job.id) is None
+    assert env.service.revisions(job.id)[0].action == "purge"
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        ({"fire": True, "limited_until": "2030-01-01T12:00:00"}, "naive"),
+        ({"fire": True, "state": {"n": 10**40}}, "can't be kept"),
+        ({"fire": True, "requests": "lots"}, "answered badly"),
+    ],
+)
+def test_the_invoker_checks_the_runners_answer_again(body, error):
+    result = checks.untrusted_result(body)
+    assert result.error and error in result.error and not result.fire
+
+
+def test_the_runners_answer_is_capped_and_typed():
+    result = checks.untrusted_result({"fire": "yes", "done": 1, "summary": "x" * 10_000})
+    assert result.fire is False and result.done is False and len(result.summary) == 4_000
+
+
+def test_the_launch_budget_is_measured_after_the_check(env):
+    job = env.arm()
+    env.results = [CheckResult(fire=True, summary="x")]
+    _due(env)
+    start = env.clock.now
+
+    def slow(job: Any, config: Any) -> CheckResult:
+        env.clock.advance(seconds=200)
+        return CheckResult(fire=True, summary="x")
+
+    env.service._run_check = slow
+    assert env.fire(job.id, deadline=start + timedelta(seconds=450)) == "pending"

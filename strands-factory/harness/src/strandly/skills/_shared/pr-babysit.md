@@ -10,8 +10,9 @@ what you're waiting on, and stop. Each wake-up is a new turn in this conversatio
 8-hour budget, whatever happened in between: CI finishing, the automated review, a human comment
 days later. One check job per PR; it stays armed across your pushes and ends itself when the PR is
 merged or closed. Only the top-level agent has `schedule`: a subagent that opens a PR returns its
-URL and says it needs babysitting per this file. No `schedule` tool (a local run)? Fall back to a
-background `shell` `sleep 300` as a timer and check on wake.
+URL and says it needs babysitting per this file. No `schedule` tool (a local run), or a run with no
+person behind it (a scheduled or message-started one: a check job acts as a person, never the
+team)? Fall back to a background `shell` `sleep 300` as a timer and check on wake.
 
 ```python
 pr = await pr_status("OWNER/REPO", NUMBER)

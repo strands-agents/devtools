@@ -1123,6 +1123,7 @@ class ScheduleService:
             job, store=self.store, run_check=self._run_check, send=self._send,
             config=self._config_or_load(), now=now, deadline=deadline,
             drop_schedule=self._drop_schedule, count=lambda key: counts.__setitem__(key, counts[key] + 1),
+            clock=self._clock,
         )
         metrics.emit({
             metrics.CHECK_RUNS: counts["ran"], metrics.CHECK_ERRORS: counts["error"],
@@ -1202,9 +1203,18 @@ class ScheduleService:
         (the row is not ``synced``) and it never ran, it runs now, late; otherwise it is settled
         as completed (it ran) or expired (it was scheduled but never ran).
         """
+        if job.check and job.status == STATUS_COMPLETED and job.check.finished_at and (
+            now >= parse_iso(job.check.finished_at) + checks.RETENTION
+        ):
+            # An ended check job is purged after a while: its replayed context goes with it.
+            self.store.delete(job.id, self._revision(job.with_changes(version=job.version + 1), "purge",
+                                                     checks.RECONCILE_ACTOR, now), expected_version=job.version)
+            report.deleted.append(job.id)
+            return job.with_changes(status=STATUS_EXPIRED)
         if job.check and job.status == STATUS_ACTIVE and now >= parse_iso(str(job.expires_at)) + checks.CHECK_DELIVERY_GRACE:
             # Its schedule ended (and deleted itself) without a firing that finished it.
-            if self.store.save_check(job.id, job.check.with_changes(outcome=checks.CHECK_EXPIRED), finish=True):
+            ended = job.check.with_changes(outcome=checks.CHECK_EXPIRED, finished_at=iso(now))
+            if self.store.save_check(job.id, ended, finish=True):
                 report.expired.append(job.id)
             return job.with_changes(status=STATUS_COMPLETED)
         if job.status in (STATUS_ACTIVE, STATUS_PAUSED) and job.is_expired(now):

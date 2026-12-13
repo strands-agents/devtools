@@ -596,6 +596,8 @@ def make_schedule_tool(
         requester = requester_of(current)
         if verb == "create" and check.strip():
             return _create_check(current, requester, name, check, when, expires_at, max_fires, check_state)
+        if verb == "delete" and (current.event or {}).get(WATCH_ID_KEY) and job_id.strip():
+            return _delete_own_check(current, job_id.strip())
         if verb not in READ_ACTIONS | WRITE_ACTIONS:
             return _result(
                 "error", f"unknown action {action!r}: {', '.join(sorted(READ_ACTIONS | WRITE_ACTIONS))}"
@@ -720,8 +722,9 @@ def make_schedule_tool(
                 if not parent.check or parent.check.session_id != (ctx.session_id or ""):
                     return _result("error", "a wake-up can only re-arm a check job of its own conversation")
                 actor, origin = parent.created_by, parent.origin
-            elif actor is None:
-                return _result("error", "this run has no verified requester, so it can't arm a check job.")
+            elif actor is None or requester.origin in ("message", "scheduled") or actor.actor == TEAM_ACTOR_ID:
+                # A check job wakes its conversation as a person, never as the team.
+                return _result("error", NO_CHECK_REQUESTER)
             elif requester.origin == "github-actions" and not actions_schedules_allowed(
                 requester, actions_schedule_repositories
             ):
@@ -767,6 +770,21 @@ def make_schedule_tool(
             f"at most {armed.check.max_fires if armed.check else 0} wake-ups, as {armed.created_by.actor}."
             f"{fired} End your turn now if nothing else is left; the wake-up arrives as a new turn here.",
         )
+
+    def _delete_own_check(ctx: RuntimeContext, job_id: str) -> dict[str, Any]:
+        """A wake-up may cancel a check job of its own conversation (and nothing else)."""
+        try:
+            svc = service()
+            job = svc.get(job_id)
+            if not job.check or job.check.session_id != (ctx.session_id or ""):
+                return _result("error", "a wake-up can only cancel a check job of its own conversation")
+            svc.delete(job.id, job.created_by)
+        except (ValidationError, ForbiddenError, NotFoundError) as e:
+            return _result("error", str(e))
+        except Exception:  # noqa: BLE001 - a service/AWS failure is the tool's answer
+            logger.exception("schedule delete (check) failed")
+            return _result("error", "The schedules service failed; details were logged internally.")
+        return _result("success", f"Cancelled check job {job_id}.")
 
     def _create(
         svc: ScheduleService,
@@ -875,6 +893,13 @@ __all__ = [
     "schedule_settings",
     "service_from_settings",
 ]
+
+
+NO_CHECK_REQUESTER = (
+    "this run has no person behind it (a scheduled or message-started run, or an unverified one), "
+    "and a check job wakes its conversation as the person who armed it, never as the team. To wait "
+    "here, use a background shell `sleep` as a timer instead, or ask the requester to arm it."
+)
 
 
 def _check_minutes(when: str) -> int:

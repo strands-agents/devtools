@@ -57,7 +57,7 @@ def _lambda_client(region: str | None) -> Any:
     from botocore.config import Config as BotoConfig
 
     # One attempt; the read timeout outlives the runner's own timeout.
-    config = BotoConfig(read_timeout=checks.RUNNER_TIMEOUT_SECONDS + 30, retries={"max_attempts": 1})
+    config = BotoConfig(read_timeout=checks.RUNNER_TIMEOUT_SECONDS + 30, retries={"total_max_attempts": 1})
     return boto3.client("lambda", region_name=region, config=config)
 
 

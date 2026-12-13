@@ -334,7 +334,7 @@ export function SchedulePage() {
         {job?.check ? (
           <Group gap="xs">
             <Button size="xs" variant="light" color="red" leftSection={<IconTrash size={14} />} onClick={askDelete} disabled={acting}>
-              Cancel check
+              {job.status === "active" ? "Cancel check" : "Delete"}
             </Button>
           </Group>
         ) : job ? (

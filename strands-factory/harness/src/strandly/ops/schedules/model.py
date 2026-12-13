@@ -203,6 +203,7 @@ class CheckSpec:
     pending: dict[str, Any] | None = None
     last_check: dict[str, Any] | None = None
     outcome: str | None = None
+    finished_at: str | None = None
     seq: int = 0
 
     def to_item(self) -> dict[str, Any]:
@@ -282,12 +283,16 @@ class Job:
     sync_state: str = SYNC_PENDING
     sync_error: str | None = None
     origin: dict[str, str] | None = None
-    acts_as: str = ACTS_AS_TEAM
     check: CheckSpec | None = None
 
     @property
     def is_check(self) -> bool:
         return self.check is not None
+
+    @property
+    def acts_as(self) -> str:
+        """Whose identity its runs carry: a check job's are its arming requester's, never the team's."""
+        return ACTS_AS_REQUESTER if self.check is not None else ACTS_AS_TEAM
 
     @property
     def enabled(self) -> bool:
@@ -447,7 +452,6 @@ class Job:
             sync_state=str(item.get("sync_state") or SYNC_PENDING),
             sync_error=item.get("sync_error") or None,
             origin=dict(item["origin"]) if isinstance(item.get("origin"), dict) else None,
-            acts_as=str(item.get("acts_as") or ACTS_AS_TEAM),
             check=CheckSpec.from_item(item.get("check"), item.get("check_seq")),
         )
 

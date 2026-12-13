@@ -5,8 +5,9 @@ Each firing of its schedule reaches the invoker, which calls :func:`fire_check`:
 
 - a wake-up still pending from an earlier firing (the session was busy) is delivered first;
 - past its expiry, the one ``expired`` wake-up is queued;
-- otherwise the check runs in the check-runner Lambda, and its answer is applied: a fire, three
-  errors in a row, or ``done`` queues a wake-up; a GitHub rate limit just waits.
+- otherwise the check runs in the check-runner Lambda, and its answer is applied: a fire or three
+  errors in a row queue a wake-up, ``done`` alone ends the job quietly, and a GitHub rate limit
+  just waits.
 
 Delivering a wake-up invokes the arming conversation with ``queueStrategy: "reject"`` (a running
 turn is never interrupted) and the arming run's trigger keys, so it runs as that requester. A
@@ -26,7 +27,6 @@ from typing import Any
 from strandly.ops.schedules import dispatch
 from strandly.ops.schedules.dispatch import RunOutcome
 from strandly.ops.schedules.model import (
-    ACTS_AS_REQUESTER,
     CHECK_DELIVERY_GRACE,
     CHECK_DONE,
     CHECK_EXHAUSTED,
@@ -66,6 +66,8 @@ MAX_DELIVERY_ERRORS = 10
 #: A launch waits up to the runtime client's read timeout; with less time left, the wake-up waits
 #: for the next firing.
 LAUNCH_BUDGET = timedelta(seconds=310)
+#: How long an ended check job stays listed (and its replayed context kept) before reconcile purges it.
+RETENTION = timedelta(days=30)
 #: The check-runner Lambda's own timeout (infra mirrors it); the invoker waits a little longer.
 RUNNER_TIMEOUT_SECONDS = 90
 #: A launch claimed this long ago without a recorded outcome is taken as delivered (it may be).
@@ -77,8 +79,10 @@ RunCheck = Callable[[Job, Any], CheckResult]
 Send = Callable[..., RunOutcome]
 
 
-#: Who converted a watch of the retired watcher (its arming requester is still in its context).
+#: Who converted a watch of the retired watcher, when its trigger context names no requester.
 MIGRATION_ACTOR = Actor("system:migrated-watch", SURFACE_SYSTEM, TEAM_ISSUER)
+#: Who purges an ended check job.
+RECONCILE_ACTOR = Actor("system:reconcile", SURFACE_SYSTEM, TEAM_ISSUER)
 
 
 class CheckError(ValueError):
@@ -120,7 +124,8 @@ def new_check_job(
     """Validate ``request`` against the limits and the active ``jobs``, and build its job.
 
     ``parent`` is the check job whose wake-up is arming this one: the new job can neither outlive
-    it nor wake the conversation more often, so a conversation cannot keep waking itself.
+    it nor wake the conversation more times than it had left, so a conversation cannot keep
+    waking itself.
     """
     if not request.session_id:
         raise CheckError("this run has no conversation to wake")
@@ -165,7 +170,6 @@ def new_check_job(
         expires_at=iso(expires),
         sync_state=SYNC_PENDING,
         origin=origin,
-        acts_as=ACTS_AS_REQUESTER,
         check=CheckSpec(
             code=request.code,
             session_id=request.session_id,
@@ -216,8 +220,10 @@ def fire_check(
     deadline: datetime | None,
     drop_schedule: Callable[[str], None],
     count: Callable[[str], None],
+    clock: Callable[[], datetime] | None = None,
 ) -> str:
-    """One firing of a check job's schedule; returns its outcome (never raises for the check)."""
+    """One firing of a check job's schedule; returns its outcome (never raises for the check).
+    ``clock`` re-reads the time after the check, for the launch budget."""
     check = job.check
     assert check is not None
     if check.pending and check.pending.get("claimed_at"):
@@ -225,11 +231,11 @@ def fire_check(
         if now - claimed < _CLAIM_STALE:
             return "delivering"
         # A launch started but its outcome was never written: it may have run, so don't repeat it.
-        return _delivered(job, check, store, drop_schedule, count, maybe=True)
+        return _delivered(job, check, store, drop_schedule, count, now, maybe=True)
     if check.pending is None:
         expires = parse_iso(str(job.expires_at))
         if now >= expires + CHECK_DELIVERY_GRACE:
-            return _finish(job, check, CHECK_EXPIRED, store, drop_schedule)
+            return _finish(job, check, CHECK_EXPIRED, store, drop_schedule, now)
         if now >= expires:
             last = (check.last_check or {}).get("detail") or "no check ran"
             check = check.with_changes(pending={
@@ -250,14 +256,14 @@ def fire_check(
                 count("rate_limited")
             check, ended = apply_result(check, result, now, interval_seconds(job))
             if ended:
-                return _finish(job, check, ended, store, drop_schedule)
+                return _finish(job, check, ended, store, drop_schedule, now)
         saved = store.save_check(job.id, check)
         if saved is None:
             return "changed"
         check = saved
         if check.pending is None:
             return "waiting"
-    if deadline is not None and deadline - now < LAUNCH_BUDGET:
+    if deadline is not None and deadline - (clock() if clock else now) < LAUNCH_BUDGET:
         return "pending"
     return _deliver(job, check, store, send, config, now, drop_schedule, count)
 
@@ -268,7 +274,7 @@ def _deliver(
 ) -> str:
     if now >= parse_iso(str(job.expires_at)) + CHECK_DELIVERY_GRACE:
         logger.warning("checks: %s's wake-up was never taken; giving up", job.id)
-        return _finish(job, check, CHECK_UNDELIVERED, store, drop_schedule)
+        return _finish(job, check, CHECK_UNDELIVERED, store, drop_schedule, now)
     if now >= parse_iso(str(job.expires_at)):
         check = check.with_changes(pending={**(check.pending or {}), "final": True})
     claimed = store.save_check(job.id, check.with_changes(pending={**(check.pending or {}), "claimed_at": iso(now)}))
@@ -283,31 +289,48 @@ def _deliver(
         count("error")
         refused = released.with_changes(errors=released.errors + 1)
         if refused.errors >= MAX_DELIVERY_ERRORS:
-            return _finish(job, refused, CHECK_UNDELIVERED, store, drop_schedule)
+            return _finish(job, refused, CHECK_UNDELIVERED, store, drop_schedule, now)
         return "error" if store.save_check(job.id, refused) else "changed"
-    return _delivered(job, claimed, store, drop_schedule, count)
+    return _delivered(job, claimed, store, drop_schedule, count, now)
 
 
 def _delivered(
     job: Job, check: CheckSpec, store: Any, drop_schedule: Callable[[str], None], count: Callable[[str], None],
-    *, maybe: bool = False,
+    now: datetime, *, maybe: bool = False,
 ) -> str:
     count("woke")
     pending = check.pending or {}
     fired = check.with_changes(fires=check.fires + 1, pending=None, errors=0)
     if pending.get("final") or fired.fires >= fired.max_fires:
         outcome = pending.get("outcome") or (CHECK_EXHAUSTED if fired.fires >= fired.max_fires else CHECK_DONE)
-        return _finish(job, fired, str(outcome), store, drop_schedule)
+        return _finish(job, fired, str(outcome), store, drop_schedule, now)
     if store.save_check(job.id, fired) is None:
         return "changed"
     return "maybe-woke" if maybe else "woke"
 
 
-def _finish(job: Job, check: CheckSpec, outcome: str, store: Any, drop_schedule: Callable[[str], None]) -> str:
-    if store.save_check(job.id, check.with_changes(outcome=outcome), finish=True) is None:
+def _finish(
+    job: Job, check: CheckSpec, outcome: str, store: Any, drop_schedule: Callable[[str], None], now: datetime,
+) -> str:
+    ended = check.with_changes(outcome=outcome, finished_at=iso(now))
+    if store.save_check(job.id, ended, finish=True) is None:
         return "changed"
     drop_schedule(job.id)
     return f"finished-{outcome}"
+
+
+def actor_from_context(context: dict[str, Any]) -> Actor:
+    """Who a legacy watch acts as, from the trigger keys it replays (its record kept no actor)."""
+    source = str(context.get("triggerSource") or "")
+    if source.startswith("slack:") and context.get("slackUserId") and source == f"slack:{context['slackUserId']}":
+        return Actor(source, "agent", "slack")
+    if context.get("personId") and source.startswith(("portal:", "acp:")):
+        return Actor(f"person:{context['personId']}", "agent", "strandly:people")
+    if source.startswith("github:@") and str(context.get("githubUserId") or "").isdigit():
+        return Actor(f"github:{context['githubUserId']}", "agent", "https://github.com")
+    if source.startswith("portal:") and context.get("portalUser"):
+        return Actor(f"portal:{context['portalUser']}", "agent", str(context.get("portalIssuer") or ""))
+    return MIGRATION_ACTOR
 
 
 def job_from_legacy(watch: LegacyWatch, now: datetime) -> Job:
@@ -321,14 +344,13 @@ def job_from_legacy(watch: LegacyWatch, now: datetime) -> Job:
         expression=rate_expression(minutes),
         timezone="UTC",
         prompt="",
-        created_by=MIGRATION_ACTOR,
+        created_by=actor_from_context(watch.context),
         updated_by=MIGRATION_ACTOR,
         created_at=iso(now),
         updated_at=iso(now),
         expires_at=watch.expires_at,
         sync_state=SYNC_PENDING,
         origin={"surface": "watch-migration", "trigger": watch.created_by},
-        acts_as=ACTS_AS_REQUESTER,
         check=CheckSpec(
             code=watch.code,
             session_id=watch.session_id,
@@ -342,11 +364,40 @@ def job_from_legacy(watch: LegacyWatch, now: datetime) -> Job:
     )
 
 
+def untrusted_result(body: dict[str, Any]) -> CheckResult:
+    """The runner's answer, checked again here: the runner is the side that runs untrusted code."""
+    from strandly.ops.watches.model import MAX_SUMMARY_CHARS
+    from strandly.ops.watches.runner import result_from_dict
+
+    try:
+        result = result_from_dict(body)
+    except (TypeError, ValueError) as error:
+        return CheckResult(error=f"the check runner answered badly ({type(error).__name__})")
+    limited = result.limited_until
+    if limited is not None and limited.tzinfo is None:
+        return CheckResult(error="the check runner answered badly (a naive time)")
+    if result.state is not None and (problem := state_problem(result.state)):
+        return CheckResult(error=f"'state' can't be kept: {problem}")
+    try:
+        requests, github_requests = int(result.requests or 0), int(result.github_requests or 0)
+    except (TypeError, ValueError):
+        return CheckResult(error="the check runner answered badly (request counts)")
+    return CheckResult(
+        fire=result.fire is True,
+        done=result.done is True,
+        summary=str(result.summary or "")[:MAX_SUMMARY_CHARS],
+        state=result.state,
+        error=str(result.error)[:MAX_SUMMARY_CHARS] if result.error else None,
+        output=str(result.output or "")[:2_000],
+        requests=requests,
+        github_requests=github_requests,
+        limited_until=limited,
+    )
+
+
 def remote_runner(lambda_client: Any, function_arn: str) -> RunCheck:
     """A :data:`RunCheck` that runs the check in the check-runner Lambda. Its event carries the
     check, its state, the sandbox git token and the managed owners: nothing else reaches it."""
-    from strandly.ops.watches.runner import result_from_dict
-
     def run(job: Job, config: Any) -> CheckResult:
         assert job.check is not None
         event = {
@@ -366,6 +417,6 @@ def remote_runner(lambda_client: Any, function_arn: str) -> RunCheck:
         if resp.get("FunctionError") or not isinstance(body, dict):
             logger.warning("checks: the check runner errored for %s: %r", job.id, body)
             return CheckResult(error="the check runner failed; details are in its log")
-        return result_from_dict(body)
+        return untrusted_result(body)
 
     return run
