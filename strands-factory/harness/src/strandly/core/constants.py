@@ -53,10 +53,10 @@ SUBAGENT_MAX_DEPTH = 1
 # --- the `sessions` tool ---
 # How many session-to-session messages may chain: stops agents messaging each other forever, not cost.
 MESSAGE_MAX_HOPS = 10
-# New sessions one turn may start; messages to existing sessions don't count.
-MESSAGE_MAX_NEW_SESSIONS_PER_TURN = 5
-# New sessions one turn's lineage may start: each takes half its starter's remaining budget, so at most
-# this many descend from a turn by new sessions (a message to an existing one carries it, bounded by hops).
+# Messages one turn may send, to new or existing sessions alike.
+MESSAGE_MAX_SENDS_PER_TURN = 5
+# Message runs one turn's lineage may start: each message takes half its sender's remaining budget and
+# its run spends one of that, so at most this many runs descend from a turn.
 MESSAGE_LINEAGE_BUDGET = 20
 # The action tools a `subagent` call's `tools` list — or a role's `allowed-tools:` frontmatter — may
 # restrict a subagent to. Naming a subset is a real capability gate, not a request: `build_agent`

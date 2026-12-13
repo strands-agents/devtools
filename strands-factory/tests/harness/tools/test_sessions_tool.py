@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,8 +14,10 @@ from strandly.core.config import Config
 from strandly.core.context import RUN_CONTEXT_STATE_KEY, RuntimeContext, is_team_run
 from strandly.core.session_ids import canonical_session_id, snapshot_key
 from strandly.core.session_store_reader import SessionStoreReader
+from strandly.ops.schedules import messages
 from strandly.ops.schedules.dispatch import RunOutcome
 from strandly.ops.session_titles import SessionTitleStore
+from strandly.tools import sessions
 from strandly.tools.sessions import make_sessions_tool, resolve_session_id
 from strandly.tools.toolset import build_tools
 
@@ -118,42 +122,97 @@ def test_send_refuses_past_the_hop_limit_without_calling_the_invoker(hops):
     assert status == "error" and "at most 10 hops" in text and invoker.events == []
 
 
-def test_a_turn_starts_at_most_five_new_sessions_and_messages_existing_ones_freely():
+def test_a_turn_sends_at_most_five_messages_to_new_and_existing_sessions_alike():
     invoker, ctx = Invoker(), _writable()
     tool = _sessions_tool(invoker)
-    assert [_send(invoker, ctx, tool=tool)[0] for _ in range(6)] == ["success"] * 5 + ["error"]
-    assert "at most 5 new sessions" in _send(invoker, ctx, tool=tool)[1]
+    assert [_send(invoker, ctx, tool=tool)[0] for _ in range(4)] == ["success"] * 4
     assert _send(invoker, ctx, tool=tool, session_id="sched-j")[0] == "success"
-    assert len(invoker.events) == 6
+    assert "at most 5 messages" in _send(invoker, ctx, tool=tool, session_id="sched-j")[1]
+    assert "at most 5 messages" in _send(invoker, ctx, tool=tool)[1]
+    assert len(invoker.events) == 5
     assert _send(invoker, _writable(), tool=tool)[0] == "success"  # the next turn counts afresh
 
 
-def test_each_new_session_takes_half_the_remaining_budget():
+def test_each_message_takes_half_the_remaining_budget():
     invoker, ctx = Invoker(), _writable()
     tool = _sessions_tool(invoker)
-    for _ in range(5):
+    for target in ["", "sched-j", "", "sched-j", ""]:
+        _send(invoker, ctx, tool=tool, session_id=target)
+    assert [e["message"]["budget"] for e in invoker.events] == [10, 5, 3, 1, 1]
+
+
+def test_two_sessions_messaging_each_other_start_at_most_the_lineage_budget(monkeypatch):
+    launched: list[tuple[str, dict[str, Any]]] = []
+
+    def launch(config, session_id, text, extra, label):
+        launched.append((session_id, extra))
+        return RunOutcome("dispatched", session_id, task_id="t")
+
+    monkeypatch.setattr(messages.dispatch, "send", launch)
+    tool = _sessions_tool(lambda event: messages.send_message(event["message"], Config(values={})))
+    pr = canonical_session_id("strands-agents/sdk-python", "pr", 12)
+    other = {"sched-j": pr, pr: "sched-j"}
+    runs = [_writable(session_id=pr)]  # a person's turn, then every run a message started
+    while runs and len(launched) <= 100:
+        ctx = runs.pop()
+        for _ in range(5):  # each run answers the other session as often as it may
+            before = len(launched)
+            _send(None, ctx, tool=tool, session_id=other[ctx.session_id])
+            runs += [RuntimeContext(session_id=sid, event=extra) for sid, extra in launched[before:]]
+    assert runs == [] and len(launched) <= 20
+
+
+def test_parallel_sends_in_one_turn_respect_the_cap_and_the_budget(monkeypatch):
+    def slow(ctx: RuntimeContext) -> int:
+        time.sleep(0.01)  # widen the check-then-update window
+        return budget(ctx)
+
+    budget = sessions.message_budget
+    monkeypatch.setattr(sessions, "message_budget", slow)
+    invoker, ctx = Invoker(), _writable()
+    tool, start = _sessions_tool(invoker), threading.Barrier(20)
+
+    def send() -> None:
+        start.wait()
         _send(invoker, ctx, tool=tool)
-    _send(invoker, ctx, tool=tool, session_id="sched-j")
-    assert [e["message"]["budget"] for e in invoker.events] == [10, 5, 3, 1, 1, 0]
+
+    threads = [threading.Thread(target=send) for _ in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(invoker.events) == 5 and sum(e["message"]["budget"] for e in invoker.events) <= 20
+
+
+def test_a_superseded_turn_does_not_reset_the_new_turns_counts():
+    invoker, old, new = Invoker(), _writable(), _writable()
+    tool = _sessions_tool(invoker)
+    _send(invoker, old, tool=tool)
+    assert [_send(invoker, new, tool=tool)[0] for _ in range(4)] == ["success"] * 4
+    assert _send(invoker, old, tool=tool)[0] == "success"  # the old turn's late call counts against its own
+    assert [_send(invoker, new, tool=tool)[0] for _ in range(2)] == ["success", "error"]
+    assert [e["message"]["budget"] for e in invoker.events] == [10, 10, 5, 3, 1, 5, 1]
 
 
 def test_the_budget_comes_from_a_message_run_context_only():
     invoker = Invoker()
     sent = RuntimeContext(session_id="spawn-a-0a1b2c3d", event={"triggerSource": "message:slack-1", "messageBudget": 3})
     tool = _sessions_tool(invoker)
-    assert [_send(invoker, sent, tool=tool)[0] for _ in range(3)] == ["success", "success", "error"]
-    assert _send(invoker, sent, tool=tool, session_id="sched-j")[0] == "success"
-    assert [e["message"]["budget"] for e in invoker.events] == [2, 1, 0]
+    assert [_send(invoker, sent, tool=tool)[0] for _ in range(2)] == ["success", "success"]
+    assert "no more messages" in _send(invoker, sent, tool=tool, session_id="sched-j")[1]
+    assert [e["message"]["budget"] for e in invoker.events] == [2, 1]
     _send(invoker, _writable(messageBudget=1))  # a human's run: the default budget
     assert invoker.events[-1]["message"]["budget"] == 10
 
 
 @pytest.mark.parametrize("budget", [None, 0, -1, 21, True, "5"])
-def test_a_message_run_without_a_valid_budget_starts_no_new_session(budget):
+@pytest.mark.parametrize("target", ["", "sched-j"])
+def test_a_message_run_without_a_valid_budget_sends_no_message(budget, target):
     invoker = Invoker()
     status, text = _send(invoker, RuntimeContext(
-        session_id="spawn-a-0a1b2c3d", event={"triggerSource": "message:slack-1", "messageBudget": budget}))
-    assert status == "error" and "no more new sessions" in text and invoker.events == []
+        session_id="spawn-a-0a1b2c3d", event={"triggerSource": "message:slack-1", "messageBudget": budget}),
+        session_id=target)
+    assert status == "error" and "no more messages" in text and invoker.events == []
 
 
 @pytest.mark.parametrize("forged", [{}, {"slackChannelId": "D0DM", "slackUserId": "U1", "slackThreadTs": "1.2"}])

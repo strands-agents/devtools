@@ -5,9 +5,8 @@ The agent may not invoke its own runtime, so its ``sessions`` tool asks the sche
 a new ``spawn-`` session or in an existing one, with the sender named on its first line, under
 ``triggerSource`` ``message:<sender session>``; that run acts as the team like a scheduled run
 (``tools/schedule.py``). It carries its hop count (``messageHops``) so a chain of messages stops
-at ``MESSAGE_MAX_HOPS``, and its lineage's budget (``messageBudget``) of new sessions: a new session
-gets the share it was sent less itself, an existing one the sender's remaining budget. Nothing
-waits for it: the result is read later with the ``sessions`` tool.
+at ``MESSAGE_MAX_HOPS``, and its lineage's budget (``messageBudget``) of message runs: the share
+it was sent less itself, whether its session is new or existing. Nothing waits for it: the result is read later with the ``sessions`` tool.
 """
 
 from __future__ import annotations
@@ -66,12 +65,12 @@ def send_message(request: dict[str, Any], config: Config) -> RunOutcome:
             raise ValidationError(f"messages chain at most {MESSAGE_MAX_HOPS} hops")
         if not isinstance(budget, int) or isinstance(budget, bool) or not 0 <= budget <= MESSAGE_LINEAGE_BUDGET:
             raise ValidationError(f"budget must be 0-{MESSAGE_LINEAGE_BUDGET}")
+        if budget < 1:
+            raise ValidationError("this chain of sessions may send no more messages")
+        budget -= 1
         if request.get("session_id"):
             session_id = _session(request, "session_id")
         else:
-            if budget < 1:
-                raise ValidationError("this chain of sessions may start no more new sessions")
-            budget -= 1
             name = str(request.get("name") or "").strip()
             if not name or len(name) > _MAX_NAME:
                 raise ValidationError(f"a new session needs a name of 1-{_MAX_NAME} characters")

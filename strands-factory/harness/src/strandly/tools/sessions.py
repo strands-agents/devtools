@@ -6,7 +6,7 @@ Every session is readable from every run, and every session may be messaged or c
 from their ledger rows (``ops/session_titles.py``) and a session's messages from its latest
 session-store snapshot; output is bounded because it lands in the model's context. ``send`` and
 ``cancel`` go through the scheduled invoker (``ops/schedules/messages.py``), since the agent may not
-invoke its own runtime: the sender session, hop count and new-session budget come from the run
+invoke its own runtime: the sender session, hop count and message budget come from the run
 context, never from the model, and only a run that may change schedules may use them, because the started run acts as the
 team. A subagent, or a deployment without the invoker, gets list/read only.
 """
@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import weakref
 from collections.abc import Callable
 from functools import cache
 from typing import Any
@@ -25,7 +27,7 @@ from strandly.core.config import Config
 from strandly.core.constants import (
     MESSAGE_LINEAGE_BUDGET,
     MESSAGE_MAX_HOPS,
-    MESSAGE_MAX_NEW_SESSIONS_PER_TURN,
+    MESSAGE_MAX_SENDS_PER_TURN,
     RUN_LEDGER_GSI_NAME,
 )
 from strandly.core.context import (
@@ -93,7 +95,7 @@ def message_hops(ctx: RuntimeContext) -> int:
 
 
 def message_budget(ctx: RuntimeContext) -> int:
-    """New sessions this run's lineage may still start: the default unless a message started it."""
+    """Message runs this run's lineage may still start: the default unless a message started it."""
     event = ctx.event or {}
     if not str(event.get(TRIGGER_SOURCE_KEY) or "").startswith(MESSAGE_TRIGGER_PREFIX):
         return MESSAGE_LINEAGE_BUDGET
@@ -184,9 +186,10 @@ def make_sessions_tool(
     """Return the tool over the run-ledger ``Table``, its title store, the session store and, for
     ``send``/``cancel``, the invoker call (built on first use)."""
     call = cache(invoker) if invoker is not None else None
-    # The current turn's new sessions and the budget they took; the agent (so this tool) is per
-    # session and its turns run one at a time, each with its own RuntimeContext.
-    turn: dict[str, Any] = {"ctx": None, "started": 0, "spent": 0}
+    # Each turn's [sends, budget spent], by its RuntimeContext (unhashable, so by id, dropped with it);
+    # the lock because parallel tool calls run in threads.
+    turns: dict[int, list[int]] = {}
+    lock = threading.Lock()
 
     def listing(limit: int) -> str:
         sessions: dict[str, dict[str, Any]] = {}
@@ -276,19 +279,18 @@ def make_sessions_tool(
         hops = message_hops(ctx) + 1
         if hops > MESSAGE_MAX_HOPS:
             raise _Refused(f"messages chain at most {MESSAGE_MAX_HOPS} hops; do the work here")
-        if turn["ctx"] is not ctx:
-            turn.update(ctx=ctx, started=0, spent=0)
-        budget = message_budget(ctx) - turn["spent"]
-        if not target:
-            if turn["started"] >= MESSAGE_MAX_NEW_SESSIONS_PER_TURN:
-                raise _Refused(f"a turn starts at most {MESSAGE_MAX_NEW_SESSIONS_PER_TURN} new sessions; "
-                               "message an existing one or do the work here")
+        with lock:
+            if (counts := turns.get(id(ctx))) is None:
+                counts = turns[id(ctx)] = [0, 0]
+                weakref.finalize(ctx, turns.pop, id(ctx), None)
+            if counts[0] >= MESSAGE_MAX_SENDS_PER_TURN:
+                raise _Refused(f"a turn sends at most {MESSAGE_MAX_SENDS_PER_TURN} messages; do the work here")
+            budget = message_budget(ctx) - counts[1]
             if budget < 1:
-                raise _Refused("this chain of sessions may start no more new sessions; message an existing one "
-                               "or do the work here")
-            budget = (budget + 1) // 2  # the new session's share; the rest stays with this turn
-            turn["started"] += 1
-            turn["spent"] += budget
+                raise _Refused("this chain of sessions may send no more messages; do the work here")
+            budget = (budget + 1) // 2  # the started run's share; the rest stays with this turn
+            counts[0] += 1
+            counts[1] += budget
         outcome = call()({"message": {
             "session_id": target, "name": name, "prompt": prompt, "interrupt": interrupt,
             "sender_session_id": ctx.session_id, "hops": hops, "budget": budget,
@@ -324,12 +326,12 @@ def make_sessions_tool(
           latest run's status and result, earlier runs, and last messages (tools left out).
         - ``send``: message a session, fire-and-forget; nothing waits for the run, and it returns the
           session id. It blocks until the run is launched: a new session's cold start can take a
-          few minutes, and a launch is never retried. With no
+          few minutes, and a launch is never retried. Every message, to a new or an existing
+          session, counts: a turn sends at most 5, and a chain of sessions 20 in all. With no
           ``session_id`` it starts a NEW sibling session named by ``name``: its own runtime session
           and an empty sandbox of its own, outliving this turn. It sees only ``prompt``, none of
           this conversation or your files, so make it self-contained, hand work over via git
-          branches or GitHub, and say where to post the result. A turn starts at most 5 new
-          sessions, and a chain of sessions 20 in all. With ``session_id`` (an existing session) the message
+          branches or GitHub, and say where to post the result. With ``session_id`` (an existing session) the message
           joins that session's conversation (e.g. answer the session that messaged you). Replies
           arrive as new turns; don't poll. If that session is busy the send is refused;
           ``interrupt=True`` supersedes its running turn (a person's included: only when that work

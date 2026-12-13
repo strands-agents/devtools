@@ -59,10 +59,10 @@ def test_a_message_to_an_existing_session_lands_there(launches):
     assert out["outcome"]["session_id"] == "sched-daily-20300101" and launches[0]["session"] == "sched-daily-20300101"
 
 
-@pytest.mark.parametrize("budget", [0, 3])
-def test_a_message_to_an_existing_session_carries_the_budget_unspent(launches, budget):
-    _message(session_id="portal-1", name="", budget=budget)
-    assert launches[0]["messageBudget"] == budget
+def test_a_message_to_an_existing_session_spends_one_of_its_budget(launches):
+    _message(session_id="portal-1", name="")
+    assert launches[0]["messageBudget"] == 2
+    assert _message(session_id="portal-1", name="", budget=0)["outcome"]["status"] == "invalid" and len(launches) == 1
 
 
 def test_the_message_names_its_sender_first(launches):
@@ -97,7 +97,7 @@ def test_a_busy_session_is_a_busy_outcome(launches, monkeypatch):
         ({"budget": 21}, "budget must be 0-20"),
         ({"budget": True}, "budget must be 0-20"),
         ({"budget": "1"}, "budget must be 0-20"),
-        ({"budget": 0}, "may start no more new sessions"),
+        ({"budget": 0}, "may send no more messages"),
         ({"sender_session_id": ""}, "sender_session_id is not a valid session id"),
         ({"session_id": "../x"}, "session_id is not a valid session id"),
         ({"session_id": "a b"}, "session_id is not a valid session id"),

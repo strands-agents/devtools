@@ -59,7 +59,7 @@ WATCH_ID_KEY = "watchId"
 # cached per session, so a tool that depends on who triggered the turn reads it from here.
 RUN_CONTEXT_STATE_KEY = "strandly.run_context"
 # A run another session's message started: its trigger source prefix, its hop count (1 = sent by
-# a run no message started) and the new sessions its lineage may still start, all set only by the
+# a run no message started) and the message runs its lineage may still start, all set only by the
 # scheduled invoker (``ops/schedules/messages.py``).
 MESSAGE_TRIGGER_PREFIX = "message:"
 MESSAGE_HOPS_KEY = "messageHops"
