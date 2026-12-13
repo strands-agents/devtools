@@ -17,6 +17,9 @@ names, else :data:`DIRECT_INVOKE_ACTOR`.
     POST   /api/schedules/{id}/revert    restore revision ``rev``
     GET    /api/schedules/{id}/runs      past runs: run-ledger rows in the job's sessions
 
+A check job (``acts_as: "requester"``, with a ``check`` summary) can only be read or deleted, which
+cancels it; the trigger context its wake-ups replay is never returned.
+
 Errors are ``{"error": message, "code": invalid|forbidden|not_found|conflict|...}`` with a 4xx/5xx.
 A job's Slack ``notify`` can be kept or cleared here, never set, and is never a DM
 (``service.resolve_notify``).
@@ -320,6 +323,19 @@ def job_json(job: Job, next_runs: list[datetime]) -> dict[str, Any]:
             "next_runs": [iso(t) for t in next_runs],
         }
     )
+    item.pop("check_seq", None)
+    if job.check:
+        # The replayed trigger context (identities, Slack ids) stays server-side.
+        item["check"] = {
+            "code": job.check.code,
+            "session_id": job.check.session_id,
+            "fires": job.check.fires,
+            "max_fires": job.check.max_fires,
+            "errors": job.check.errors,
+            "last_check": job.check.last_check,
+            "pending": job.check.pending is not None,
+            "outcome": job.check.outcome,
+        }
     return item
 
 

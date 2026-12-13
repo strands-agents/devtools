@@ -16,6 +16,8 @@ import { scheduleLink, sessionLink } from "../../lib/links";
 import { useAsync } from "../../lib/useAsync";
 import {
   actorLabel,
+  actsAsLabel,
+  isCheck,
   apiErrorMessage,
   canToggle,
   defaultForm,
@@ -41,6 +43,11 @@ function ScheduleRow({ job, onToggle, busy }: { job: Schedule; onToggle: () => v
           <Anchor component={Link} to={scheduleLink(job.id)} fw={600} className={classes.rowTitle}>
             {job.name}
           </Anchor>
+          {isCheck(job) ? (
+            <Badge size="sm" variant="light" radius="sm" color="grape">
+              check
+            </Badge>
+          ) : null}
           {job.status !== "active" ? (
             <Badge size="sm" variant="light" radius="sm" color={statusColor(job.status)}>
               {job.status}
@@ -65,7 +72,7 @@ function ScheduleRow({ job, onToggle, busy }: { job: Schedule; onToggle: () => v
           ) : (
             <span>no upcoming run</span>
           )}
-          {job.last_run ? (
+          {job.check ? null : job.last_run ? (
             <span>
               · last{" "}
               <Anchor component={Link} to={sessionLink(job.last_run.session_id)} size="xs">
@@ -78,15 +85,25 @@ function ScheduleRow({ job, onToggle, busy }: { job: Schedule; onToggle: () => v
           ) : (
             <span>· never run</span>
           )}
-          <span>· by {actorLabel(job.created_by.actor)}</span>
+          {job.check ? (
+            <span>
+              · {actsAsLabel(job)} (
+              <Anchor component={Link} to={sessionLink(job.check.session_id)} size="xs">
+                open
+              </Anchor>
+              ), {job.check.fires}/{job.check.max_fires} wake-ups
+            </span>
+          ) : (
+            <span>· by {actorLabel(job.created_by.actor)}, {actsAsLabel(job).toLowerCase()}</span>
+          )}
         </div>
       </div>
-      <Tooltip label={canToggle(job) ? (job.enabled ? "Pause" : "Resume") : `${job.status}: resume it from its page`}>
+      <Tooltip label={isCheck(job) ? "A check job can only be cancelled, from its page" : canToggle(job) ? (job.enabled ? "Pause" : "Resume") : `${job.status}: resume it from its page`}>
         <div>
           <Switch
             checked={job.enabled}
             onChange={onToggle}
-            disabled={busy || !canToggle(job)}
+            disabled={busy || isCheck(job) || !canToggle(job)}
             aria-label={job.enabled ? `Pause ${job.name}` : `Resume ${job.name}`}
           />
         </div>

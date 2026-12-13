@@ -111,8 +111,9 @@ The Monitoring stack creates these alarms, named `<name>-<env>-<alarm>`:
 | `invocation-spike` | Invocations jump well above normal |
 | `dispatch-failed` | An ingress failed to invoke the runtime |
 | `poll-silent` | The mention poller stopped reporting |
-| `watcher-silent` | The watcher Lambda finished no tick in 15 minutes |
-| `watcher-errors` | Ten or more watch checks, launches or ticks failed in 15 minutes |
+| `check-runner-errors` | The check-runner Lambda errored three or more times in 15 minutes |
+| `check-errors` | Ten or more checks or wake-up launches failed in 15 minutes |
+| `schedules-dead-letters` | EventBridge Scheduler could not deliver a job's fire to the invoker (the schedules dead-letter queue has a message) |
 | `stuck-runs` | Runs have been in progress past the threshold (30 minutes by default) |
 | `ledger-write-failed`, `ledger-throttle` | The run ledger is rejecting or throttling writes |
 | `tool-errors` | Tool calls fail at a high rate |
@@ -138,7 +139,9 @@ Set `alarm_email` to receive them by email; [Security model](security.md) lists 
 
 **`poll-silent` fires.** The mention poller is not running or cannot reach GitHub. Check its Lambda's logs and that `STRANDLY_GITHUB_TOKEN` in the config secret is valid.
 
-**`watcher-silent` fires.** The watcher cannot start or throws on every tick. Its log group (`/aws/lambda/<stem>-watcher`) says why: `watches: tick failed` with a traceback (often the Monty layer: `MONTY_BIN` or the `monty` binary), or `watches: not configured`.
+**`check-runner-errors` or `check-errors` fires.** Check jobs are failing. The check runner's log group (`/aws/lambda/<stem>-check-runner`) has its tracebacks (often the Monty layer: `MONTY_BIN` or the `monty` binary); the invoker's has `checks:` lines per job. Nothing runs without check jobs, so after a deploy, smoke-test the runner directly: `aws lambda invoke --function-name <stem>-check-runner --payload '{"code": "{\"fire\": True}", "state": {}, "managed_owners": []}' --cli-binary-format raw-in-base64-out out.json` should answer `"fire": true`.
+
+**`schedules-dead-letters` fires.** Scheduler gave up delivering a fire to the invoker (throttled, or a permissions change). Each message in the queue names the job; the job missed that firing and resumes on its next one.
 
 **A Slack DM gets no reaction.** Check that the Slack app's event URL points at the Slack stack, the signing secret matches, and the sender is in `allowed_users` or the people directory. Denials are logged by the Slack ingress Lambda.
 

@@ -24,9 +24,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from strandly.ops.schedules import dispatch, expressions
+from strandly.ops.schedules import checks, dispatch, expressions
 from strandly.ops.schedules.dispatch import RunOutcome
 from strandly.ops.schedules.model import (
+    CHECK_ID_PREFIX,
     KIND_ONCE,
     SESSION_DAILY,
     SESSION_MODES,
@@ -51,6 +52,7 @@ from strandly.ops.schedules.model import (
 )
 from strandly.ops.schedules.store import ConflictError, JobStore
 from strandly.ops.schedules.timer import JobTimer, TimerSettings, error_code
+from strandly.ops.watches.model import LEGACY_MIGRATING
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +62,8 @@ ENV_TARGET_ARN = "STRANDLY_SCHEDULES_TARGET_ARN"
 ENV_ROLE_ARN = "STRANDLY_SCHEDULES_ROLE_ARN"
 # Active jobs the team may hold across every surface.
 ENV_MAX_ACTIVE = "STRANDLY_SCHEDULES_MAX_ACTIVE"
+# The dead-letter queue every job schedule sends an undeliverable fire to (optional).
+ENV_DLQ_ARN = "STRANDLY_SCHEDULES_DLQ_ARN"
 DEFAULT_MAX_ACTIVE = 100
 # A recurring job always expires: by default, and at the latest, this many days from the change.
 RECURRING_TTL_DAYS = 90
@@ -293,6 +297,18 @@ def _instant(field_name: str, text: str | None) -> datetime | None:
         raise ValidationError(f"bad {field_name} {text!r}") from e
 
 
+def _cancel_only(job: Job) -> None:
+    """A check job is armed, then runs to its end or is cancelled (deleted); nothing else."""
+    if job.is_check:
+        raise ValidationError(f"{job.id!r} is a check job: it can only be cancelled (deleted)")
+
+
+def _agent_slug(name: str) -> str:
+    """An agent job's id stem, never in the check jobs' id space."""
+    stem = slug(name)
+    return f"job-{stem}"[:40].strip("-") if stem.startswith(CHECK_ID_PREFIX) or stem == "chk" else stem
+
+
 def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40].strip("-") or "job"
 
@@ -305,6 +321,7 @@ class ScheduleSettings:
     role_arn: str
     region: str | None = None
     max_active: int = DEFAULT_MAX_ACTIVE
+    dlq_arn: str | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> ScheduleSettings | None:
@@ -317,6 +334,7 @@ class ScheduleSettings:
         return cls(
             table, group, target_arn, role_arn, region=region,
             max_active=max_active(env.get(ENV_MAX_ACTIVE)),
+            dlq_arn=env.get(ENV_DLQ_ARN) or None,
         )
 
 
@@ -352,6 +370,8 @@ class ScheduleService:
         launcher: Callable[..., RunOutcome] = dispatch.launch,
         sleep: Callable[[float], None] = time.sleep,
         max_active: int = DEFAULT_MAX_ACTIVE,
+        run_check: checks.RunCheck | None = None,
+        send: checks.Send = dispatch.send,
     ) -> None:
         self.store = store
         self.timer = timer
@@ -363,6 +383,8 @@ class ScheduleService:
         self._max_active = max_active
         self._late_left = 0
         self._via: dict[str, str] | None = None
+        self._run_check = run_check
+        self._send = send
 
     @classmethod
     def from_settings(cls, settings: ScheduleSettings, **kwargs: Any) -> ScheduleService:
@@ -372,7 +394,7 @@ class ScheduleService:
         store = JobStore(session.client("dynamodb"), settings.table)
         timer = JobTimer(
             session.client("scheduler"),
-            TimerSettings(settings.group, settings.target_arn, settings.role_arn),
+            TimerSettings(settings.group, settings.target_arn, settings.role_arn, settings.dlq_arn),
             clock=kwargs.get("clock", utcnow),
         )
         kwargs.setdefault("max_active", settings.max_active)
@@ -456,6 +478,8 @@ class ScheduleService:
         live = job.status in (STATUS_ACTIVE, STATUS_PAUSED)
         if not _ID_RE.match(job.id):
             raise ValidationError(f"bad job id {job.id!r} (lowercase letters, digits, '-', <=48)")
+        if job.id.startswith(CHECK_ID_PREFIX) and not job.is_check:
+            raise ValidationError(f"job ids starting {CHECK_ID_PREFIX!r} are for check jobs")
         if not job.name.strip() or len(job.name) > _MAX_NAME:
             raise ValidationError(f"name must be 1-{_MAX_NAME} characters")
         try:
@@ -513,7 +537,8 @@ class ScheduleService:
         # also advances the activation sequence read before it.
         if check_quota and job.status == STATUS_ACTIVE:
             jobs = self.store.list_jobs(consistent=True)
-            active = sum(1 for j in jobs if j.id != job.id and j.status == STATUS_ACTIVE)
+            # Check jobs have their own caps (``checks``).
+            active = sum(1 for j in jobs if j.id != job.id and j.status == STATUS_ACTIVE and not j.is_check)
             if active >= self._max_active:
                 raise ValidationError(
                     f"the team already has {active} active jobs (at most {self._max_active}); "
@@ -548,7 +573,7 @@ class ScheduleService:
         except expressions.ExpressionError as e:
             raise ValidationError(str(e)) from e
         return Job(
-            id=spec.id or f"{slug(spec.name)}-{secrets.token_hex(3)}",
+            id=spec.id or f"{_agent_slug(spec.name)}-{secrets.token_hex(3)}",
             name=spec.name.strip(),
             kind=kind,
             expression=spec.expression.strip(),
@@ -588,8 +613,82 @@ class ScheduleService:
         )
         return self._sync(job)
 
+    def create_check(
+        self,
+        request: checks.CheckRequest,
+        actor: Actor,
+        *,
+        origin: Mapping[str, str] | None = None,
+        parent_id: str = "",
+    ) -> Job:
+        """Arm a check job (``checks.new_check_job`` validates it); ``parent_id`` is the check job
+        whose wake-up asks."""
+        limits_for(actor)
+        now = self._clock()
+        parent = None
+        if parent_id:
+            parent = self.store.get(checks.job_id_for(parent_id))
+            if parent is None or not parent.is_check:
+                raise ValidationError("the check job that woke this turn is gone; a person must ask again")
+        job_id = f"{CHECK_ID_PREFIX}{slug(request.name)[:30].strip('-') or 'check'}-{secrets.token_hex(3)}"
+
+        def build() -> Job:
+            try:
+                return checks.new_check_job(
+                    request, actor, now, self.store.list_jobs(consistent=True), job_id=job_id,
+                    origin=dict(origin) if origin else None, parent=parent,
+                )
+            except checks.CheckError as e:
+                raise ValidationError(str(e)) from e
+
+        job = build()
+        job = job.with_changes(version=self.store.latest_rev(job.id) + 1)
+        revision = self._revision(job, "create", actor, now)
+        self._write_counted(job, build, lambda seen: self.store.create(job, revision, activation=seen))
+        return self._sync(job)
+
+    def migrate_legacy_watches(self, legacy: Any) -> list[str]:
+        """Convert the watches of the retired watcher (``legacy``: a ``LegacyWatchStore``) into
+        check jobs; returns the job ids created.
+
+        Each watch is claimed first (active to migrating, conditional on the version read, which
+        the claim bumps). A watch the old watcher ticked, ended, or someone cancelled since the read
+        is left for the next pass, and once claimed the old watcher can no longer write it. The job
+        is then built from the claimed watch, so it starts from exactly that state, and the watch is
+        marked migrated. A pass that stops halfway is finished by the next: a claimed watch converts
+        to the same job id, and a job id with any revision (made, and maybe cancelled since) is never
+        made again, so the job is made once and a cancel sticks."""
+        created: list[str] = []
+        now = self._clock()
+        for watch in legacy.list_pending():
+            if watch.status != LEGACY_MIGRATING:
+                claimed = legacy.claim(watch)
+                if claimed is None:
+                    logger.info("schedules: watch %r changed while converting; next pass", watch.id)
+                    continue
+                watch = claimed
+            job = checks.job_from_legacy(watch, now)
+            made = self.store.latest_rev(job.id)
+            if made:
+                logger.info("schedules: watch %r was already converted to %r", watch.id, job.id)
+            else:
+                job = job.with_changes(version=1)
+                try:
+                    self.store.create(job, self._revision(job, "create", checks.MIGRATION_ACTOR, now))
+                except ConflictError:
+                    logger.info("schedules: watch %r was converted concurrently", watch.id)
+                else:
+                    created.append(job.id)
+                    try:
+                        self._sync(job)
+                    except Exception:  # noqa: BLE001 — the row is unsynced; reconcile creates its schedule
+                        logger.warning("schedules: syncing converted watch %r failed", job.id, exc_info=True)
+            if not legacy.finish(watch, job.id):
+                logger.warning("schedules: watch %r changed after its claim; left %r as converted", watch.id, job.id)
+        return created
+
     def _write_counted(
-        self, job: Job, check: Callable[[], None], write: Callable[[int | None], None]
+        self, job: Job, check: Callable[[], object], write: Callable[[int | None], None]
     ) -> None:
         """``check`` (which counts active jobs) then ``write``. When ``job`` is active the write
         also advances the activation sequence read before the count, so a concurrent activation
@@ -618,6 +717,7 @@ class ScheduleService:
         ``expires_at``; an agent's recurring job always keeps an expiry). A Slack ``notify``
         follows :func:`resolve_notify`."""
         job = self.get(job_id)
+        _cancel_only(job)
         self._check_can_modify(job, actor)
         return self._update(
             job, changes, actor, expected_version, "update", slack_from=slack_from
@@ -679,6 +779,7 @@ class ScheduleService:
     ) -> Preview:
         """Validate an edit without changing its status, phase, or stored definition."""
         job = self.get(job_id)
+        _cancel_only(job)
         self._check_can_modify(job, actor)
         try:
             new, new_start, _ = self._prepare_update(job, changes)
@@ -698,6 +799,7 @@ class ScheduleService:
         """Stop the job firing. Pausing never validates the definition: a job outside the caller's
         surface limits, or a stale one, can always be stopped."""
         job = self.get(job_id)
+        _cancel_only(job)
         self._check_can_modify(job, actor)
         self._check_version(job, expected_version)
         if job.status == STATUS_PAUSED:
@@ -718,6 +820,7 @@ class ScheduleService:
         """Re-enable a paused, expired or completed job (a once job needs a future time). A rate
         job resumes on its phase. On an active job only ``expires_at`` applies."""
         job = self.get(job_id)
+        _cancel_only(job)
         self._check_can_modify(job, actor)
         self._check_version(job, expected_version)
         if job.status == STATUS_ACTIVE:
@@ -771,10 +874,14 @@ class ScheduleService:
         """
         revisions = self.store.revisions(job_id)
         snapshot = next((r.snapshot for r in revisions if r.rev == rev), None)
+        if snapshot is not None and snapshot.get("check"):
+            raise ValidationError(f"{job_id!r} was a check job: it can't be restored; arm a new one")
         if snapshot is None:
             raise NotFoundError(f"job {job_id!r} has no revision {rev}")
         changes = {k: snapshot.get(k) for k in _EDITABLE if k != "starts_at"}
         job = self.store.get(job_id)
+        if job is not None:
+            _cancel_only(job)
         snap_notify = NotifyTarget.from_item(snapshot.get("notify"))
         if snap_notify is not None and snap_notify.kind == "slack" and (
             job is None or job.notify != snap_notify or dispatch.is_slack_dm(snap_notify.channel)
@@ -937,6 +1044,7 @@ class ScheduleService:
                 "a scheduled or message-started run may not run a job now; create a once job instead"
             )
         job = self.get(job_id)
+        _cancel_only(job)
         self._check_can_modify(job, actor)
         now = self._clock()
         gap = limits_for(actor).run_now_gap_seconds
@@ -964,6 +1072,7 @@ class ScheduleService:
         invoker's half of a ``run_now`` made through :func:`dispatch.remote_launcher` (the caller
         guards and records)."""
         job = self.get(job_id)
+        _cancel_only(job)
         return self._launcher(
             job, self._config_or_load(), now=self._clock(),
             trigger_source=f"scheduled:{job.id}:manual",
@@ -975,6 +1084,7 @@ class ScheduleService:
         *,
         scheduled_time: str | None = None,
         late: bool = False,
+        deadline: datetime | None = None,
     ) -> str:
         """Handle one schedule fire and return its outcome.
 
@@ -995,6 +1105,8 @@ class ScheduleService:
             return f"skipped-{job.status}"
         if job.status != STATUS_ACTIVE:
             return f"skipped-{job.status}"
+        if job.is_check:
+            return self._fire_check(job, now, deadline)
         if job.is_expired(now):
             self.store.set_status(
                 job.id, STATUS_EXPIRED, expected=(STATUS_ACTIVE,), version=job.version
@@ -1036,6 +1148,23 @@ class ScheduleService:
                 job.id, STATUS_COMPLETED, expected=(STATUS_ACTIVE,), version=job.version
             )
         return outcome.status
+
+    def _fire_check(self, job: Job, now: datetime, deadline: datetime | None) -> str:
+        from strandly.ops import metrics
+
+        counts = {"ran": 0, "error": 0, "woke": 0, "rate_limited": 0}
+        outcome = checks.fire_check(
+            job, store=self.store, run_check=self._run_check, send=self._send,
+            config=self._config_or_load(), now=now, deadline=deadline,
+            drop_schedule=self._drop_schedule, count=lambda key: counts.__setitem__(key, counts[key] + 1),
+            clock=self._clock,
+        )
+        metrics.emit({
+            metrics.CHECK_RUNS: counts["ran"], metrics.CHECK_ERRORS: counts["error"],
+            metrics.CHECK_WAKE_UPS: counts["woke"], metrics.CHECK_RATE_LIMITED: counts["rate_limited"],
+        }, surface=metrics.SURFACE_SCHEDULED)
+        logger.info("schedules: check job %r fired: %s", job.id, outcome)
+        return outcome
 
     def _drop_schedule(self, job_id: str) -> None:
         try:
@@ -1108,6 +1237,20 @@ class ScheduleService:
         (the row is not ``synced``) and it never ran, it runs now, late; otherwise it is settled
         as completed (it ran) or expired (it was scheduled but never ran).
         """
+        if job.check and job.status == STATUS_COMPLETED and job.check.finished_at and (
+            now >= parse_iso(job.check.finished_at) + checks.RETENTION
+        ):
+            # An ended check job is purged after a while: its replayed context goes with it.
+            self.store.delete(job.id, self._revision(job.with_changes(version=job.version + 1), "purge",
+                                                     checks.RECONCILE_ACTOR, now), expected_version=job.version)
+            report.deleted.append(job.id)
+            return job.with_changes(status=STATUS_EXPIRED)
+        if job.check and job.status == STATUS_ACTIVE and now >= parse_iso(str(job.expires_at)) + checks.CHECK_DELIVERY_GRACE:
+            # Its schedule ended (and deleted itself) without a firing that finished it.
+            ended = job.check.with_changes(outcome=checks.CHECK_EXPIRED, finished_at=iso(now))
+            if self.store.save_check(job.id, ended, finish=True):
+                report.expired.append(job.id)
+            return job.with_changes(status=STATUS_COMPLETED)
         if job.status in (STATUS_ACTIVE, STATUS_PAUSED) and job.is_expired(now):
             if self.store.set_status(
                 job.id, STATUS_EXPIRED, expected=(job.status,), version=job.version

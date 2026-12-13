@@ -27,6 +27,7 @@ import { ROUTES, sessionLink } from "../../lib/links";
 import { useAsync } from "../../lib/useAsync";
 import {
   actorLabel,
+  actsAsLabel,
   apiErrorMessage,
   browserTimezone,
   changesFromForm,
@@ -63,8 +64,32 @@ function Facts({ job }: { job: Schedule }) {
         : `Slack ${job.notify.channel}${job.notify.thread_ts ? ` (thread ${job.notify.thread_ts})` : ""}, only while it is the enabled home channel`
       : job.notify.url
     : "The home channel, when it is on";
+  if (job.check) {
+    const check = job.check;
+    const checkRows: [string, ReactNode][] = [
+      ["Schedule", describeSchedule(job.expression, job.timezone)],
+      ["Acts as", actsAsLabel(job)],
+      ["Conversation", <Anchor key="s" component={Link} to={sessionLink(check.session_id)}>{check.session_id}</Anchor>],
+      ["Wake-ups", `${check.fires} of ${check.max_fires}${check.pending ? " · one waiting for the conversation to be free" : ""}`],
+      ["Last check", check.last_check ? `${check.last_check.outcome} · ${relTimeAgo(check.last_check.at)}` : "not yet"],
+      ["Armed", relTimeAgo(job.created_at)],
+    ];
+    if (check.outcome) checkRows.push(["Ended", check.outcome]);
+    if (job.expires_at) checkRows.push(["Expires", formatInZone(job.expires_at, job.timezone)]);
+    return (
+      <dl className={classes.facts}>
+        {checkRows.map(([k, v]) => (
+          <div key={k} style={{ display: "contents" }}>
+            <dt>{k}</dt>
+            <dd>{v}</dd>
+          </div>
+        ))}
+      </dl>
+    );
+  }
   const rows: [string, ReactNode][] = [
     ["Schedule", describeSchedule(job.expression, job.timezone)],
+    ["Acts as", actsAsLabel(job)],
     ["Expression", <code key="e">{job.expression}</code>],
     ["Session", SESSION_MODE_LABELS[job.session_mode] ?? job.session_mode],
     ["Skill", job.skill ?? "—"],
@@ -253,9 +278,11 @@ export function SchedulePage() {
   const askDelete = () =>
     job &&
     setConfirm({
-      title: `Delete ${job.name}?`,
-      body: "Its schedule is removed and it stops running. The revision history stays, so it can be restored.",
-      label: "Delete",
+      title: job.check ? `Cancel ${job.name}?` : `Delete ${job.name}?`,
+      body: job.check
+        ? "Its schedule is removed and it won't wake its conversation again."
+        : "Its schedule is removed and it stops running. The revision history stays, so it can be restored.",
+      label: job.check ? "Cancel check" : "Delete",
       color: "red",
       run: async () => {
         await api.deleteSchedule(job.id, job.version);
@@ -304,7 +331,13 @@ export function SchedulePage() {
             </Badge>
           ) : null}
         </Group>
-        {job ? (
+        {job?.check ? (
+          <Group gap="xs">
+            <Button size="xs" variant="light" color="red" leftSection={<IconTrash size={14} />} onClick={askDelete} disabled={acting}>
+              {job.status === "active" ? "Cancel check" : "Delete"}
+            </Button>
+          </Group>
+        ) : job ? (
           <Group gap="xs">
             <Button size="xs" leftSection={<IconRocket size={14} />} onClick={runNow} loading={acting}>
               Run now
@@ -362,12 +395,20 @@ export function SchedulePage() {
               </Text>
             )}
           </Section>
-          <Section title="Prompt">
-            <pre className={classes.prompt}>{job.prompt}</pre>
-          </Section>
-          <Section title="Past runs" description="Runs in this job's sessions, newest first">
-            <PastRuns id={job.id} nonce={runsNonce} />
-          </Section>
+          {job.check ? (
+            <Section title="Check" description="Runs on the schedule; a fire wakes the conversation that armed it">
+              <pre className={classes.prompt}>{job.check.code}</pre>
+            </Section>
+          ) : (
+            <>
+              <Section title="Prompt">
+                <pre className={classes.prompt}>{job.prompt}</pre>
+              </Section>
+              <Section title="Past runs" description="Runs in this job's sessions, newest first">
+                <PastRuns id={job.id} nonce={runsNonce} />
+              </Section>
+            </>
+          )}
         </>
       ) : null}
 

@@ -331,6 +331,27 @@ export interface Schedule {
   sync_error: string | null;
   /** The next fire times (UTC ISO), empty unless active. */
   next_runs: string[];
+  /**
+   * Whose identity its runs carry: `team` (an agent job), or `requester` (a check job: its
+   * wake-ups run as `created_by`, in the conversation that armed it).
+   */
+  acts_as?: "team" | "requester";
+  /** A check job's check and progress; absent for an agent job. */
+  check?: ScheduleCheck | null;
+}
+
+/** A check job: Monty code that runs on the schedule and wakes `session_id` when it fires. */
+export interface ScheduleCheck {
+  code: string;
+  session_id: string;
+  fires: number;
+  max_fires: number;
+  errors: number;
+  last_check: { at: string; outcome: string; detail?: string } | null;
+  /** A wake-up is waiting for the conversation to be free. */
+  pending: boolean;
+  /** How it ended: done | exhausted | failed | expired | undelivered. */
+  outcome: string | null;
 }
 
 export interface ScheduleLimits {

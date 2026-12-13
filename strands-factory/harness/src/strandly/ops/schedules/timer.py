@@ -7,6 +7,12 @@ expire. A ``rate(...)`` schedule always carries ``StartDate``: the next ``anchor
 anchor is ``starts_at``, else ``created_at``), so every update keeps the job's phase (a rate
 schedule without one fires right away and is phased from the update). A cron schedule carries
 ``StartDate`` while ``starts_at`` is still ahead.
+
+A check job's ``rate(...)`` schedule ends a grace period past its expiry and deletes itself then.
+Scheduler does not retry its fire (the next firing is the retry); Lambda's own async retries still
+apply if the invoker crashes, which is safe: every write of a firing is conditional on the job's
+``check_seq`` and a launch is claimed first, so a repeated firing applies nothing twice. Every
+schedule sends a fire it could not deliver to the dead-letter queue, when one is configured.
 """
 
 from __future__ import annotations
@@ -18,7 +24,14 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from strandly.ops.schedules.expressions import next_aligned
-from strandly.ops.schedules.model import KIND_ONCE, STATUS_ACTIVE, Job, parse_iso, utcnow
+from strandly.ops.schedules.model import (
+    CHECK_DELIVERY_GRACE,
+    KIND_ONCE,
+    STATUS_ACTIVE,
+    Job,
+    parse_iso,
+    utcnow,
+)
 
 SCHEDULED_TIME = "<aws.scheduler.scheduled-time>"
 # The reconcile tick's schedule (infra ``JOBS_RECONCILE_SCHEDULE``) shares the jobs group. It is not
@@ -31,6 +44,7 @@ class TimerSettings:
     group: str
     target_arn: str
     role_arn: str
+    dlq_arn: str | None = None
 
 
 def error_code(error: BaseException) -> str:
@@ -66,6 +80,7 @@ class JobTimer:
             job.starts_at,
             job.expires_at,
             job.id,
+            job.is_check,
         )
 
     def start_date(self, job: Job, now: datetime) -> datetime | None:
@@ -97,11 +112,16 @@ class JobTimer:
                 "RoleArn": self._settings.role_arn,
                 "Input": target_input(job.id),
             },
-            "ActionAfterCompletion": "DELETE" if job.kind == KIND_ONCE else "NONE",
+            "ActionAfterCompletion": "DELETE" if job.kind == KIND_ONCE or job.is_check else "NONE",
         }
+        if self._settings.dlq_arn:
+            req["Target"]["DeadLetterConfig"] = {"Arn": self._settings.dlq_arn}
         if job.kind == KIND_ONCE:
             return req
         end = parse_iso(job.expires_at) if job.expires_at else None
+        if job.is_check:
+            req["Target"]["RetryPolicy"] = {"MaximumRetryAttempts": 0, "MaximumEventAgeInSeconds": 60}
+            end = end + CHECK_DELIVERY_GRACE if end else None
         start = self.start_date(job, now)
         if end is not None:
             req["EndDate"] = end
@@ -172,6 +192,8 @@ class JobTimer:
         for key in ("Arn", "RoleArn"):
             if target.get(key) != want["Target"][key]:
                 return True
+        if (target.get("DeadLetterConfig") or {}).get("Arn") != (want["Target"].get("DeadLetterConfig") or {}).get("Arn"):
+            return True
         try:
             if json.loads(target.get("Input") or "{}") != json.loads(want["Target"]["Input"]):
                 return True

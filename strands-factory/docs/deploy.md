@@ -162,7 +162,7 @@ Integrations turn on when their credential is in the config secret. The Backend 
 | Key | Turns on |
 |---|---|
 | `STRANDLY_GITHUB_TOKEN` | `use_github` and the mention poller. Use a token for the agent's own GitHub account |
-| `STRANDLY_SANDBOX_GIT_TOKEN` | Native `git push` from the sandbox, and the watcher's GitHub reads. Use a narrower token than the agent's; for watches on private repositories add read-only Pull requests, Checks and Commit statuses. Without it, watches read GitHub anonymously (60 requests an hour) |
+| `STRANDLY_SANDBOX_GIT_TOKEN` | Native `git push` from the sandbox, and the GitHub reads of check jobs (sent to the check runner in its event). Use a narrower token than the agent's; for checks on private repositories add read-only Pull requests, Checks and Commit statuses. Without it, the agent can't arm a check that reads GitHub |
 | `STRANDLY_SEARCH_MCP_URL`, `STRANDLY_SEARCH_MCP_TOKEN` | Web search (the WebSearch stack provides one) |
 
 `use_github` caps writes at 50 in a rolling 24 hours, counted from the bot's public events, for repositories granted by an `owner/repo-*` entry of `managed_repositories` and for writes with no repository, such as gists. Writes under a bare-owner entry are not counted or capped. Set `STRANDLY_GITHUB_THROTTLE_LIMIT` in the config secret to change the cap, or `STRANDLY_GITHUB_THROTTLE_ENABLED` to `false` to turn it off.

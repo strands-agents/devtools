@@ -129,3 +129,18 @@ async def _feed(pool: Any, code: str, state: dict[str, Any], host: Host, output:
             session.feed_run(code, inputs={"state": state}, external_lookup=host.functions(), print_callback=output),
             TIMEOUT_SECONDS,
         )
+
+
+def result_to_dict(result: CheckResult) -> dict[str, Any]:
+    """``result`` as JSON-able data (the check-runner Lambda's answer)."""
+    out = dict(result.__dict__)
+    out["limited_until"] = result.limited_until.isoformat() if result.limited_until else None
+    return out
+
+
+def result_from_dict(data: dict[str, Any]) -> CheckResult:
+    names = set(CheckResult.__dataclass_fields__)
+    values = {k: v for k, v in data.items() if k in names}
+    if values.get("limited_until"):
+        values["limited_until"] = datetime.fromisoformat(str(values["limited_until"]))
+    return CheckResult(**values)

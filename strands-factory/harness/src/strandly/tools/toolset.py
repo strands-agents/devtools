@@ -143,6 +143,7 @@ def build_tools(
                     allowed_owners=config.github.allowed_owners or (),
                     actions_schedule_repositories=actions_repositories,
                     home_channel=home_channel,
+                    check_host=partial(_check_host, config),
                 )
             )
 
@@ -160,13 +161,6 @@ def build_tools(
                     ledger_table=ledger_table_factory(config) if config.run_ledger_enabled else None,
                 )
             )
-
-        # Watches: the top agent only, where the watches table is configured.
-        from strandly.tools.watch import build_watch_tool
-
-        watch_tool = build_watch_tool(config, ctx)
-        if watch_tool is not None:
-            tools.append(watch_tool)
 
         # Session titles: the top agent of a session, where the run ledger (the title store) exists.
         if config.run_ledger_enabled and ctx.session_id:
@@ -197,3 +191,10 @@ def build_tools(
 
 
 __all__ = ["build_tools"]
+
+
+def _check_host(config: Config) -> Any:
+    """The host functions a check job's first run gets when armed (the same as in the runner)."""
+    from strandly.ops.watches.host import Host
+
+    return Host(github_token=config.sandbox_git_token, managed_owners=config.github.allowed_owners)

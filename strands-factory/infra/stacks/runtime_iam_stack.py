@@ -25,7 +25,6 @@ from .common import (
     schedules_statements,
     session_store_statements,
     session_upload_statements,
-    watches_statements,
 )
 
 
@@ -157,9 +156,8 @@ class RuntimeIamStack(Stack):
         # a platform contract (strandly.ops.metrics, docs/operations.md).
         # PutMetricData has no resource ARNs; the namespace condition pins the grant to this env's
         # Strandly namespace (the L2's own grant covers only ``bedrock-agentcore``).
-        # The agent's `schedule` and `watch` tools (the Scheduler stack's fixed names; see common.py).
+        # The agent's `schedule` tool, check jobs included (the Scheduler stack's fixed names).
         statements.extend(schedules_statements(naming, self.region, self.account))
-        statements.extend(watches_statements(naming, self.region, self.account))
         statements.append(
             iam.PolicyStatement(
                 sid="StrandlyMetricsPut",

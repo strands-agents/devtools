@@ -448,3 +448,13 @@ export function apiErrorMessage(e: unknown): string {
   }
   return body;
 }
+
+/** A check job runs as the requester who armed it, in that conversation; it can only be cancelled. */
+export function isCheck(job: Schedule): boolean {
+  return Boolean(job.check);
+}
+
+/** Who a job's runs act as, for the list and detail views. */
+export function actsAsLabel(job: Schedule): string {
+  return job.check ? `Acts as ${actorLabel(job.created_by.actor)} in their conversation` : "Acts as the team";
+}

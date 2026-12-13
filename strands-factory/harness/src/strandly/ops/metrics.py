@@ -44,8 +44,6 @@ SURFACE_SLACK = "slack"
 SURFACE_SESSION = "session"
 # The scheduled-jobs invoker Lambda (ops/lambdas/scheduled).
 SURFACE_SCHEDULED = "scheduled"
-# The watcher Lambda (ops/lambdas/watches).
-SURFACE_WATCHER = "watcher"
 
 # Metric names (one place, referenced by the infra alarms by string).
 INVOCATIONS = "Invocations"
@@ -83,15 +81,12 @@ DISPATCH_FAILED = "DispatchFailed"
 # no re-dispatch) rather than risk a duplicate run. ``runtime_client.launch_maybe_accepted``.
 DISPATCH_MAYBE = "DispatchMaybe"
 UNAUTHORIZED = "Unauthorized"
-# The watcher Lambda, once per tick. ``WatchTicks`` is its heartbeat (only a tick that ran); a tick
-# that threw or found the watcher unconfigured emits ``WatchTickFailed`` instead.
-WATCH_TICKS = "WatchTicks"
-WATCH_TICK_FAILED = "WatchTickFailed"
-WATCHES_DUE = "WatchesDue"
-WATCH_CHECKS = "WatchChecks"
-WATCH_WAKE_UPS = "WatchWakeUps"
-WATCH_ERRORS = "WatchErrors"
-WATCH_RATE_LIMITED = "WatchRateLimited"
+# Check jobs, once per firing of one (the invoker, ``ops.schedules.checks``): checks run, check
+# errors and refused launches, wake-ups delivered, and checks GitHub rate-limited.
+CHECK_RUNS = "CheckRuns"
+CHECK_ERRORS = "CheckErrors"
+CHECK_WAKE_UPS = "CheckWakeUps"
+CHECK_RATE_LIMITED = "CheckRateLimited"
 STUCK_RUNS = "StuckRuns"
 REAPED_RUNS = "ReapedRuns"  # orphaned running rows the stuck-run reaper closed (per scan)
 # The sandbox sessions' sliding TTL (sandbox/ttl.py): one EventBridge Scheduler upsert per used

@@ -4,14 +4,15 @@
 review without keeping a run alive. Pushing fixes to the PR's branch and replying on its threads
 are part of the original ask; any other write still needs confirmation.
 
-**Arm a watch, then end the turn.** Right after opening the PR, `watch(action="create",
-name="<repo>#<n>", code=<the check below>)` (every 5 min, 3 days, 10 wake-ups by default), say
+**Arm a check job, then end the turn.** Right after opening the PR, `schedule(action="create",
+name="<repo>#<n>", check=<the check below>)` (every 5 min, 3 days, 10 wake-ups by default), say
 what you're waiting on, and stop. Each wake-up is a new turn in this conversation, with its own
 8-hour budget, whatever happened in between: CI finishing, the automated review, a human comment
-days later. One watch per PR; it stays armed across your pushes and ends itself when the PR is
-merged or closed. Only the top-level agent has `watch`: a subagent that opens a PR returns its URL
-and says it needs babysitting per this file. No `watch` tool (a local run)? Fall back to a
-background `shell` `sleep 300` as a timer and check on wake.
+days later. One check job per PR; it stays armed across your pushes and ends itself when the PR is
+merged or closed. Only the top-level agent has `schedule`: a subagent that opens a PR returns its
+URL and says it needs babysitting per this file. No `schedule` tool (a local run), or a run with no
+person behind it (a scheduled or message-started one: a check job acts as a person, never the
+team)? Fall back to a background `shell` `sleep 300` as a timer and check on wake.
 
 ```python
 pr = await pr_status("OWNER/REPO", NUMBER)
@@ -40,7 +41,7 @@ if pr["state"] != "open":
 ```
 
 The first run (at arm time) marks what's already there as seen, so only new activity wakes you.
-A GitHub rate limit pauses the watch until it lifts; it doesn't count as an error.
+A GitHub rate limit pauses the check until it lifts; it doesn't count as an error.
 
 **On a wake-up**, read the details with one `use_github` query; fetch bodies by `id` only for
 what's new:
@@ -63,7 +64,7 @@ query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(nu
   them.
 - **No checks** → a fork PR's run may await maintainer approval
   (`/repos/{o}/{r}/actions/runs?head_sha=<sha>` → `conclusion: action_required`). Tell the
-  requester; the watch fires once CI runs.
+  requester; the check fires once CI runs.
 - **Automated review** (in `strands-agents` repos: `github-actions`, a review plus an `Assessment:`
   comment, ~5 min after each push) → treat it like your `code-review/reviewer` pass: fix real
   findings and reply on the thread with the fixing SHA; disagree → reply with the reason. The
@@ -76,5 +77,5 @@ someone else's commits. Stop pushing after 3 fix rounds on the same failure and 
 requester.
 
 **Report once** when the head is green (policy checks aside) and every finding is fixed, disputed
-or handed back: CI status, findings fixed / disputed / open, what needs a human. Leave the watch
-armed for later feedback. No status comments on the PR beyond that report.
+or handed back: CI status, findings fixed / disputed / open, what needs a human. Leave the check
+job armed for later feedback. No status comments on the PR beyond that report.

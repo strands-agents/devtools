@@ -10,6 +10,7 @@ Verify with tools (transcript, branch/PR, re-run gates if cheap).
 - Rejected findings have a written reason in the PR body; no silent drops.
 - PR body carries gate output and the findings ledger; diff scope matches the task.
 - Pushing/PRing to a repo the agent doesn't own was confirmed first.
-- A watch was armed on the PR (`skills/_shared/pr-babysit.md`; a background timer where there is
-  no `watch` tool) unless it was merged/closed first or the requester waived it. On wake-ups, CI
-  failures the change caused and real review findings were fixed, answered on-thread, or listed open.
+- A check job was armed on the PR (`skills/_shared/pr-babysit.md`; a background timer where there
+  is no `schedule` tool) unless it was merged/closed first or the requester waived it. On wake-ups,
+  CI failures the change caused and real review findings were fixed, answered on-thread, or listed
+  open.

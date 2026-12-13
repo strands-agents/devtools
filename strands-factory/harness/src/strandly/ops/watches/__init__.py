@@ -1,10 +1,6 @@
-"""Watches: a small check, written by the agent, that wakes the session that armed it.
+"""The Monty check runtime behind check jobs (``ops.schedules.checks``).
 
-A watch holds Python for the Monty interpreter, a polling interval and an expiry. The watcher
-Lambda (``ops.lambdas.watches``) runs every due check with only the host functions in
-:mod:`~strandly.ops.watches.host`, and when one fires, invokes the session that armed it again, with
-the trigger context it was armed with. A long wait (CI, a review, a deploy) then costs no agent
-runtime, and every wake-up is a new run with its own lifetime.
-
+:mod:`~strandly.ops.watches.runner` runs one check in Monty with only the host functions in
+:mod:`~strandly.ops.watches.host`; the check-runner Lambda (``ops.lambdas.check_runner``) hosts it.
 stdlib + boto3 only at import (ships in the Lambda bundle); Monty is imported when a check runs.
 """
