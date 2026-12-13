@@ -157,7 +157,7 @@ An operator can give the team one home channel ([Configure integrations](deploy.
 - Scheduled jobs whose results go to the home channel, and monitoring alarms, use the same title and thread format.
 - Tag the agent (`@` its name) to talk to it there, including inside a notification's thread. It ignores untagged messages, messages that start with `//`, and messages that open by addressing someone else. In a DM, every message still reaches it.
 - When you tag the agent in a notification's thread, it starts with that notification's title, details, and the session it came from. The thread then works like a DM thread: one session, and it answers in the thread.
-- Home-channel threads feed team memory, never personal memory. Runs from a DM cannot post to the home channel.
+- Home-channel threads feed team memory, never personal memory. A person's runs in a DM cannot post to the home channel. A run another session's message starts in a DM session acts as the team: it sees that DM's history, can post to the home channel when it is on, and never replies in the DM ([Work across sessions](#work-across-sessions)).
 
 ## GitHub
 
@@ -275,7 +275,9 @@ The agent's `sessions` tool lists the team's recent sessions and reads one (an i
 
 The same tool lets the agent message a session through the scheduled invoker, fire and forget. With no session named it starts a new `spawn-<name>-<random>` session with its own runtime session and sandbox, for parallel work; with a session named, the message joins that session's conversation, so a started session can answer the one that messaged it. The run sees the sender's session id on the first line of its prompt, and the prompt says where to post a result; otherwise it stays in the session. If the session is busy the message is refused, unless the agent interrupts, which supersedes the running turn as a new chat message does. The agent can also cancel a session's run and its background tasks, like the portal's Stop. Any session can be messaged, interrupted, or cancelled, including a person's live portal or Slack conversation.
 
-A run a message starts acts as the team, like a scheduled run, with the same limits: it never runs a job now, and team memory, not the person's, applies even in a Slack DM session. Because it acts as the team, only a run that can change schedules can send or cancel. A chain of messages stops after 10 hops. The scheduled jobs kill switch (`STRANDLY_SCHEDULES_ENABLED`) stops messages too.
+A run a message starts acts as the team, like a scheduled run, with the same limits: it never runs a job now, and team memory, not the person's, applies even in a Slack DM session. Because it acts as the team, only a run that can change schedules can send or cancel. A run a message starts in a Slack DM session sees that DM's history and can post to the home channel when it is on, never to the DM.
+
+Three limits bound how far messages spread. A chain of messages stops after 10 hops. One turn starts at most 5 new sessions; messages to existing sessions don't count. And the new sessions started from one turn share a budget of 20: each new session takes half of what is left, so its own new sessions draw on that half; a message to an existing session passes the sender's remaining budget on unchanged. A run at the hop limit can still save a once job: its scheduled run starts again at hop 0 with a fresh budget, so only schedule pacing bounds that path. The scheduled jobs kill switch (`STRANDLY_SCHEDULES_ENABLED`) stops new messages; cancel still works.
 
 ## Who can do what
 

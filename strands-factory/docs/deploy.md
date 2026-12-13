@@ -234,7 +234,7 @@ Set these in the profile's `context` or pass them with `-c key=value`.
 | `monitoring_enabled` | `true` | Creates the Monitoring stack's alarms |
 | `audit_enabled` | `true` | Creates the GitHub write-audit job; needs the config secret |
 | `websearch_enabled` | `true` | Creates the WebSearch gateway |
-| `schedules_enabled` | `true` | Enables scheduled jobs |
+| `schedules_enabled` | `true` | Enables scheduled jobs and session messages; cancelling a session works either way |
 | `schedules_max_active` | `100` | Active scheduled jobs the team may hold across every surface. The stacks pass it on as `STRANDLY_SCHEDULES_MAX_ACTIVE` |
 | `schedule_expression` | `rate(5 minutes)` | How often the mention poller runs |
 | `sandbox_bedrock_grants` | `true` | Lets sandbox code call Bedrock, for end-to-end tests of agents |
