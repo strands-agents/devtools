@@ -72,6 +72,7 @@ def test_the_watcher_runs_one_tick_at_a_time_with_monty(scheduler: Template):
         ENV_TABLE: "example-agent-preview-watches",
         "STRANDLY_SECRETS_ARN": _SECRET,
         "MONTY_BIN": "/opt/bin/monty",
+        "STRANDLY_METRICS_NAMESPACE": _NAMING.metrics_namespace,
     }
     (layer_id,) = scheduler.find_resources("AWS::Lambda::LayerVersion")
     assert fn["Layers"] == [{"Ref": layer_id}]
@@ -155,3 +156,33 @@ def test_the_layer_pins_one_monty_with_only_lambda_wheels():
     for other in ("cp313-cp313-manylinux_2_28_aarch64", "cp312-cp312-manylinux_2_28_x86_64",
                   "cp312-cp312-musllinux_1_1_aarch64", "py3-none-macosx_11_0_arm64"):
         assert not monty_layer._wheel_fits(f"x/pydantic_monty_client-1.7.0-{other}.whl")
+
+
+def _monitoring(tmp_path: Path, watcher_enabled: bool) -> Template:
+    from aws_cdk import aws_dynamodb as dynamodb
+    from stacks.monitoring_stack import MonitoringStack
+
+    app = cdk.App()
+    holder = cdk.Stack(app, "Data", env=_ENV)
+    ledger = dynamodb.Table(holder, "Ledger", partition_key=dynamodb.Attribute(name="id", type=dynamodb.AttributeType.STRING))
+    stack = MonitoringStack(
+        app, "Monitoring", naming=_NAMING, run_ledger_table=ledger, poller_asset=str(tmp_path),
+        watcher_enabled=watcher_enabled, env=_ENV,
+    )
+    return Template.from_stack(stack)
+
+
+def test_the_watcher_has_a_heartbeat_and_an_error_alarm(tmp_path: Path):
+    alarms = _monitoring(tmp_path, True).find_resources("AWS::CloudWatch::Alarm")
+    by_name = {a["Properties"]["AlarmName"]: a["Properties"] for a in alarms.values()}
+    silent = by_name["example-agent-preview-watcher-silent"]
+    assert silent["MetricName"] == "WatchTicks" and silent["TreatMissingData"] == "breaching"
+    assert silent["ComparisonOperator"] == "LessThanThreshold"
+    errors = by_name["example-agent-preview-watcher-errors"]
+    names = {m.get("MetricStat", {}).get("Metric", {}).get("MetricName") for m in errors["Metrics"]}
+    assert {"WatchErrors", "WatchTickFailed"} <= names
+
+
+def test_no_watcher_alarms_without_a_watcher(tmp_path: Path):
+    alarms = _monitoring(tmp_path, False).find_resources("AWS::CloudWatch::Alarm")
+    assert not any("watcher" in a["Properties"]["AlarmName"] for a in alarms.values())

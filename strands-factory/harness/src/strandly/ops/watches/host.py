@@ -4,19 +4,26 @@
 git token (the agent's own token never reaches a check). ``pr_status`` is a compact snapshot of one
 pull request built on it. ``http_get`` fetches any public HTTPS URL without credentials. Every call
 is a GET, bounded in size and time, and one check makes at most :data:`MAX_REQUESTS` of them.
+
+GitHub answers are cached by ETag for the life of the Lambda container, and a ``304`` does not count
+against GitHub's rate limit, so an unchanged PR costs next to nothing. A rate-limit answer raises
+:class:`RateLimited` and records when it lifts; the service then waits instead of counting an error.
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
+import socket
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from strandly.ops.github import GITHUB_API, open_github
@@ -27,16 +34,44 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 REQUEST_TIMEOUT_SECONDS = 15
 _USER_AGENT = "strandly-watch/1.0"
 _PR_PAGES = 3
+#: GitHub GETs remembered by ETag (one warm Lambda container serves every tick).
+_ETAG_ENTRIES = 1000
+_ETAG_MAX_BYTES = 256 * 1024
+_ETAGS: OrderedDict[str, tuple[str, bytes]] = OrderedDict()
 
 
-class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+class RateLimited(RuntimeError):
+    """GitHub refused for rate limiting; ``until`` is when to try again."""
+
+    def __init__(self, until: datetime) -> None:
+        super().__init__(f"GitHub rate limit; retry after {until:%Y-%m-%dT%H:%M:%SZ}")
+        self.until = until
+
+
+def _require_public(url: str) -> None:
+    """Refuse a URL whose host resolves to anything but public addresses."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme.lower() != "https" or not parts.hostname:
+        raise ValueError("http_get fetches https:// URLs only")
+    try:
+        infos = socket.getaddrinfo(parts.hostname, parts.port or 443, proto=socket.IPPROTO_TCP)
+    except OSError as error:
+        raise ValueError(f"cannot resolve {parts.hostname}") from error
+    for info in infos:
+        if not ipaddress.ip_address(info[4][0]).is_global:
+            raise ValueError(f"{parts.hostname} is not a public address")
+
+
+class _PublicHttpsRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
-            raise urllib.error.HTTPError(newurl, code, "refusing a redirect off HTTPS", headers, fp)
+        try:
+            _require_public(newurl)
+        except ValueError as error:
+            raise urllib.error.HTTPError(newurl, code, f"refusing the redirect: {error}", headers, fp) from None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_PUBLIC_OPENER = urllib.request.build_opener(_HttpsOnlyRedirect)
+_PUBLIC_OPENER = urllib.request.build_opener(_PublicHttpsRedirect)
 
 
 def _read(resp: Any) -> bytes:
@@ -69,9 +104,15 @@ class Host:
         self._owners = {o for o in managed_owners if o}
         self._now = now or (lambda: datetime.now(timezone.utc))
         self.requests = 0
+        self.github_requests = 0
+        self.limited_until: datetime | None = None
         # Its own threads: requests a finished check left running can't hold up other checks.
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="watch-host")
         self._closed = False
+
+    @property
+    def has_github_token(self) -> bool:
+        return self._token is not None
 
     def close(self) -> None:
         """Refuse further calls and abandon any still in flight (the check is over)."""
@@ -100,10 +141,13 @@ class Host:
         if not isinstance(path, str) or not path.startswith("/repos/"):
             raise ValueError("github_get reads /repos/{owner}/{repo}/... paths only")
         parts = urllib.parse.urlsplit(path)
-        if parts.scheme or parts.netloc or ".." in parts.path.split("/"):
-            raise ValueError(f"not a GitHub API path: {path!r}")
         segments = parts.path.split("/")
-        if len(segments) < 4 or not segments[2] or not segments[3]:
+        if (
+            parts.scheme or parts.netloc or "%" in parts.path or "\\" in parts.path
+            or ".." in segments or "" in segments[1:]
+        ):
+            raise ValueError(f"not a GitHub API path: {path!r}")
+        if len(segments) < 4:
             raise ValueError("github_get reads /repos/{owner}/{repo}/... paths only")
         repo = f"{segments[2]}/{segments[3]}"
         if not repo_allowed(repo, self._owners):
@@ -116,16 +160,46 @@ class Host:
         req = urllib.request.Request(url, method="GET")
         req.add_header("Accept", "application/vnd.github+json")
         req.add_header("User-Agent", _USER_AGENT)
+        cached = _ETAGS.get(url)
+        if cached:
+            req.add_header("If-None-Match", cached[0])
         try:
             with open_github(req, self._token, timeout=REQUEST_TIMEOUT_SECONDS) as resp:
-                return json.loads(_read(resp) or b"null")
+                body, etag = _read(resp), resp.headers.get("ETag")
         except urllib.error.HTTPError as error:
+            if error.code == 304 and cached:
+                _ETAGS.move_to_end(url)
+                return json.loads(cached[1] or b"null")
+            if until := self._limit(error):
+                raise RateLimited(until) from None
             raise RuntimeError(f"GitHub answered {error.code} for {url}") from None
+        if etag and len(body) <= _ETAG_MAX_BYTES:
+            _ETAGS[url] = (etag, body)
+            _ETAGS.move_to_end(url)
+            while len(_ETAGS) > _ETAG_ENTRIES:
+                _ETAGS.popitem(last=False)
+        return json.loads(body or b"null")
+
+    def _limit(self, error: urllib.error.HTTPError) -> datetime | None:
+        """When a 403/429 is a rate limit, the time it lifts (recorded on the host)."""
+        if error.code not in (403, 429) or error.headers is None:
+            return None
+        now = self._now()
+        if retry := error.headers.get("Retry-After"):
+            until = now + timedelta(seconds=int(retry) if retry.isdigit() else 60)
+        elif error.headers.get("X-RateLimit-Remaining") == "0":
+            reset = error.headers.get("X-RateLimit-Reset", "")
+            until = datetime.fromtimestamp(int(reset), timezone.utc) if reset.isdigit() else now + timedelta(minutes=5)
+        else:
+            return None
+        self.limited_until = max(until, self.limited_until or until)
+        return until
 
     async def github_get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """GET ``https://api.github.com{path}`` (a managed repository's ``/repos/...``) as JSON."""
         url = self._github_url(path, params)
         self._count()
+        self.github_requests += 1
         return await self._call(self._github_sync, url)
 
     async def _pages(self, path: str) -> list[Any]:
@@ -183,6 +257,7 @@ class Host:
         }
 
     def _http_sync(self, url: str, headers: dict[str, str]) -> dict[str, Any]:
+        _require_public(url)
         req = urllib.request.Request(url, method="GET", headers={"User-Agent": _USER_AGENT, **headers})
         try:
             with _PUBLIC_OPENER.open(req, timeout=REQUEST_TIMEOUT_SECONDS) as resp:

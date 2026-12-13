@@ -1,7 +1,8 @@
 """The watcher Lambda: one tick of every active watch (``ops.watches.service.WatchService.tick``).
 
-EventBridge Scheduler invokes it every minute or two; reserved concurrency 1 keeps ticks from
-overlapping. Checks run in Monty with the sandbox's git token for GitHub reads, and a wake-up
+EventBridge Scheduler invokes it every minute; reserved concurrency 1 keeps ticks from overlapping.
+Every tick emits its counts, and ``WatchTicks`` is the heartbeat the monitoring stack alarms on: a
+watcher that can't start Monty, isn't configured, or throws every tick goes silent. Checks run in Monty with the sandbox's git token for GitHub reads, and a wake-up
 invokes the agent runtime in the watch's session. The handler reports and never raises, so
 EventBridge does not redeliver.
 """
@@ -14,6 +15,7 @@ from dataclasses import asdict
 from datetime import timedelta
 from typing import Any
 
+from strandly.ops import metrics
 from strandly.ops.lambdas import configure_logging
 from strandly.ops.watches.model import utcnow
 from strandly.ops.watches.service import WatchService, launcher, run_with, table_from_env
@@ -33,6 +35,17 @@ def lambda_handler(event: Any, context: Any = None) -> dict[str, Any]:  # noqa: 
         logger.exception("watches: tick failed")
         result = {"status": "error"}
     logger.info("watches: %s", result)
+    if result["status"] == "ok":
+        metrics.emit({
+            metrics.WATCH_TICKS: 1,
+            metrics.WATCHES_DUE: result["due"],
+            metrics.WATCH_CHECKS: result["checked"],
+            metrics.WATCH_WAKE_UPS: result["delivered"],
+            metrics.WATCH_ERRORS: result["errors"],
+            metrics.WATCH_RATE_LIMITED: result["rate_limited"],
+        }, surface=metrics.SURFACE_WATCHER)
+    else:
+        metrics.emit({metrics.WATCH_TICK_FAILED: 1}, surface=metrics.SURFACE_WATCHER)
     return result
 
 

@@ -52,12 +52,13 @@ these async host functions:
 - `await pr_status("owner/repo", number)`: `{state, merged, draft, head_sha, checks[{name,status,conclusion,id}], \
 reviews[{id,author,state,submitted_at,commit}], comments[{id,author,created_at}], \
 review_comments[{id,author,created_at,path,line,in_reply_to}]}`.
-- `await http_get(url, headers=None)`: public https GET without credentials -> `{status, content_type, text}`.
+- `await http_get(url, headers=None)`: https GET of a public host, without credentials -> `{status, content_type, text}`.
 - `now()`: the UTC time as an ISO string.
 Its last expression is the answer: `None` keeps waiting; a dict `{"fire": True, "summary": str, \
 "state": dict, "done": True}` wakes you with `summary` when `fire`, keeps `state` (JSON, at most 16 KB) \
 for the next run, and ends the watch when `done`. Three errors in a row end it and wake you with the \
-error. The run at `create` counts: its `state` is kept.
+error. The run at `create` counts: its `state` is kept. A GitHub rate limit pauses a watch until it \
+lifts (not an error).
 
 Actions: `create` (code, name, every_seconds 60-86400 (default 300), expires_in_hours up to 336 \
 (default 72), max_fires 1-50 (default 10), state), `test` (code, state: run once now, arm nothing), \
@@ -135,11 +136,18 @@ def make_watch_tool(
         verb = action.strip().lower()
         try:
             if verb in ("create", "test"):
-                result = await run_check(code, dict(state or {}), host_factory())
+                host = host_factory()
+                result = await run_check(code, dict(state or {}), host)
                 if verb == "test":
                     return _result("success", f"Ran once: {_describe(result)}")
                 if result.error:
                     return _result("error", f"Not armed: the check failed its first run.\n{_describe(result)}")
+                if result.github_requests and not host.has_github_token:
+                    return _result(
+                        "error",
+                        "Not armed: this deployment has no sandbox git token (STRANDLY_SANDBOX_GIT_TOKEN), "
+                        "and anonymous GitHub reads (60 an hour) can't sustain a watch. Tell the requester.",
+                    )
                 if not session_id or run_ctx is None:
                     return _result("error", "Not armed: this run has no conversation to wake.")
                 event = run_ctx.event if isinstance(run_ctx.event, dict) else {}

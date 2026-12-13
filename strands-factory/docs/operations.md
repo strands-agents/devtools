@@ -111,6 +111,8 @@ The Monitoring stack creates these alarms, named `<name>-<env>-<alarm>`:
 | `invocation-spike` | Invocations jump well above normal |
 | `dispatch-failed` | An ingress failed to invoke the runtime |
 | `poll-silent` | The mention poller stopped reporting |
+| `watcher-silent` | The watcher Lambda finished no tick in 15 minutes |
+| `watcher-errors` | Ten or more watch checks, launches or ticks failed in 15 minutes |
 | `stuck-runs` | Runs have been in progress past the threshold (30 minutes by default) |
 | `ledger-write-failed`, `ledger-throttle` | The run ledger is rejecting or throttling writes |
 | `tool-errors` | Tool calls fail at a high rate |
@@ -135,6 +137,8 @@ Set `alarm_email` to receive them by email; [Security model](security.md) lists 
 **`SandboxTtlUpsertFailed` is non-zero.** A sandbox's deletion schedule could not be written. The run continues, but that sandbox may outlive its TTL and keep billing. Check the scheduler role in the Sandbox stack, then delete stale sessions with `DeleteCapacityProviderSession`.
 
 **`poll-silent` fires.** The mention poller is not running or cannot reach GitHub. Check its Lambda's logs and that `STRANDLY_GITHUB_TOKEN` in the config secret is valid.
+
+**`watcher-silent` fires.** The watcher cannot start or throws on every tick. Its log group (`/aws/lambda/<stem>-watcher`) says why: `watches: tick failed` with a traceback (often the Monty layer: `MONTY_BIN` or the `monty` binary), or `watches: not configured`.
 
 **A Slack DM gets no reaction.** Check that the Slack app's event URL points at the Slack stack, the signing secret matches, and the sender is in `allowed_users` or the people directory. Denials are logged by the Slack ingress Lambda.
 

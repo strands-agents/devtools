@@ -15,6 +15,7 @@ import os
 import shutil
 import stat
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from strandly.ops.watches.host import Host
@@ -37,6 +38,9 @@ class CheckResult:
     error: str | None = None
     output: str = ""
     requests: int = 0
+    github_requests: int = 0
+    #: GitHub rate-limited the check; when to run it again (its answer is ignored).
+    limited_until: datetime | None = None
 
 
 @dataclass
@@ -113,7 +117,10 @@ async def run_check(code: str, state: dict[str, Any], host: Host, *, pool: Any =
     finally:
         host.close()
     short = result.error[:MAX_SUMMARY_CHARS] if result.error else None
-    return CheckResult(**{**result.__dict__, "error": short, "output": output.text(), "requests": host.requests})
+    return CheckResult(**{
+        **result.__dict__, "error": short, "output": output.text(), "requests": host.requests,
+        "github_requests": host.github_requests, "limited_until": host.limited_until,
+    })
 
 
 async def _feed(pool: Any, code: str, state: dict[str, Any], host: Host, output: _Output) -> Any:

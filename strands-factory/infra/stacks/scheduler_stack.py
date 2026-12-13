@@ -228,6 +228,7 @@ class SchedulerStack(Stack):
             "STRANDLY_RUNTIME_ARN": runtime_arn,
             "STRANDLY_WATCHES_TABLE": naming.watches_table,
             "MONTY_BIN": MONTY_BIN,
+            "STRANDLY_METRICS_NAMESPACE": naming.metrics_namespace,
         }
         if secret_arn:
             env_vars["STRANDLY_SECRETS_ARN"] = secret_arn

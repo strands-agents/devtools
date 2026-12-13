@@ -80,11 +80,13 @@ def table_from_env(env: Mapping[str, str] | None = None) -> str | None:
 
 @dataclass(frozen=True)
 class TickSummary:
+    due: int = 0
     checked: int = 0
     queued: int = 0
     delivered: int = 0
     busy: int = 0
     errors: int = 0
+    rate_limited: int = 0
 
 
 class WatchService:
@@ -180,7 +182,7 @@ class WatchService:
         deadline: datetime | None = None,
     ) -> TickSummary:
         """Advance every active watch once (stopping new checks at ``deadline``)."""
-        counts = {"checked": 0, "queued": 0, "delivered": 0, "busy": 0, "errors": 0}
+        counts = {"due": 0, "checked": 0, "queued": 0, "delivered": 0, "busy": 0, "errors": 0, "rate_limited": 0}
         gate = asyncio.Semaphore(_CHECK_CONCURRENCY)
 
         def late() -> bool:
@@ -217,10 +219,18 @@ class WatchService:
             return self.store.save(watch.with_changes(pending=pending), expected_version=watch.version)
         if now < parse_iso(watch.next_check_at):
             return watch
+        counts["due"] += 1
         result = await run(watch, host_factory())
         counts["checked"] += 1
         changes: dict[str, Any] = {"next_check_at": iso(now + timedelta(seconds=watch.interval_seconds))}
-        if result.error:
+        if result.limited_until is not None:
+            # Not the check's fault: wait for the limit to lift, and don't count an error.
+            counts["rate_limited"] += 1
+            retry = max(result.limited_until, now + timedelta(seconds=watch.interval_seconds))
+            changes = {"next_check_at": iso(retry),
+                       "last_check": {"at": iso(now), "outcome": "rate-limited", "detail": f"until {iso(retry)}"}}
+        elif result.error:
+            counts["errors"] += 1
             errors = watch.errors + 1
             changes.update(errors=errors, last_check={"at": iso(now), "outcome": "error", "detail": result.error[:500]})
             if errors >= MAX_CONSECUTIVE_ERRORS:

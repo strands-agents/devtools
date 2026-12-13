@@ -16,27 +16,31 @@ background `shell` `sleep 300` as a timer and check on wake.
 ```python
 pr = await pr_status("OWNER/REPO", NUMBER)
 me = "YOUR_LOGIN"  # your GitHub login, so your own replies don't wake you
-items = pr["reviews"] + pr["comments"] + pr["review_comments"]
-seen = state.get("seen", [])
-who = {}
-for i in items:
-    if i["id"] not in seen and i["author"] != me:
-        who[i["author"]] = who.get(i["author"], 0) + 1
+marks = state.get("marks", {})  # highest id seen per list, so state stays small
+top, who = {}, {}
+for kind in ("reviews", "comments", "review_comments"):
+    top[kind] = marks.get(kind, 0)
+    for i in pr[kind]:
+        top[kind] = max(top[kind], i["id"])
+        if i["id"] > marks.get(kind, 0) and i["author"] != me:
+            who[i["author"]] = who.get(i["author"], 0) + 1
 running = [c["name"] for c in pr["checks"] if c["status"] != "completed"]
-failed = [c["name"] for c in pr["checks"] if c["conclusion"] in ("failure", "timed_out", "cancelled", "error")]
+# Only these count as green; action_required, startup_failure, stale and the rest do not.
+failed = [c["name"] for c in pr["checks"] if c["conclusion"] not in ("success", "neutral", "skipped")]
 settled = bool(pr["checks"]) and not running
 lines = []
 if who:
     lines.append("New review activity from " + ", ".join(f"{a} ({n})" for a, n in who.items()))
 if settled and state.get("ci_sha") != pr["head_sha"]:
-    lines.append(f"CI finished on {pr['head_sha'][:7]}: " + ("failed: " + ", ".join(failed) if failed else "all green"))
+    lines.append(f"CI finished on {pr['head_sha'][:7]}: " + ("not green: " + ", ".join(failed) if failed else "all green"))
 if pr["state"] != "open":
     lines.append("The PR was merged." if pr["merged"] else "The PR was closed.")
 {"fire": bool(lines), "done": pr["state"] != "open", "summary": "\n".join(lines),
- "state": {"seen": [i["id"] for i in items], "ci_sha": pr["head_sha"] if settled else state.get("ci_sha")}}
+ "state": {"marks": top, "ci_sha": pr["head_sha"] if settled else state.get("ci_sha")}}
 ```
 
 The first run (at arm time) marks what's already there as seen, so only new activity wakes you.
+A GitHub rate limit pauses the watch until it lifts; it doesn't count as an error.
 
 **On a wake-up**, read the details with one `use_github` query; fetch bodies by `id` only for
 what's new:
@@ -55,7 +59,8 @@ query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(nu
 
 - **CI red** → REST `/repos/{o}/{r}/actions/jobs/{databaseId}/logs` (whole log; grep it in the
   sandbox). Your change → fix, test, local gates, push. Unrelated (flake, infra) → the log line goes
-  in your report. Policy checks (bot-approval counts, human sign-off, labels) aren't yours — ignore.
+  in your report. Policy checks (bot-approval counts, human sign-off, labels) aren't yours: ignore
+  them.
 - **No checks** → a fork PR's run may await maintainer approval
   (`/repos/{o}/{r}/actions/runs?head_sha=<sha>` → `conclusion: action_required`). Tell the
   requester; the watch fires once CI runs.

@@ -401,6 +401,8 @@ if ctx_bool("monitoring_enabled", True) and _asset_available:
         # Runtime log retention + sandbox alarms (a deploy pipeline passes both ARNs to this step).
         runtime_arn=ctx("runtime_arn"),
         sandbox_runtime_arn=ctx("sandbox_runtime_arn"),
+        # The Scheduler stack (and its watcher) exists only with a runtime to dispatch to.
+        watcher_enabled=bool(ctx("runtime_arn")) and global_schedules_enabled,
         env=env,
     )
     if "slack_stack" in globals():

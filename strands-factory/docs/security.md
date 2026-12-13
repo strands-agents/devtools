@@ -18,7 +18,9 @@ Anyone who can put text in front of the agent can try to make it use any token, 
 | Slack | Answer DMs, and tags in the optional home channel, in the thread that started the run | Everything it reads is stored with the session, and everything it posts is visible to that conversation |
 | Watches | Run its own check code every few minutes in Monty, outside any run, and wake the conversation that armed it | The check holds no credential itself: the host functions read managed repositories with the sandbox's git token, or public HTTPS. A wake-up replays the arming run's context (person, Slack thread, memory scope) but cannot change schedules |
 
-The watcher Lambda loads the config secret, like the other ingress Lambdas, and runs agent-written code in the same process; Monty's isolation is what keeps that code from the agent's token. Write access to the watches table amounts to resuming any session with the trigger context stored for it, so only the agent runtime and the watcher hold it.
+Check code runs in a separate `monty` worker process with an empty environment, and reaches outside it only through the host functions. The watcher Lambda that hosts that worker loads the config secret, like the other ingress Lambdas, and its role can drive the agent through `InvokeAgentRuntime`: escaping Monty means getting that role. The follow-up that contains this is a separate check-runner Lambda with logging-only permissions that receives the sandbox token in its event. Write access to the watches table amounts to resuming any session with the trigger context stored for it, so only the agent runtime and the watcher hold it.
+
+A wake-up replays the person, role and other trigger context stored when the watch was armed, for up to 14 days, without checking them again against the people directory or the allow-lists.
 | Sandbox | Run every command the model writes, with open internet egress and, while `sandbox_bedrock_grants` is on, Bedrock access | Builds need `git`, `pip`, and `npm`; agent tests need a model |
 | Portal and CLI | Let any signed-in user read and post into every session and change every schedule | Signed-in users are not isolated from each other ([Portal and CLI users](#portal-and-cli-users)) |
 
@@ -129,6 +131,7 @@ When someone leaves or loses access:
 1. **Disable their directory row.** Run `strands-factory people add <id> --disabled ...` or `strands-factory people remove <id>`.
 2. **Revoke their other grants.** Remove them from the Slack secret's `allowed_users`, `STRANDLY_MENTION_ALLOWED_AUTHORS`, and the allowed GitHub orgs, and disable their Cognito user with `aws cognito-idp admin-disable-user`.
 3. **Review their jobs.** Scheduled jobs keep running after the person who created them leaves. On the portal's Schedules page, pause or delete the ones they created or changed that you no longer want.
+4. **Stop their watches.** A watch keeps waking its conversation, as the person who armed it, until it ends (at most 14 days). Set `status` to `cancelled` on their conversations' items in the watches table.
 
 ## Shut it off
 

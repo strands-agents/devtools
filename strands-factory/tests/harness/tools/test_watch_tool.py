@@ -115,3 +115,20 @@ def test_a_wake_up_cannot_write_schedules():
     assert requester_of(ctx).can_write
     woken = RuntimeContext(session_id=SID, event={**EVENT, "slackUserId": "U1", WATCH_ID_KEY: "w-1"})
     assert requester_of(woken).origin == "unknown" and not requester_of(woken).can_write
+
+
+def test_a_github_watch_needs_the_sandbox_token(monkeypatch):
+    monkeypatch.setattr(Host, "_github_sync", lambda self, url: {"state": "open"})
+    svc = WatchService(WatchStore(FakeDynamo(), "watches"))
+    code = "pr = await github_get('/repos/o/r/pulls/1')\nNone"
+
+    def tool_with(token: str | None) -> Any:
+        return make_watch_tool(
+            RuntimeContext(session_id=SID), lambda: svc, lambda: Host(github_token=token, managed_owners=["o"])
+        )
+
+    out = _call(tool_with(None), action="create", code=code)
+    assert out["status"] == "error" and "STRANDLY_SANDBOX_GIT_TOKEN" in _text(out)
+    assert svc.list_for_session(SID) == []
+    assert _call(tool_with("t"), action="create", code=code)["status"] == "success"
+    assert _call(tool_with(None), action="create", code="None")["status"] == "success"
