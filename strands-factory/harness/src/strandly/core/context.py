@@ -58,10 +58,12 @@ WATCH_ID_KEY = "watchId"
 # Invocation-state key ``run_turn`` stamps with the CURRENT turn's ``RuntimeContext``: the agent is
 # cached per session, so a tool that depends on who triggered the turn reads it from here.
 RUN_CONTEXT_STATE_KEY = "strandly.run_context"
-# A run another session's message started: its trigger source prefix and its hop count (1 = sent by
-# a run no message started), both set only by the scheduled invoker (``ops/schedules/messages.py``).
+# A run another session's message started: its trigger source prefix, its hop count (1 = sent by
+# a run no message started) and the new sessions its lineage may still start, all set only by the
+# scheduled invoker (``ops/schedules/messages.py``).
 MESSAGE_TRIGGER_PREFIX = "message:"
 MESSAGE_HOPS_KEY = "messageHops"
+MESSAGE_BUDGET_KEY = "messageBudget"
 
 # Slack channel-id prefix for an IM (a 1:1 direct message). Channel ids are typed by their first
 # letter — ``D`` is a DM, ``C``/``G`` are (multi-person) channels and group DMs. This matters because

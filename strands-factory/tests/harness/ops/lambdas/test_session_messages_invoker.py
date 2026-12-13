@@ -35,7 +35,7 @@ def launches(monkeypatch) -> list[dict[str, Any]]:
 
 
 def _message(**request: Any) -> dict[str, Any]:
-    body = {"prompt": "Triage issue 7.", "name": "Triage #7", "sender_session_id": SENDER, "hops": 1}
+    body = {"prompt": "Triage issue 7.", "name": "Triage #7", "sender_session_id": SENDER, "hops": 1, "budget": 3}
     return invoker.lambda_handler({"message": {**body, **request}})
 
 
@@ -45,7 +45,7 @@ def test_a_message_without_a_session_starts_a_new_one(launches):
     (call,) = launches
     assert re.fullmatch(r"spawn-triage-7-[0-9a-f]{8}", call["session"])
     assert out["outcome"]["session_id"] == call["session"] and out["outcome"]["task_id"] == "t1"
-    assert call["triggerSource"] == f"message:{SENDER}" and call["messageHops"] == 1
+    assert call["triggerSource"] == f"message:{SENDER}" and call["messageHops"] == 1 and call["messageBudget"] == 2
 
 
 def test_every_new_session_is_its_own(launches):
@@ -57,6 +57,12 @@ def test_every_new_session_is_its_own(launches):
 def test_a_message_to_an_existing_session_lands_there(launches):
     out = _message(session_id="sched-daily-20300101", name="")
     assert out["outcome"]["session_id"] == "sched-daily-20300101" and launches[0]["session"] == "sched-daily-20300101"
+
+
+@pytest.mark.parametrize("budget", [0, 3])
+def test_a_message_to_an_existing_session_carries_the_budget_unspent(launches, budget):
+    _message(session_id="portal-1", name="", budget=budget)
+    assert launches[0]["messageBudget"] == budget
 
 
 def test_the_message_names_its_sender_first(launches):
@@ -86,6 +92,12 @@ def test_a_busy_session_is_a_busy_outcome(launches, monkeypatch):
         ({"hops": 11}, "at most 10 hops"),
         ({"hops": True}, "at most 10 hops"),
         ({"hops": "1"}, "at most 10 hops"),
+        ({"budget": None}, "budget must be 0-20"),
+        ({"budget": -1}, "budget must be 0-20"),
+        ({"budget": 21}, "budget must be 0-20"),
+        ({"budget": True}, "budget must be 0-20"),
+        ({"budget": "1"}, "budget must be 0-20"),
+        ({"budget": 0}, "may start no more new sessions"),
         ({"sender_session_id": ""}, "sender_session_id is not a valid session id"),
         ({"session_id": "../x"}, "session_id is not a valid session id"),
         ({"session_id": "a b"}, "session_id is not a valid session id"),
@@ -179,3 +191,9 @@ def test_remote_call_sends_the_event_and_reads_the_outcome():
 @pytest.mark.parametrize(("answer", "status"), [({"weird": 1}, "maybe-dispatched"), (ValueError("down"), "error")])
 def test_remote_call_never_raises(answer, status):
     assert messages.remote_call(FakeLambda(answer), "arn:fn", {"cancel": {}}).status == status
+
+
+def test_the_schedules_kill_switch_does_not_stop_a_cancel(cancels, monkeypatch):
+    monkeypatch.setenv(dispatch.ENV_ENABLED, "false")
+    out = invoker.lambda_handler({"cancel": {"session_id": "portal-1", "sender_session_id": SENDER}})
+    assert out["outcome"]["status"] == "cancelled" and len(cancels) == 1

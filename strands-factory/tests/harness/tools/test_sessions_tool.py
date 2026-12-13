@@ -49,11 +49,15 @@ class Invoker:
         return self.outcome
 
 
-def _call(invoker: Invoker | None, ctx: RuntimeContext, repositories: tuple[str, ...] = (), **args: Any) -> tuple[str, str]:
+def _sessions_tool(invoker: Invoker | None, repositories: tuple[str, ...] = ()) -> Any:
     known = [_row(0, canonical_session_id("strands-agents/sdk-python", "pr", 12)), _row(1, "sched-j")]
-    tool = make_sessions_tool(lambda: FakeLedger(known), lambda: None, lambda: None,  # type: ignore[arg-type,return-value]
+    return make_sessions_tool(lambda: FakeLedger(known), lambda: None, lambda: None,  # type: ignore[arg-type,return-value]
                               (lambda: invoker) if invoker else None, actions_schedule_repositories=repositories)
-    out = tool(tool_context=_state(ctx), **args)
+
+
+def _call(invoker: Invoker | None, ctx: RuntimeContext, repositories: tuple[str, ...] = (), *, tool: Any = None,
+          **args: Any) -> tuple[str, str]:
+    out = (tool or _sessions_tool(invoker, repositories))(tool_context=_state(ctx), **args)
     return out["status"], out["content"][0]["text"]
 
 
@@ -66,7 +70,7 @@ def test_send_without_a_session_starts_a_new_one_from_the_run_context():
     status, text = _send(invoker, _writable())
     assert status == "success" and 'sessions(action="read", session_id="spawn-x-0a1b2c3d")' in text
     assert invoker.events == [{"message": {"session_id": "", "name": "x", "prompt": "p", "interrupt": False,
-                                           "sender_session_id": "slack-1", "hops": 1}}]
+                                           "sender_session_id": "slack-1", "hops": 1, "budget": 10}}]
 
 
 def test_send_to_an_existing_session_resolves_it_like_read():
@@ -97,7 +101,8 @@ def test_an_uncertain_cancel_says_to_check_the_session():
 
 def test_hops_come_from_the_run_context_only():
     invoker = Invoker()
-    sent = RuntimeContext(session_id="spawn-a-0a1b2c3d", event={"triggerSource": "message:slack-1", "messageHops": 4})
+    sent = RuntimeContext(session_id="spawn-a-0a1b2c3d", event={"triggerSource": "message:slack-1", "messageHops": 4,
+                                                                "messageBudget": 2})
     _send(invoker, sent)
     assert invoker.events[-1]["message"]["hops"] == 5
     assert invoker.events[-1]["message"]["sender_session_id"] == "spawn-a-0a1b2c3d"
@@ -111,6 +116,66 @@ def test_send_refuses_past_the_hop_limit_without_calling_the_invoker(hops):
     ctx = RuntimeContext(session_id="spawn-a-0a1b2c3d", event={"triggerSource": "message:slack-1", "messageHops": hops})
     status, text = _send(invoker, ctx)
     assert status == "error" and "at most 10 hops" in text and invoker.events == []
+
+
+def test_a_turn_starts_at_most_five_new_sessions_and_messages_existing_ones_freely():
+    invoker, ctx = Invoker(), _writable()
+    tool = _sessions_tool(invoker)
+    assert [_send(invoker, ctx, tool=tool)[0] for _ in range(6)] == ["success"] * 5 + ["error"]
+    assert "at most 5 new sessions" in _send(invoker, ctx, tool=tool)[1]
+    assert _send(invoker, ctx, tool=tool, session_id="sched-j")[0] == "success"
+    assert len(invoker.events) == 6
+    assert _send(invoker, _writable(), tool=tool)[0] == "success"  # the next turn counts afresh
+
+
+def test_each_new_session_takes_half_the_remaining_budget():
+    invoker, ctx = Invoker(), _writable()
+    tool = _sessions_tool(invoker)
+    for _ in range(5):
+        _send(invoker, ctx, tool=tool)
+    _send(invoker, ctx, tool=tool, session_id="sched-j")
+    assert [e["message"]["budget"] for e in invoker.events] == [10, 5, 3, 1, 1, 0]
+
+
+def test_the_budget_comes_from_a_message_run_context_only():
+    invoker = Invoker()
+    sent = RuntimeContext(session_id="spawn-a-0a1b2c3d", event={"triggerSource": "message:slack-1", "messageBudget": 3})
+    tool = _sessions_tool(invoker)
+    assert [_send(invoker, sent, tool=tool)[0] for _ in range(3)] == ["success", "success", "error"]
+    assert _send(invoker, sent, tool=tool, session_id="sched-j")[0] == "success"
+    assert [e["message"]["budget"] for e in invoker.events] == [2, 1, 0]
+    _send(invoker, _writable(messageBudget=1))  # a human's run: the default budget
+    assert invoker.events[-1]["message"]["budget"] == 10
+
+
+@pytest.mark.parametrize("budget", [None, 0, -1, 21, True, "5"])
+def test_a_message_run_without_a_valid_budget_starts_no_new_session(budget):
+    invoker = Invoker()
+    status, text = _send(invoker, RuntimeContext(
+        session_id="spawn-a-0a1b2c3d", event={"triggerSource": "message:slack-1", "messageBudget": budget}))
+    assert status == "error" and "no more new sessions" in text and invoker.events == []
+
+
+@pytest.mark.parametrize("forged", [{}, {"slackChannelId": "D0DM", "slackUserId": "U1", "slackThreadTs": "1.2"}])
+def test_a_message_started_dm_turn_acts_as_the_team(monkeypatch, forged):
+    from strandly.memory.scopes import TEAM_ACTOR, memory_actor
+    from strandly.serve.cache import agent_cache_key
+
+    monkeypatch.setattr("strandly.mcp_clients.build_mcp_clients", lambda _: [])
+    calls: list[Any] = []
+    monkeypatch.setattr("strandly.tools.slack._slack_api", lambda *a: calls.append(a) or {"ok": True})
+    dm = {"slackChannelId": "D0DM", "slackUserId": "U1", "slackThreadTs": "1.2"}
+    owner = RuntimeContext(session_id="slack-T1-D0DM-1-2", event={**dm, "triggerSource": "slack:U1"})
+    sent = RuntimeContext(session_id="slack-T1-D0DM-1-2", event={**forged, "triggerSource": "message:spawn-a-0a1b2c3d",
+                                                                 "messageHops": 1, "messageBudget": 0})
+    assert memory_actor(sent) == TEAM_ACTOR != memory_actor(owner)
+    assert agent_cache_key(sent) != agent_cache_key(owner)
+    config = Config(values={"STRANDLY_SLACK_BOT_TOKEN": "xoxb-test", "STRANDLY_SLACK_HOME_CHANNEL_ENABLED": "true",
+                            "STRANDLY_SLACK_HOME_CHANNEL": "C0HOME"})
+    tools = {t.tool_name: t for t in build_tools(config, sent, sandbox=None, spawn_depth=0)}
+    assert ("notify_team" in tools) is not forged  # what the invoker launches carries no Slack channel
+    post = tools["use_slack"](tool_context=_state(sent), action="chat.postMessage", channel_id="D0DM", text="x")
+    assert post["status"] == "error" and calls == []
 
 
 def test_cancel_sends_the_cancel_event():
@@ -142,7 +207,8 @@ def test_a_run_that_may_not_change_schedules_may_not_send_or_cancel(event, actio
     "ctx",
     [
         RuntimeContext(session_id="sched-daily-20300102", event={"triggerSource": "scheduled:daily"}),
-        RuntimeContext(session_id="slack-T-D0DM-1", event={"triggerSource": "message:spawn-a-0a1b2c3d", "messageHops": 1}),
+        RuntimeContext(session_id="slack-T-D0DM-1", event={"triggerSource": "message:spawn-a-0a1b2c3d", "messageHops": 1,
+                                                                                   "messageBudget": 1}),
     ],
 )
 def test_bound_scheduled_and_message_started_runs_may_send(ctx):

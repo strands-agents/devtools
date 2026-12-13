@@ -5,7 +5,9 @@ The agent may not invoke its own runtime, so its ``sessions`` tool asks the sche
 a new ``spawn-`` session or in an existing one, with the sender named on its first line, under
 ``triggerSource`` ``message:<sender session>``; that run acts as the team like a scheduled run
 (``tools/schedule.py``). It carries its hop count (``messageHops``) so a chain of messages stops
-at ``MESSAGE_MAX_HOPS``. Nothing waits for it: the result is read later with the ``sessions`` tool.
+at ``MESSAGE_MAX_HOPS``, and its lineage's budget (``messageBudget``) of new sessions: a new session
+gets the share it was sent less itself, an existing one the sender's remaining budget. Nothing
+waits for it: the result is read later with the ``sessions`` tool.
 """
 
 from __future__ import annotations
@@ -18,8 +20,8 @@ from dataclasses import asdict
 from typing import Any
 
 from strandly.core.config import AWS_REGION, RUNTIME_ARN, Config
-from strandly.core.constants import MESSAGE_MAX_HOPS
-from strandly.core.context import MESSAGE_HOPS_KEY, MESSAGE_TRIGGER_PREFIX
+from strandly.core.constants import MESSAGE_LINEAGE_BUDGET, MESSAGE_MAX_HOPS
+from strandly.core.context import MESSAGE_BUDGET_KEY, MESSAGE_HOPS_KEY, MESSAGE_TRIGGER_PREFIX
 from strandly.ops.schedules import dispatch
 from strandly.ops.schedules.dispatch import DISABLED, DISPATCHED, ERROR, MAYBE, RunOutcome
 from strandly.ops.schedules.model import SURFACE_AGENT
@@ -55,22 +57,30 @@ def send_message(request: dict[str, Any], config: Config) -> RunOutcome:
         return RunOutcome(DISABLED, "", detail="Scheduled jobs and session messages are globally disabled.")
     prompt = str(request.get("prompt") or "").strip()
     hops = request.get("hops")
+    budget = request.get("budget")
     try:
         sender = _session(request, "sender_session_id")
         if not prompt or len(prompt) > LIMITS[SURFACE_AGENT].max_prompt_chars:
             raise ValidationError(f"prompt must be 1-{LIMITS[SURFACE_AGENT].max_prompt_chars} characters")
         if not isinstance(hops, int) or isinstance(hops, bool) or not 1 <= hops <= MESSAGE_MAX_HOPS:
             raise ValidationError(f"messages chain at most {MESSAGE_MAX_HOPS} hops")
+        if not isinstance(budget, int) or isinstance(budget, bool) or not 0 <= budget <= MESSAGE_LINEAGE_BUDGET:
+            raise ValidationError(f"budget must be 0-{MESSAGE_LINEAGE_BUDGET}")
         if request.get("session_id"):
             session_id = _session(request, "session_id")
         else:
+            if budget < 1:
+                raise ValidationError("this chain of sessions may start no more new sessions")
+            budget -= 1
             name = str(request.get("name") or "").strip()
             if not name or len(name) > _MAX_NAME:
                 raise ValidationError(f"a new session needs a name of 1-{_MAX_NAME} characters")
             session_id = spawn_session_id(name)
     except ValidationError as e:
         return RunOutcome(INVALID, "", detail=str(e))
-    extra: dict[str, Any] = {"triggerSource": f"{MESSAGE_TRIGGER_PREFIX}{sender}", MESSAGE_HOPS_KEY: hops}
+    extra: dict[str, Any] = {
+        "triggerSource": f"{MESSAGE_TRIGGER_PREFIX}{sender}", MESSAGE_HOPS_KEY: hops, MESSAGE_BUDGET_KEY: budget,
+    }
     if not request.get("interrupt"):
         extra["queueStrategy"] = "reject"
     text = (
