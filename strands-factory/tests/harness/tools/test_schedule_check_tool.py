@@ -150,3 +150,16 @@ def test_a_wake_up_cannot_cancel_a_check_another_requester_armed_here(env):
     eves = next(j for j in env.checks() if j.name == "eves")
     status, text = env.call({**SLACK, WATCH_ID_KEY: mine.id}, action="delete", job_id=eves.id)
     assert status == "error" and "its own requester" in text and len(env.checks()) == 2
+
+
+def test_an_old_conversation_cancels_its_converted_watch_by_its_old_id(env):
+    from strandly.ops.schedules.checks import CheckRequest
+    from strandly.ops.schedules.model import Actor
+
+    actor = Actor("slack:U0BOB", "agent", "slack")
+    job = env.service.create_check(CheckRequest(name="ci", code="None", session_id=SID, context={}), actor)
+    converted = job.with_changes(id="chk-w-0123456789ab")
+    env.service.store.create(converted, env.service._revision(converted, "create", actor, NOW))
+    woken = {**SLACK, WATCH_ID_KEY: "w-0123456789ab"}  # a wake-up the old watcher sent
+    assert env.call(woken, action="delete", job_id="w-0123456789ab")[0] == "success"
+    assert env.service.store.get("chk-w-0123456789ab") is None

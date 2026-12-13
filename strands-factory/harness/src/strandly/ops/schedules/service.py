@@ -627,7 +627,7 @@ class ScheduleService:
         now = self._clock()
         parent = None
         if parent_id:
-            parent = self.store.get(parent_id)
+            parent = self.store.get(checks.job_id_for(parent_id))
             if parent is None or not parent.is_check:
                 raise ValidationError("the check job that woke this turn is gone; a person must ask again")
         job_id = f"{CHECK_ID_PREFIX}{slug(request.name)[:30].strip('-') or 'check'}-{secrets.token_hex(3)}"
@@ -656,7 +656,8 @@ class ScheduleService:
         is left for the next pass, and once claimed the old watcher can no longer write it. The job
         is then built from the claimed watch, so it starts from exactly that state, and the watch is
         marked migrated. A pass that stops halfway is finished by the next: a claimed watch converts
-        to the same job id, so its job is made once."""
+        to the same job id, and a job id with any revision (made, and maybe cancelled since) is never
+        made again, so the job is made once and a cancel sticks."""
         created: list[str] = []
         now = self._clock()
         for watch in legacy.list_pending():
@@ -667,15 +668,23 @@ class ScheduleService:
                     continue
                 watch = claimed
             job = checks.job_from_legacy(watch, now)
-            job = job.with_changes(version=self.store.latest_rev(job.id) + 1)
-            try:
-                self.store.create(job, self._revision(job, "create", checks.MIGRATION_ACTOR, now))
-            except ConflictError:
-                logger.info("schedules: watch %r was already converted", watch.id)
+            made = self.store.latest_rev(job.id)
+            if made:
+                logger.info("schedules: watch %r was already converted to %r", watch.id, job.id)
             else:
-                self._sync(job)
-                created.append(job.id)
-            legacy.finish(watch, job.id)
+                job = job.with_changes(version=1)
+                try:
+                    self.store.create(job, self._revision(job, "create", checks.MIGRATION_ACTOR, now))
+                except ConflictError:
+                    logger.info("schedules: watch %r was converted concurrently", watch.id)
+                else:
+                    created.append(job.id)
+                    try:
+                        self._sync(job)
+                    except Exception:  # noqa: BLE001 — the row is unsynced; reconcile creates its schedule
+                        logger.warning("schedules: syncing converted watch %r failed", job.id, exc_info=True)
+            if not legacy.finish(watch, job.id):
+                logger.warning("schedules: watch %r changed after its claim; left %r as converted", watch.id, job.id)
         return created
 
     def _write_counted(

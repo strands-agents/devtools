@@ -57,7 +57,12 @@ from strandly.core.context import (
     is_direct_invoke_payload,
 )
 from strandly.ops.schedules import expressions
-from strandly.ops.schedules.checks import DEFAULT_INTERVAL_MINUTES, DEFAULT_MAX_FIRES, CheckRequest
+from strandly.ops.schedules.checks import (
+    DEFAULT_INTERVAL_MINUTES,
+    DEFAULT_MAX_FIRES,
+    CheckRequest,
+    job_id_for,
+)
 from strandly.ops.schedules.dispatch import is_slack_dm
 from strandly.ops.schedules.messages import MESSAGE_SOURCE_RE
 from strandly.ops.schedules.model import (
@@ -596,6 +601,7 @@ def make_schedule_tool(
         requester = requester_of(current)
         if verb == "create" and check.strip():
             return _create_check(current, requester, name, check, when, expires_at, max_fires, check_state)
+        job_id = job_id_for(job_id.strip()) if job_id.strip() else job_id
         if verb == "delete" and (current.event or {}).get(WATCH_ID_KEY) and job_id.strip():
             return _delete_own_check(current, job_id.strip())
         if verb not in READ_ACTIONS | WRITE_ACTIONS:
@@ -718,7 +724,7 @@ def make_schedule_tool(
             svc = service()
             actor, origin = requester.actor, requester.provenance
             if parent_id:
-                parent = svc.get(parent_id)
+                parent = svc.get(job_id_for(parent_id))
                 if not parent.check or parent.check.session_id != (ctx.session_id or ""):
                     return _result("error", "a wake-up can only re-arm a check job of its own conversation")
                 actor, origin = parent.created_by, parent.origin
@@ -777,7 +783,7 @@ def make_schedule_tool(
         try:
             svc = service()
             job = svc.get(job_id)
-            waker = svc.get(str((ctx.event or {}).get(WATCH_ID_KEY)))
+            waker = svc.get(job_id_for(str((ctx.event or {}).get(WATCH_ID_KEY))))
             if (
                 not job.check
                 or job.check.session_id != (ctx.session_id or "")

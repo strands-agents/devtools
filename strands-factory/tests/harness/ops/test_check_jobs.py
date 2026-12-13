@@ -665,3 +665,31 @@ def test_the_launch_budget_is_measured_after_the_check(env):
 
     env.service._run_check = slow
     assert env.fire(job.id, deadline=start + timedelta(seconds=450)) == "pending"
+
+
+
+def test_a_converted_job_cancelled_before_its_watch_was_marked_stays_cancelled(env):
+    ddb, legacy = _legacy(env)
+    legacy.finish = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("Lambda killed"))  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        env.service.migrate_legacy_watches(legacy)
+    job = env.job("chk-w-0123456789ab")
+    env.service.delete(job.id, ALICE, expected_version=job.version)  # the requester cancels it
+    del legacy.finish
+    assert env.service.migrate_legacy_watches(legacy) == []
+    assert env.job("chk-w-0123456789ab") is None
+    assert ddb.items["w-0123456789ab"]["status"] == {"S": "migrated"}
+
+
+def test_a_failed_schedule_sync_still_marks_the_watch(env):
+    ddb, legacy = _legacy(env)
+    env.scheduler.fail = {"create_schedule", "update_schedule"}
+    env.service._sleep = lambda _s: None
+    assert env.service.migrate_legacy_watches(legacy) == ["chk-w-0123456789ab"]
+    assert ddb.items["w-0123456789ab"]["status"] == {"S": "migrated"}
+
+
+def test_an_old_watch_id_names_its_check_job():
+    assert checks.job_id_for("w-0123456789ab") == "chk-w-0123456789ab"
+    assert checks.job_id_for("w-abc123") == "w-abc123"  # an agent job named "w"
+    assert checks.job_id_for("chk-pr-7-abc123") == "chk-pr-7-abc123"

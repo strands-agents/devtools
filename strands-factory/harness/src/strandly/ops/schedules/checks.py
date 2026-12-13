@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -80,6 +81,8 @@ RunCheck = Callable[[Job, Any], CheckResult]
 Send = Callable[..., RunOutcome]
 
 
+#: The ids of the retired watcher's watches (``w-`` + 12 hex digits, ``secrets.token_hex(6)``).
+_LEGACY_ID = re.compile(r"w-[0-9a-f]{12}")
 #: Who converted a watch of the retired watcher, when its trigger context names no requester.
 MIGRATION_ACTOR = Actor("system:migrated-watch", SURFACE_SYSTEM, TEAM_ISSUER)
 #: Who purges an ended check job.
@@ -318,6 +321,14 @@ def _finish(
         return "changed"
     drop_schedule(job.id)
     return f"finished-{outcome}"
+
+
+def job_id_for(job_id: str) -> str:
+    """The check job a converted watch became: its old ``w-...`` id, still in that conversation's
+    history and wake-ups, maps to ``chk-w-...``."""
+    if _LEGACY_ID.fullmatch(job_id):
+        return f"{CHECK_ID_PREFIX}{job_id}"
+    return job_id
 
 
 def actor_from_context(context: dict[str, Any]) -> Actor:
