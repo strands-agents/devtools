@@ -159,13 +159,13 @@ def test_the_pr_babysit_check_runs_in_monty(monkeypatch):
 
     text = (Path(builtin_skills_dir()) / "_shared" / "pr-babysit.md").read_text()
     code = text.split("```python\n", 1)[1].split("```", 1)[0]
-    code = code.replace("OWNER/REPO", "o/r").replace("NUMBER", "7").replace("YOUR_LOGIN", "strandly-the-agent")
+    code = code.replace("OWNER/REPO", "o/r").replace("NUMBER", "7").replace("YOUR_LOGIN", "example-bot")
     pages = {
         "/pulls/7": {"state": "open", "merged": False, "draft": False, "head": {"sha": "abc1234"}},
         "/check-runs": {"check_runs": [{"name": "unit", "status": "completed", "conclusion": "failure", "id": 9}]},
         "/status": {"statuses": []},
         "/reviews": [{"id": 1, "user": {"login": "github-actions[bot]"}, "state": "COMMENTED"}],
-        "/issues/7/comments": [{"id": 2, "user": {"login": "strandly-the-agent"}}],
+        "/issues/7/comments": [{"id": 2, "user": {"login": "example-bot"}}],
         "/pulls/7/comments": [],
     }
     monkeypatch.setattr(
@@ -174,7 +174,7 @@ def test_the_pr_babysit_check_runs_in_monty(monkeypatch):
     host = Host(github_token=None, managed_owners=["o"])
     first = _run(code, {}, host)
     assert first.error is None and first.fire and not first.done
-    assert "github-actions[bot] (1)" in first.summary and "strandly-the-agent" not in first.summary
+    assert "github-actions[bot] (1)" in first.summary and "example-bot" not in first.summary
     assert "not green: unit" in first.summary
     assert first.state == {"marks": {"reviews": 1, "comments": 2, "review_comments": 0}, "ci_sha": "abc1234"}
     again = _run(code, first.state, Host(github_token=None, managed_owners=["o"]))

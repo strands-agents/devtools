@@ -453,6 +453,7 @@ def test_active_legacy_watches_become_check_jobs_once(env):
     assert job.created_by == Actor("slack:U1", "agent", "slack") and job.origin["trigger"] == "slack:U1"
     assert env.schedule(job.id) is not None
     assert ddb.items["w-0123456789ab"]["status"] == {"S": "migrated"}
+    assert ddb.items["w-0123456789ab"]["version"] == {"N": "4"}  # a late write by the old watcher fails
     assert env.service.migrate_legacy_watches(legacy) == []
 
 

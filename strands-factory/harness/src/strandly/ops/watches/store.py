@@ -52,7 +52,8 @@ class LegacyWatchStore:
             self._client.update_item(
                 TableName=self._table,
                 Key={"id": self._ser.serialize(watch.id)},
-                UpdateExpression="SET #status = :migrated, #job = :job",
+                # The version bump makes a write the retired watcher started before this one fail.
+                UpdateExpression="SET #status = :migrated, #job = :job, #version = #version + :one",
                 ConditionExpression="#version = :version AND #status = :active",
                 ExpressionAttributeNames={"#status": "status", "#job": "migrated_to", "#version": "version"},
                 ExpressionAttributeValues={
@@ -60,6 +61,7 @@ class LegacyWatchStore:
                     ":job": self._ser.serialize(job_id),
                     ":version": self._ser.serialize(watch.version),
                     ":active": self._ser.serialize(LEGACY_ACTIVE),
+                    ":one": self._ser.serialize(1),
                 },
             )
         except Exception as error:

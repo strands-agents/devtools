@@ -32,3 +32,4 @@ class FakeDynamo:
             raise _Conflict()
         current["status"] = values[":migrated"]
         current["migrated_to"] = values[":job"]
+        current["version"] = {"N": str(int(current["version"]["N"]) + 1)}
