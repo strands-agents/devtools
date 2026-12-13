@@ -32,6 +32,7 @@ from strandly.ops.schedules.model import (
     CHECK_EXHAUSTED,
     CHECK_EXPIRED,
     CHECK_FAILED,
+    CHECK_ID_PREFIX,
     CHECK_UNDELIVERED,
     KIND_RECURRING,
     STATUS_ACTIVE,
@@ -338,7 +339,7 @@ def job_from_legacy(watch: LegacyWatch, now: datetime) -> Job:
     trigger context, wake-ups so far, expiry and any wake-up still pending."""
     minutes = min(MAX_INTERVAL_MINUTES, max(MIN_INTERVAL_MINUTES, -(-int(watch.interval_seconds) // 60)))
     return Job(
-        id=watch.id,
+        id=f"{CHECK_ID_PREFIX}{watch.id}",
         name=watch.name or watch.id,
         kind=KIND_RECURRING,
         expression=rate_expression(minutes),

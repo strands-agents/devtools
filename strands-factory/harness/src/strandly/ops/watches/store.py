@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
-from strandly.ops.watches.model import LEGACY_ACTIVE, LEGACY_MIGRATED, LegacyWatch
+from strandly.ops.watches.model import LEGACY_ACTIVE, LEGACY_MIGRATED, LEGACY_MIGRATING, LegacyWatch
 
 
 def _plain(value: Any) -> Any:
@@ -20,7 +21,8 @@ def _plain(value: Any) -> Any:
 
 
 class LegacyWatchStore:
-    """Lists the active legacy watches and marks one migrated (``client``: low-level boto3)."""
+    """Lists the legacy watches still to convert, and claims and marks them (``client``: low-level
+    boto3). Every write is conditional on the version read."""
 
     def __init__(self, client: Any, table: str) -> None:
         from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
@@ -29,13 +31,17 @@ class LegacyWatchStore:
         self._table = table
         self._ser, self._de = TypeSerializer(), TypeDeserializer()
 
-    def list_active(self) -> list[LegacyWatch]:
+    def list_pending(self) -> list[LegacyWatch]:
+        """The watches still to convert: active ones, and ones a pass claimed but didn't finish."""
         watches: list[LegacyWatch] = []
         kwargs: dict[str, Any] = {
             "TableName": self._table,
-            "FilterExpression": "#status = :active",
+            "FilterExpression": "#status IN (:active, :migrating)",
             "ExpressionAttributeNames": {"#status": "status"},
-            "ExpressionAttributeValues": {":active": self._ser.serialize(LEGACY_ACTIVE)},
+            "ExpressionAttributeValues": {
+                ":active": self._ser.serialize(LEGACY_ACTIVE),
+                ":migrating": self._ser.serialize(LEGACY_MIGRATING),
+            },
             "ConsistentRead": True,
         }
         while True:
@@ -46,23 +52,38 @@ class LegacyWatchStore:
                 return watches
             kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
 
-    def mark_migrated(self, watch: LegacyWatch, job_id: str) -> bool:
-        """``False`` if the watch changed since it was read (left for the next pass)."""
+    def claim(self, watch: LegacyWatch) -> LegacyWatch | None:
+        """Take an active watch for conversion (``migrating``), bumping its version so a write the
+        retired watcher started earlier fails and its scan skips the watch from now on. ``None``
+        if the watch changed since it was read (a tick, its end, a cancel): the next pass re-reads."""
+        ok = self._set(watch, LEGACY_ACTIVE, LEGACY_MIGRATING)
+        return replace(watch, status=LEGACY_MIGRATING, version=watch.version + 1) if ok else None
+
+    def finish(self, watch: LegacyWatch, job_id: str) -> bool:
+        """Mark a claimed watch ``migrated`` to ``job_id``."""
+        return self._set(watch, LEGACY_MIGRATING, LEGACY_MIGRATED, job_id=job_id)
+
+    def _set(self, watch: LegacyWatch, expected: str, status: str, job_id: str | None = None) -> bool:
+        update = "SET #status = :status, #version = #version + :one"
+        values = {
+            ":status": self._ser.serialize(status),
+            ":expected": self._ser.serialize(expected),
+            ":version": self._ser.serialize(watch.version),
+            ":one": self._ser.serialize(1),
+        }
+        names = {"#status": "status", "#version": "version"}
+        if job_id:
+            update += ", #job = :job"
+            values[":job"] = self._ser.serialize(job_id)
+            names["#job"] = "migrated_to"
         try:
             self._client.update_item(
                 TableName=self._table,
                 Key={"id": self._ser.serialize(watch.id)},
-                # The version bump makes a write the retired watcher started before this one fail.
-                UpdateExpression="SET #status = :migrated, #job = :job, #version = #version + :one",
-                ConditionExpression="#version = :version AND #status = :active",
-                ExpressionAttributeNames={"#status": "status", "#job": "migrated_to", "#version": "version"},
-                ExpressionAttributeValues={
-                    ":migrated": self._ser.serialize(LEGACY_MIGRATED),
-                    ":job": self._ser.serialize(job_id),
-                    ":version": self._ser.serialize(watch.version),
-                    ":active": self._ser.serialize(LEGACY_ACTIVE),
-                    ":one": self._ser.serialize(1),
-                },
+                UpdateExpression=update,
+                ConditionExpression="#version = :version AND #status = :expected",
+                ExpressionAttributeNames=names,
+                ExpressionAttributeValues=values,
             )
         except Exception as error:
             if getattr(error, "response", {}).get("Error", {}).get("Code") == "ConditionalCheckFailedException":

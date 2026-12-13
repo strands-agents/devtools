@@ -102,6 +102,7 @@ class SchedulerStack(Stack):
         dlq.grant_send_messages(jobs_role)
         runner = self._check_runner(naming, asset_path)
         legacy_watches = self._legacy_watches(naming)
+        self._retired_watcher_logs(naming)
 
         # Built from the fixed function name, so the invoker can name itself as the target.
         invoker_arn = (
@@ -238,6 +239,17 @@ class SchedulerStack(Stack):
             ),
         )
 
+    def _retired_watcher_logs(self, naming: Naming) -> None:
+        """The retired watcher's log group, kept (RETAIN) so its last month of logs outlives the
+        Lambda; a later change drops it with the watches table."""
+        logs.LogGroup(
+            self,
+            "WatcherLogGroup",
+            log_group_name=f"/aws/lambda/{naming.hyphen}-watcher",
+            retention=logs.RetentionDays.ONE_MONTH,
+            removal_policy=RemovalPolicy.RETAIN,
+        )
+
     def _check_runner(self, naming: Naming, asset_path: Path) -> lambda_.Function:
         """Runs one check job's check in Monty for the invoker. Its role only writes logs: the
         sandbox git token arrives in its event, and nothing else of the deployment reaches it."""
@@ -259,10 +271,25 @@ class SchedulerStack(Stack):
             retention=logs.RetentionDays.ONE_MONTH,
             removal_policy=RemovalPolicy.DESTROY,
         )
+        # Not AWSLambdaBasicExecutionRole (logs:* on *): code that escaped Monty could write into
+        # any log group. This role may only append to the runner's own.
+        role = iam.Role(
+            self,
+            "CheckRunnerRole",
+            assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
+            description="The Strandly check runner: writes its own logs, nothing else.",
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["logs:CreateLogStream", "logs:PutLogEvents"],
+                resources=[log_group.log_group_arn],
+            )
+        )
         return lambda_.Function(
             self,
             "CheckRunnerFunction",
             function_name=naming.check_runner_function,
+            role=role,
             runtime=lambda_.Runtime.PYTHON_3_12,
             architecture=lambda_.Architecture.ARM_64,
             handler="strandly.ops.lambdas.check_runner.handler.lambda_handler",

@@ -27,6 +27,7 @@ from typing import Any
 from strandly.ops.schedules import checks, dispatch, expressions
 from strandly.ops.schedules.dispatch import RunOutcome
 from strandly.ops.schedules.model import (
+    CHECK_ID_PREFIX,
     KIND_ONCE,
     SESSION_DAILY,
     SESSION_MODES,
@@ -51,6 +52,7 @@ from strandly.ops.schedules.model import (
 )
 from strandly.ops.schedules.store import ConflictError, JobStore
 from strandly.ops.schedules.timer import JobTimer, TimerSettings, error_code
+from strandly.ops.watches.model import LEGACY_MIGRATING
 
 logger = logging.getLogger(__name__)
 
@@ -301,6 +303,12 @@ def _cancel_only(job: Job) -> None:
         raise ValidationError(f"{job.id!r} is a check job: it can only be cancelled (deleted)")
 
 
+def _agent_slug(name: str) -> str:
+    """An agent job's id stem, never in the check jobs' id space."""
+    stem = slug(name)
+    return f"job-{stem}"[:40].strip("-") if stem.startswith(CHECK_ID_PREFIX) or stem == "chk" else stem
+
+
 def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40].strip("-") or "job"
 
@@ -470,6 +478,8 @@ class ScheduleService:
         live = job.status in (STATUS_ACTIVE, STATUS_PAUSED)
         if not _ID_RE.match(job.id):
             raise ValidationError(f"bad job id {job.id!r} (lowercase letters, digits, '-', <=48)")
+        if job.id.startswith(CHECK_ID_PREFIX) and not job.is_check:
+            raise ValidationError(f"job ids starting {CHECK_ID_PREFIX!r} are for check jobs")
         if not job.name.strip() or len(job.name) > _MAX_NAME:
             raise ValidationError(f"name must be 1-{_MAX_NAME} characters")
         try:
@@ -563,7 +573,7 @@ class ScheduleService:
         except expressions.ExpressionError as e:
             raise ValidationError(str(e)) from e
         return Job(
-            id=spec.id or f"{slug(spec.name)}-{secrets.token_hex(3)}",
+            id=spec.id or f"{_agent_slug(spec.name)}-{secrets.token_hex(3)}",
             name=spec.name.strip(),
             kind=kind,
             expression=spec.expression.strip(),
@@ -620,7 +630,7 @@ class ScheduleService:
             parent = self.store.get(parent_id)
             if parent is None or not parent.is_check:
                 raise ValidationError("the check job that woke this turn is gone; a person must ask again")
-        job_id = f"chk-{slug(request.name)[:30].strip('-') or 'check'}-{secrets.token_hex(3)}"
+        job_id = f"{CHECK_ID_PREFIX}{slug(request.name)[:30].strip('-') or 'check'}-{secrets.token_hex(3)}"
 
         def build() -> Job:
             try:
@@ -638,11 +648,24 @@ class ScheduleService:
         return self._sync(job)
 
     def migrate_legacy_watches(self, legacy: Any) -> list[str]:
-        """Convert the active watches of the retired watcher (``legacy``: a ``LegacyWatchStore``)
-        into check jobs, once each, and mark them migrated; returns the job ids created."""
+        """Convert the watches of the retired watcher (``legacy``: a ``LegacyWatchStore``) into
+        check jobs; returns the job ids created.
+
+        Each watch is claimed first (active to migrating, conditional on the version read, which
+        the claim bumps). A watch the old watcher ticked, ended, or someone cancelled since the read
+        is left for the next pass, and once claimed the old watcher can no longer write it. The job
+        is then built from the claimed watch, so it starts from exactly that state, and the watch is
+        marked migrated. A pass that stops halfway is finished by the next: a claimed watch converts
+        to the same job id, so its job is made once."""
         created: list[str] = []
         now = self._clock()
-        for watch in legacy.list_active():
+        for watch in legacy.list_pending():
+            if watch.status != LEGACY_MIGRATING:
+                claimed = legacy.claim(watch)
+                if claimed is None:
+                    logger.info("schedules: watch %r changed while converting; next pass", watch.id)
+                    continue
+                watch = claimed
             job = checks.job_from_legacy(watch, now)
             job = job.with_changes(version=self.store.latest_rev(job.id) + 1)
             try:
@@ -652,7 +675,7 @@ class ScheduleService:
             else:
                 self._sync(job)
                 created.append(job.id)
-            legacy.mark_migrated(watch, job.id)
+            legacy.finish(watch, job.id)
         return created
 
     def _write_counted(
@@ -842,6 +865,8 @@ class ScheduleService:
         """
         revisions = self.store.revisions(job_id)
         snapshot = next((r.snapshot for r in revisions if r.rev == rev), None)
+        if snapshot is not None and snapshot.get("check"):
+            raise ValidationError(f"{job_id!r} was a check job: it can't be restored; arm a new one")
         if snapshot is None:
             raise NotFoundError(f"job {job_id!r} has no revision {rev}")
         changes = {k: snapshot.get(k) for k in _EDITABLE if k != "starts_at"}

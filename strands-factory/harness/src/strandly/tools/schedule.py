@@ -772,12 +772,20 @@ def make_schedule_tool(
         )
 
     def _delete_own_check(ctx: RuntimeContext, job_id: str) -> dict[str, Any]:
-        """A wake-up may cancel a check job of its own conversation (and nothing else)."""
+        """A wake-up may cancel a check job of its own conversation armed by its own requester (the
+        requester of the check job that woke it), and nothing else."""
         try:
             svc = service()
             job = svc.get(job_id)
-            if not job.check or job.check.session_id != (ctx.session_id or ""):
-                return _result("error", "a wake-up can only cancel a check job of its own conversation")
+            waker = svc.get(str((ctx.event or {}).get(WATCH_ID_KEY)))
+            if (
+                not job.check
+                or job.check.session_id != (ctx.session_id or "")
+                or job.created_by.actor != waker.created_by.actor
+            ):
+                return _result(
+                    "error", "a wake-up can only cancel a check job its own requester armed in its own conversation"
+                )
             svc.delete(job.id, job.created_by)
         except (ValidationError, ForbiddenError, NotFoundError) as e:
             return _result("error", str(e))

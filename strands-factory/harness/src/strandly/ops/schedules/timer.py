@@ -8,9 +8,11 @@ anchor is ``starts_at``, else ``created_at``), so every update keeps the job's p
 schedule without one fires right away and is phased from the update). A cron schedule carries
 ``StartDate`` while ``starts_at`` is still ahead.
 
-A check job's ``rate(...)`` schedule ends a grace period past its expiry and deletes itself then,
-and is not retried (its next firing is the retry). Every schedule sends a fire it could not deliver
-to the dead-letter queue, when one is configured.
+A check job's ``rate(...)`` schedule ends a grace period past its expiry and deletes itself then.
+Scheduler does not retry its fire (the next firing is the retry); Lambda's own async retries still
+apply if the invoker crashes, which is safe: every write of a firing is conditional on the job's
+``check_seq`` and a launch is claimed first, so a repeated firing applies nothing twice. Every
+schedule sends a fire it could not deliver to the dead-letter queue, when one is configured.
 """
 
 from __future__ import annotations

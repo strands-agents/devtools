@@ -193,8 +193,15 @@ def test_a_check_job_can_only_be_cancelled(env, op):
         "run_now": lambda: env.service.run_now(job.id, DASH),
         "revert": lambda: env.service.revert(job.id, 1, DASH, expected_version=job.version),
     }
-    with pytest.raises(ValidationError, match="only be cancelled"):
+    with pytest.raises(ValidationError, match="only be cancelled|can't be restored"):
         calls[op]()
+
+
+def test_a_cancelled_check_job_cannot_be_restored_from_its_revisions(env):
+    job = env.arm()
+    rev = env.service.delete(job.id, DASH, expected_version=job.version)
+    with pytest.raises(ValidationError, match="can't be restored"):
+        env.service.revert(job.id, 1, DASH, expected_version=rev.rev)
 
 
 def test_cancelling_deletes_the_job_and_its_schedule(env):
@@ -266,7 +273,7 @@ def test_fire_with_done_ends_the_job_and_deletes_its_schedule(env):
     env.results = [CheckResult(fire=True, done=True, summary="merged")]
     _due(env)
     assert env.fire(job.id) == "finished-done"
-    assert "has ended" in env.sent[0]["prompt"]
+    assert "has ended. This turn can arm another" in env.sent[0]["prompt"]
     stored = env.job(job.id)
     assert stored.status == STATUS_COMPLETED and stored.check.outcome == "done" and env.schedule(job.id) is None
 
@@ -283,6 +290,7 @@ def test_max_fires_ends_the_job(env):
     env.results = [CheckResult(fire=True, summary="x")]
     _due(env)
     assert env.fire(job.id) == "finished-exhausted" and env.schedule(job.id) is None
+    assert "can't re-arm it" in env.sent[0]["prompt"]
 
 
 def test_three_errors_in_a_row_end_the_job_with_the_error(env):
@@ -314,7 +322,7 @@ def test_expiry_wakes_the_conversation_once_then_ends(env):
     job = env.arm(expires_at=NOW + timedelta(minutes=12))
     _due(env, 15)
     assert env.fire(job.id) == "finished-expired"
-    assert "expired" in env.sent[0]["prompt"] and env.ran == []
+    assert "has expired. This turn can't re-arm it" in env.sent[0]["prompt"] and env.ran == []
     assert env.job(job.id).status == STATUS_COMPLETED and env.schedule(job.id) is None
 
 
@@ -446,15 +454,94 @@ def _legacy(env: Env, **kw: Any) -> Any:
 
 def test_active_legacy_watches_become_check_jobs_once(env):
     ddb, legacy = _legacy(env)
-    assert env.service.migrate_legacy_watches(legacy) == ["w-0123456789ab"]
-    job = env.job("w-0123456789ab")
+    assert env.service.migrate_legacy_watches(legacy) == ["chk-w-0123456789ab"]
+    job = env.job("chk-w-0123456789ab")
     assert job.acts_as == ACTS_AS_REQUESTER and job.expression == "rate(2 minutes)"
     assert (job.check.session_id, job.check.context, job.check.state, job.check.fires) == (SID, CONTEXT, {"n": 2}, 1)
     assert job.created_by == Actor("slack:U1", "agent", "slack") and job.origin["trigger"] == "slack:U1"
     assert env.schedule(job.id) is not None
-    assert ddb.items["w-0123456789ab"]["status"] == {"S": "migrated"}
-    assert ddb.items["w-0123456789ab"]["version"] == {"N": "4"}  # a late write by the old watcher fails
+    row = ddb.items["w-0123456789ab"]
+    assert row["status"] == {"S": "migrated"} and row["migrated_to"] == {"S": job.id}
+    assert row["version"] == {"N": "5"}  # claimed (+1), then marked (+1)
     assert env.service.migrate_legacy_watches(legacy) == []
+
+
+def test_a_watch_the_old_watcher_writes_meanwhile_is_left_for_the_next_pass(env):
+    ddb, legacy = _legacy(env)
+    (stale,) = legacy.list_pending()
+    ddb.tick("w-0123456789ab", state={"n": 3}, fires=2)  # a tick between the read and the claim
+    legacy.list_pending = lambda: [stale]  # type: ignore[method-assign]
+    assert env.service.migrate_legacy_watches(legacy) == []
+    assert env.job("chk-w-0123456789ab") is None and ddb.items["w-0123456789ab"]["status"] == {"S": "active"}
+    del legacy.list_pending
+    assert env.service.migrate_legacy_watches(legacy) == ["chk-w-0123456789ab"]
+    assert env.job("chk-w-0123456789ab").check.state == {"n": 3}  # the current state, not the stale one
+
+
+@pytest.mark.parametrize("status", ["done", "cancelled", "expired"])
+def test_a_watch_that_ended_meanwhile_is_not_brought_back(env, status):
+    ddb, legacy = _legacy(env)
+    (stale,) = legacy.list_pending()
+    ddb.tick("w-0123456789ab", status=status)
+    legacy.list_pending = lambda: [stale]  # type: ignore[method-assign]
+    assert env.service.migrate_legacy_watches(legacy) == []
+    del legacy.list_pending
+    assert env.service.migrate_legacy_watches(legacy) == []
+    assert env.job("chk-w-0123456789ab") is None
+
+
+def test_once_claimed_the_old_watcher_cannot_write_the_watch(env):
+    ddb, legacy = _legacy(env)
+    (watch,) = legacy.list_pending()
+    assert legacy.claim(watch) is not None
+    with pytest.raises(Exception) as refused:  # the old watcher's save: conditional on the version it read
+        ddb.update_item(Key={"id": {"S": watch.id}}, ExpressionAttributeValues={
+            ":version": {"N": str(watch.version)}, ":expected": {"S": "active"}, ":status": {"S": "active"}})
+    assert refused.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
+
+
+def test_a_pass_that_stopped_after_the_claim_is_finished_by_the_next(env):
+    ddb, legacy = _legacy(env)
+    (watch,) = legacy.list_pending()
+    legacy.claim(watch)
+    assert env.service.migrate_legacy_watches(legacy) == ["chk-w-0123456789ab"]
+    assert ddb.items["w-0123456789ab"]["status"] == {"S": "migrated"}
+
+
+def test_a_pass_that_stopped_after_the_create_does_not_make_a_second_job(env):
+    ddb, legacy = _legacy(env)
+    real_finish = legacy.finish
+    legacy.finish = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("Lambda killed"))  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        env.service.migrate_legacy_watches(legacy)
+    legacy.finish = real_finish  # type: ignore[method-assign]
+    assert env.service.migrate_legacy_watches(legacy) == []  # the job exists; the watch is just marked
+    assert ddb.items["w-0123456789ab"]["status"] == {"S": "migrated"}
+    assert [j.id for j in env.service.list_jobs()] == ["chk-w-0123456789ab"]
+
+
+# --- what an invoker from before check jobs makes of one ---------------------------------------
+
+
+def test_the_pre_check_job_invoker_cannot_launch_or_reconcile_a_check_job(env):
+    """Main's store gets and scans ``sk = "job"`` only (``ops/schedules/store.py`` before this
+    change), so a check job armed by a newer agent runtime while the old invoker is still live is
+    "missing" to its fire (no team run; it drops the schedule) and an orphan to its reconcile."""
+    from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
+
+    job = env.arm()
+    ser, de = TypeSerializer(), TypeDeserializer()
+    main_key = {"id": ser.serialize(job.id), "sk": ser.serialize("job")}
+    assert env.ddb.get_item(Key=main_key, ConsistentRead=True) == {}
+    main_scan = env.ddb.scan(FilterExpression="#sk = :job", ExpressionAttributeNames={"#sk": "sk"},
+                             ExpressionAttributeValues={":job": ser.serialize("job")})
+    assert [de.deserialize(i["id"]) for i in main_scan["Items"]] == []
+    # The new store finds it under its own sort key, and only check job ids live there.
+    assert env.job(job.id).is_check and job.id.startswith("chk-")
+    with pytest.raises(ValidationError, match="for check jobs"):
+        env.service.create(JobSpec(id="chk-agent", name="x", expression="rate(1 day)", prompt="p"), DASH)
+    named = env.service.create(JobSpec(name="chk nightly", expression="rate(1 day)", prompt="p"), DASH)
+    assert not named.id.startswith("chk-")
 
 
 # --- the invoker and the check runner ---------------------------------------------------------

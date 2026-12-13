@@ -34,6 +34,7 @@ from strandly.core.context import (
 MAX_STATE_CHARS = 16_000
 MAX_SUMMARY_CHARS = 4_000
 LEGACY_ACTIVE = "active"
+LEGACY_MIGRATING = "migrating"
 LEGACY_MIGRATED = "migrated"
 
 #: The arming run's payload keys a wake-up replays, so it runs as that run's continuation: the same

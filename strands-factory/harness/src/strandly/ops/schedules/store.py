@@ -11,6 +11,8 @@ from __future__ import annotations
 from typing import Any
 
 from strandly.ops.schedules.model import (
+    CHECK_ID_PREFIX,
+    CHECK_SK,
     DEFINITION_FIELDS,
     JOB_SK,
     REV_PREFIX,
@@ -104,7 +106,9 @@ class JobStore:
     def _decode(self, item: dict[str, Any]) -> dict[str, Any]:
         return {k: _plain(self._de.deserialize(v)) for k, v in item.items()}
 
-    def _key(self, job_id: str, sk: str = JOB_SK) -> dict[str, Any]:
+    def _key(self, job_id: str, sk: str | None = None) -> dict[str, Any]:
+        if sk is None:
+            sk = CHECK_SK if job_id.startswith(CHECK_ID_PREFIX) else JOB_SK
         return self._encode({"id": job_id, "sk": sk})
 
     def _values(self, expr: _Expr) -> dict[str, Any]:
@@ -120,14 +124,14 @@ class JobStore:
         return Job.from_item(self._decode(item)) if item else None
 
     def list_jobs(self, *, consistent: bool = False) -> list[Job]:
-        """Every job item. The scan reads (and pays for) the revision items too; the filter only
-        drops them from the response, which is fine at this table's size."""
+        """Every job item, check jobs included. The scan reads (and pays for) the revision items
+        too; the filter only drops them from the response, which is fine at this table's size."""
         jobs: list[Job] = []
         kwargs: dict[str, Any] = {
             "TableName": self._table,
-            "FilterExpression": "#sk = :job",
+            "FilterExpression": "#sk IN (:job, :check)",
             "ExpressionAttributeNames": {"#sk": "sk"},
-            "ExpressionAttributeValues": self._encode({":job": JOB_SK}),
+            "ExpressionAttributeValues": self._encode({":job": JOB_SK, ":check": CHECK_SK}),
         }
         if consistent:
             kwargs["ConsistentRead"] = True

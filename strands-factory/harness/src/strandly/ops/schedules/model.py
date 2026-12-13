@@ -48,6 +48,11 @@ SYNC_PENDING = "pending"
 SYNC_UNSYNCED = "unsynced"
 
 JOB_SK = "job"
+#: A check job's item: a sort key the pre-check-job code never reads (it gets and scans
+#: ``sk = "job"`` only), so an invoker from before this change finds no job to launch or reconcile.
+CHECK_SK = "check"
+#: Check job ids, and only theirs, start with this; the store keys them under :data:`CHECK_SK`.
+CHECK_ID_PREFIX = "chk-"
 REV_PREFIX = "rev#"
 
 #: Whose identity a job's run carries: the team's (an agent job), or the requester's who armed it
@@ -245,8 +250,21 @@ class CheckSpec:
             "",
         ]
         left = self.max_fires - self.fires - 1
-        if pending.get("final") or left <= 0:
-            lines.append("The check job has ended; arm a new one if you still need to wait.")
+        if pending.get("reason") == "expired":
+            lines.append(
+                "The check job has expired. This turn can't re-arm it; ask the requester if you still "
+                "need to wait."
+            )
+        elif left <= 0:
+            lines.append(
+                "The check job has used all its wake-ups and ended. This turn can't re-arm it; ask the "
+                "requester if you still need to wait."
+            )
+        elif pending.get("final"):
+            lines.append(
+                "The check job has ended. This turn can arm another for this conversation, within its "
+                f"remaining {left} wake-ups and before {expires_at}; past that, ask the requester."
+            )
         else:
             lines.append(
                 f"The check stays armed ({left} more wake-ups, until {expires_at}); cancel it with "
@@ -392,7 +410,7 @@ class Job:
     def to_item(self) -> dict[str, Any]:
         item: dict[str, Any] = {
             "id": self.id,
-            "sk": JOB_SK,
+            "sk": CHECK_SK if self.check else JOB_SK,
             "name": self.name,
             "kind": self.kind,
             "expression": self.expression,

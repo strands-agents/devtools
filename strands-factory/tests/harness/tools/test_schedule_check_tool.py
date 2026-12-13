@@ -140,3 +140,13 @@ def test_a_wake_up_cancels_only_its_own_conversations_checks(env):
     assert env.call(woken, action="delete", job_id=theirs.id)[0] == "error"
     assert env.call(woken, action="delete", job_id=mine.id) == ("success", f"Cancelled check job {mine.id}.")
     assert [j.name for j in env.checks()] == ["theirs"]
+
+
+def test_a_wake_up_cannot_cancel_a_check_another_requester_armed_here(env):
+    env.call(SLACK, action="create", name="mine", check="None")
+    other = {**SLACK, "slackUserId": "U0EVE", "triggerSource": "slack:U0EVE"}
+    env.call(other, action="create", name="eves", check="None")
+    mine = next(j for j in env.checks() if j.name == "mine")
+    eves = next(j for j in env.checks() if j.name == "eves")
+    status, text = env.call({**SLACK, WATCH_ID_KEY: mine.id}, action="delete", job_id=eves.id)
+    assert status == "error" and "its own requester" in text and len(env.checks()) == 2

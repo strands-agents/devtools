@@ -76,11 +76,22 @@ def test_the_check_runner_runs_monty_with_a_logs_only_role(scheduler: Template):
     (layer_id,) = scheduler.find_resources("AWS::Lambda::LayerVersion")
     assert fn["Layers"] == [{"Ref": layer_id}]
     role_id = fn["Role"]["Fn::GetAtt"][0]
-    assert _statements(scheduler, {"Ref": role_id}) == []  # no inline grants: no table, secret, runtime
     role = scheduler.find_resources("AWS::IAM::Role")[role_id]["Properties"]
-    assert [p["Fn::Join"][1][-1] for p in role["ManagedPolicyArns"]] == [
-        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
-    ]
+    assert "ManagedPolicyArns" not in role  # not AWSLambdaBasicExecutionRole's logs:* on *
+    ((log_id, _),) = scheduler.find_resources(
+        "AWS::Logs::LogGroup", {"Properties": {"LogGroupName": "/aws/lambda/example-agent-preview-check-runner"}}
+    ).items()
+    assert _statements(scheduler, {"Ref": role_id}) == [{
+        "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Effect": "Allow",
+        "Resource": {"Fn::GetAtt": [log_id, "Arn"]},
+    }]
+
+
+def test_the_retired_watchers_logs_are_kept(scheduler: Template):
+    (group,) = scheduler.find_resources(
+        "AWS::Logs::LogGroup", {"Properties": {"LogGroupName": "/aws/lambda/example-agent-preview-watcher"}}
+    ).values()
+    assert group["DeletionPolicy"] == "Retain"
 
 
 def test_the_invoker_calls_the_runner_and_converts_legacy_watches(scheduler: Template):
