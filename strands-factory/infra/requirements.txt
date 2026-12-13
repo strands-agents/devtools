@@ -2,4 +2,6 @@
 # the harness test/lint gate never installs CDK. `cd infra && pip install -r requirements.txt`.
 aws-cdk-lib>=2.278.0,<3.0.0
 constructs>=10.8.1,<11.0.0
+# Evaluates uv.lock markers for the watcher's Monty layer (stacks/monty_layer.py).
+packaging>=24.0
 # Test deps (pytest) live in requirements-dev.txt — not installed by the deploy.

@@ -1,9 +1,9 @@
 """RuntimeIamStack: the data-plane policy for the agent runtime's execution role.
 
 Imports the role by name (``-c exec_role_name``) and attaches one inline policy: the session store,
-the Memory data plane, the run ledger, the sandbox session TTL and scheduled jobs, and the sandbox
-runtime. The sandbox grant names only the sandbox runtime's ARN, so the agent cannot invoke or stop
-itself or any other runtime. Synthesized only when ``-c exec_role_name`` is given, after
+the Memory data plane, the run ledger, the sandbox session TTL, scheduled jobs and watches, and the
+sandbox runtime. The sandbox grant names only the sandbox runtime's ARN, so the agent cannot invoke
+or stop itself or any other runtime. Synthesized only when ``-c exec_role_name`` is given, after
 AgentRuntimeStack.
 """
 
@@ -23,6 +23,7 @@ from .common import (
     schedules_statements,
     session_store_statements,
     session_upload_statements,
+    watches_statements,
 )
 
 
@@ -138,8 +139,9 @@ class RuntimeIamStack(Stack):
         # a platform contract (strandly.ops.metrics, docs/operations.md).
         # PutMetricData has no resource ARNs; the namespace condition pins the grant to this env's
         # Strandly namespace (the L2's own grant covers only ``bedrock-agentcore``).
-        # The agent's `schedule` tool (the Scheduler stack's fixed names; see common.py).
+        # The agent's `schedule` and `watch` tools (the Scheduler stack's fixed names; see common.py).
         statements.extend(schedules_statements(naming, self.region, self.account))
+        statements.extend(watches_statements(naming, self.region, self.account))
         statements.append(
             iam.PolicyStatement(
                 sid="StrandlyMetricsPut",

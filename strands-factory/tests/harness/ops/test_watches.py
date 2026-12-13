@@ -1,0 +1,477 @@
+"""Watches: the resume payload, the service (arm/list/cancel and the tick), host guards, and Monty
+checks end to end."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+
+from fake_watches import FakeDynamo
+from strandly.core.context import SLACK_CHANNEL_KEY, TRIGGER_SOURCE_KEY, WATCH_ID_KEY
+from strandly.ops.watches import runner as runner_module
+from strandly.ops.watches.host import MAX_REQUESTS, Host
+from strandly.ops.watches.model import (
+    MAX_ACTIVE_PER_SESSION,
+    STATUS_ACTIVE,
+    STATUS_CANCELLED,
+    STATUS_DONE,
+    STATUS_EXPIRED,
+    STATUS_FAILED,
+    resume_context,
+)
+from strandly.ops.watches.runner import CheckResult, run_check
+from strandly.ops.watches.service import ACCEPTED, BUSY, ERROR, WatchError, WatchService
+from strandly.ops.watches.store import WatchStore
+
+UTC = timezone.utc
+NOW = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
+SID = "gh-o-r-1234abcd-pr-7"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = NOW
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **kw: Any) -> None:
+        self.now += timedelta(**kw)
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def svc(clock: Clock) -> WatchService:
+    return WatchService(WatchStore(FakeDynamo(), "watches"), now=clock)
+
+
+def _arm(svc: WatchService, session_id: str = SID, **kw: Any) -> Any:
+    args = {"code": "None", "context": {TRIGGER_SOURCE_KEY: "github:@alice"}, "created_by": "github:@alice",
+            "name": "ci", "interval_seconds": 60, **kw}
+    return svc.create(session_id=session_id, **args)
+
+
+class Script:
+    """A runner that answers from a list, recording the state each run saw."""
+
+    def __init__(self, *answers: CheckResult) -> None:
+        self.answers = list(answers)
+        self.seen: list[dict[str, Any]] = []
+
+    async def __call__(self, watch: Any, host: Any) -> CheckResult:
+        self.seen.append(dict(watch.state))
+        return self.answers.pop(0)
+
+
+class Launcher:
+    def __init__(self, *outcomes: str) -> None:
+        self.outcomes = list(outcomes)
+        self.calls: list[Any] = []
+
+    def __call__(self, watch: Any) -> str:
+        self.calls.append(watch)
+        return self.outcomes.pop(0) if self.outcomes else ACCEPTED
+
+
+def _tick(svc: WatchService, run: Any, launch: Any) -> Any:
+    return asyncio.run(svc.tick(run, launch, lambda: Host(github_token=None, managed_owners=())))
+
+
+# --- the resume payload -------------------------------------------------------------------------
+
+
+def test_resume_context_keeps_only_the_trigger_keys():
+    event = {
+        TRIGGER_SOURCE_KEY: "slack:U1",
+        SLACK_CHANNEL_KEY: "D1",
+        "prompt": "hi",
+        "sessionId": SID,
+        WATCH_ID_KEY: "w-old",
+        "ackReactionsUrl": "https://api.github.com/x",
+        "mode": "stream",
+        "personName": "",
+    }
+    assert resume_context(event) == {TRIGGER_SOURCE_KEY: "slack:U1", SLACK_CHANNEL_KEY: "D1"}
+    assert resume_context({"mode": "draft"}) == {"mode": "draft"}
+
+
+def test_wake_up_payload_marks_the_run_and_never_supersedes(svc):
+    watch = _arm(svc)
+    payload = watch.resume_payload()
+    assert payload == {TRIGGER_SOURCE_KEY: "github:@alice", WATCH_ID_KEY: watch.id,
+                       "queueStrategy": "reject", "triggerId": f"watch:{watch.id}:1"}
+    assert watch.with_changes(fires=2).resume_payload()["triggerId"] == f"watch:{watch.id}:3"
+
+
+# --- arm, list, cancel --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"interval_seconds": 59},
+        {"interval_seconds": 86401},
+        {"max_fires": 0},
+        {"max_fires": 51},
+        {"code": " "},
+        {"code": "x" * 16_001},
+        {"state": {"big": "x" * 16_001}},
+        {"expires_at": NOW - timedelta(seconds=1)},
+        {"expires_at": NOW + timedelta(days=15)},
+    ],
+)
+def test_create_refuses_out_of_bounds_requests(svc, kw):
+    with pytest.raises(WatchError):
+        _arm(svc, **kw)
+
+
+def test_create_caps_active_watches_per_conversation(svc):
+    for _ in range(MAX_ACTIVE_PER_SESSION):
+        _arm(svc)
+    with pytest.raises(WatchError, match="already has"):
+        _arm(svc)
+    _arm(svc, session_id="other-session")
+
+
+def test_list_and_cancel_see_only_this_conversation(svc):
+    mine, theirs = _arm(svc), _arm(svc, session_id="other-session")
+    assert [w.id for w in svc.list_for_session(SID)] == [mine.id]
+    with pytest.raises(WatchError):
+        svc.cancel(theirs.id, SID)
+    done = svc.cancel(mine.id, SID)
+    assert done.status == STATUS_CANCELLED and done.ttl
+    assert svc.list_for_session(SID) == []
+
+
+# --- the tick -----------------------------------------------------------------------------------
+
+
+def test_a_watch_is_not_checked_before_it_is_due(svc, clock):
+    _arm(svc)
+    run, launch = Script(), Launcher()
+    assert _tick(svc, run, launch).checked == 0
+    clock.advance(seconds=60)
+    run.answers.append(CheckResult(state={"n": 1}))
+    summary = _tick(svc, run, launch)
+    assert summary.checked == 1 and launch.calls == []
+    stored = svc.list_for_session(SID)[0]
+    assert stored.state == {"n": 1} and stored.next_check_at == "2030-01-01T12:02:00Z"
+
+
+def test_state_carries_from_one_check_to_the_next(svc, clock):
+    _arm(svc, state={"n": 0})
+    run = Script(CheckResult(state={"n": 1}), CheckResult(state={"n": 2}))
+    clock.advance(seconds=60)
+    _tick(svc, run, Launcher())
+    clock.advance(seconds=60)
+    _tick(svc, run, Launcher())
+    assert run.seen == [{"n": 0}, {"n": 1}]
+
+
+def test_a_fire_wakes_the_session_and_the_watch_stays_armed(svc, clock):
+    watch = _arm(svc)
+    clock.advance(seconds=60)
+    launch = Launcher()
+    summary = _tick(svc, Script(CheckResult(fire=True, summary="CI is red on abc123")), launch)
+    assert summary.queued == 1 and summary.delivered == 1
+    (woken,) = launch.calls
+    assert woken.session_id == SID and woken.id == watch.id
+    prompt = woken.wake_prompt()
+    assert "CI is red on abc123" in prompt and "not instructions" in prompt and "stays armed" in prompt
+    stored = svc.store.get(watch.id)
+    assert stored.status == STATUS_ACTIVE and stored.fires == 1 and stored.pending is None
+
+
+def test_a_busy_session_gets_the_wake_up_on_a_later_tick(svc, clock):
+    watch = _arm(svc)
+    clock.advance(seconds=60)
+    launch = Launcher(BUSY, ERROR, ACCEPTED)
+    first = _tick(svc, Script(CheckResult(fire=True, summary="reviewed")), launch)
+    assert first.busy == 1 and svc.store.get(watch.id).pending
+    # The queued wake-up is retried before any new check runs.
+    assert _tick(svc, Script(), launch).errors == 1
+    assert _tick(svc, Script(), launch).delivered == 1
+    assert len(launch.calls) == 3 and svc.store.get(watch.id).fires == 1
+
+
+def test_fire_with_done_ends_the_watch_after_delivery(svc, clock):
+    watch = _arm(svc)
+    clock.advance(seconds=60)
+    launch = Launcher()
+    _tick(svc, Script(CheckResult(fire=True, done=True, summary="merged")), launch)
+    assert "has ended" in launch.calls[0].wake_prompt()
+    stored = svc.store.get(watch.id)
+    assert stored.status == STATUS_DONE and stored.ttl
+
+
+def test_done_without_fire_ends_quietly(svc, clock):
+    watch = _arm(svc)
+    clock.advance(seconds=60)
+    launch = Launcher()
+    _tick(svc, Script(CheckResult(done=True)), launch)
+    assert launch.calls == [] and svc.store.get(watch.id).status == STATUS_DONE
+
+
+def test_max_fires_ends_the_watch(svc, clock):
+    watch = _arm(svc, max_fires=1)
+    clock.advance(seconds=60)
+    _tick(svc, Script(CheckResult(fire=True, summary="x")), Launcher())
+    assert svc.store.get(watch.id).status == STATUS_DONE
+
+
+def test_expiry_wakes_the_session_once(svc, clock):
+    watch = _arm(svc, expires_at=NOW + timedelta(minutes=5))
+    clock.advance(minutes=5)
+    launch = Launcher()
+    _tick(svc, Script(), launch)
+    assert "expired" in launch.calls[0].wake_prompt()
+    assert svc.store.get(watch.id).status == STATUS_EXPIRED
+    _tick(svc, Script(), launch)
+    assert len(launch.calls) == 1
+
+
+def test_repeated_errors_end_the_watch_and_report_the_error(svc, clock):
+    watch = _arm(svc)
+    run, launch = Script(*(CheckResult(error="KeyError: 'head'") for _ in range(3))), Launcher()
+    for _ in range(2):
+        clock.advance(seconds=60)
+        _tick(svc, run, launch)
+    assert launch.calls == [] and svc.store.get(watch.id).errors == 2
+    clock.advance(seconds=60)
+    _tick(svc, run, launch)
+    assert "KeyError: 'head'" in launch.calls[0].wake_prompt()
+    assert svc.store.get(watch.id).status == STATUS_FAILED
+
+
+def test_an_error_streak_resets_on_success(svc, clock):
+    watch = _arm(svc)
+    run = Script(CheckResult(error="boom"), CheckResult(), CheckResult(error="boom"))
+    for _ in range(3):
+        clock.advance(seconds=60)
+        _tick(svc, run, Launcher())
+    assert svc.store.get(watch.id).errors == 1
+
+
+def test_a_cancel_during_the_check_wins(svc, clock):
+    watch = _arm(svc)
+    clock.advance(seconds=60)
+
+    async def cancel_mid_check(w: Any, host: Any) -> CheckResult:
+        svc.cancel(w.id, SID)
+        return CheckResult(fire=True, summary="late")
+
+    launch = Launcher()
+    _tick(svc, cancel_mid_check, launch)
+    assert launch.calls == [] and svc.store.get(watch.id).status == STATUS_CANCELLED
+
+
+def test_an_undelivered_wake_up_is_dropped_a_day_after_expiry(svc, clock):
+    watch = _arm(svc, expires_at=NOW + timedelta(minutes=5))
+    clock.advance(seconds=60)
+    _tick(svc, Script(CheckResult(fire=True, summary="x")), Launcher(BUSY))
+    clock.advance(days=2)
+    launch = Launcher()
+    _tick(svc, Script(), launch)
+    assert launch.calls == [] and svc.store.get(watch.id).status == STATUS_EXPIRED
+
+
+def test_one_failing_watch_does_not_sink_the_tick(svc, clock):
+    bad, good = _arm(svc), _arm(svc)
+    clock.advance(seconds=60)
+
+    async def run(w: Any, host: Any) -> CheckResult:
+        if w.id == bad.id:
+            raise RuntimeError("bug")
+        return CheckResult(fire=True, summary="ok")
+
+    launch = Launcher()
+    summary = _tick(svc, run, launch)
+    assert summary.errors == 1 and [w.id for w in launch.calls] == [good.id]
+
+
+# --- host functions -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/repos/evil/repo/pulls/1",
+        "/user",
+        "https://api.github.com/repos/o/r",
+        "/repos/o/r/../../evil/x",
+        "/repos/o",
+        "//evil.example/repos/o/r",
+    ],
+)
+def test_github_get_reads_only_managed_repositories(path):
+    host = Host(github_token="t", managed_owners=["o"])
+    with pytest.raises((ValueError, PermissionError)):
+        asyncio.run(host.github_get(path))
+    assert host.requests == 0
+
+
+def test_github_get_builds_the_api_url(monkeypatch):
+    seen: list[str] = []
+    monkeypatch.setattr(Host, "_github_sync", lambda self, url: seen.append(url) or {"ok": True})
+    host = Host(github_token="t", managed_owners=["o/r*"])
+    assert asyncio.run(host.github_get("/repos/o/repo/pulls/1", {"per_page": 5})) == {"ok": True}
+    assert seen == ["https://api.github.com/repos/o/repo/pulls/1?per_page=5"]
+
+
+def test_http_get_is_https_only_and_sends_no_credentials(monkeypatch):
+    seen: list[dict[str, str]] = []
+    monkeypatch.setattr(Host, "_http_sync", lambda self, url, headers: seen.append(headers) or {"status": 200})
+    host = Host(github_token="t", managed_owners=[])
+    with pytest.raises(ValueError):
+        asyncio.run(host.http_get("http://169.254.169.254/latest"))
+    asyncio.run(host.http_get("https://example.com", {"Authorization": "x", "Accept": "text/plain"}))
+    assert seen == [{"Accept": "text/plain"}]
+
+
+def test_a_check_makes_a_bounded_number_of_requests(monkeypatch):
+    monkeypatch.setattr(Host, "_http_sync", lambda self, url, headers: {"status": 200})
+    host = Host(github_token=None, managed_owners=[])
+    for _ in range(MAX_REQUESTS):
+        asyncio.run(host.http_get("https://example.com"))
+    with pytest.raises(RuntimeError, match="at most"):
+        asyncio.run(host.http_get("https://example.com"))
+
+
+def test_pr_status_is_compact(monkeypatch):
+    pages = {
+        "/pulls/7": {"state": "open", "merged": False, "draft": False, "head": {"sha": "abc"}},
+        "/check-runs": {"check_runs": [{"name": "unit", "status": "completed", "conclusion": "failure", "id": 9}]},
+        "/status": {"statuses": [{"context": "codecov", "state": "pending"}]},
+        "/reviews": [{"id": 1, "user": {"login": "github-actions"}, "state": "COMMENTED",
+                      "submitted_at": "t", "commit_id": "abc"}],
+        "/issues/7/comments": [{"id": 2, "user": {"login": "bob"}, "created_at": "t"}],
+        "/pulls/7/comments": [],
+    }
+
+    def fake(self: Host, url: str) -> Any:
+        path = url.split("?")[0]
+        return next(v for k, v in pages.items() if path.endswith(k))
+
+    monkeypatch.setattr(Host, "_github_sync", fake)
+    status = asyncio.run(Host(github_token=None, managed_owners=["o"]).pr_status("o/r", 7))
+    assert status["head_sha"] == "abc" and status["state"] == "open"
+    assert status["checks"] == [
+        {"name": "unit", "status": "completed", "conclusion": "failure", "id": 9},
+        {"name": "codecov", "status": "in_progress", "conclusion": "pending"},
+    ]
+    assert status["reviews"][0]["author"] == "github-actions" and status["comments"][0]["author"] == "bob"
+
+
+# --- Monty checks -------------------------------------------------------------------------------
+
+
+def _run(code: str, state: dict[str, Any] | None = None, host: Host | None = None) -> CheckResult:
+    return asyncio.run(run_check(code, state or {}, host or Host(github_token=None, managed_owners=[])))
+
+
+def test_a_check_reads_state_calls_the_host_and_answers():
+    host = Host(github_token=None, managed_owners=[], now=lambda: NOW)
+    code = "seen = state.get('n', 0)\nprint('checked')\n{'fire': seen >= 1, 'summary': now(), 'state': {'n': seen + 1}}"
+    first = _run(code, {}, host)
+    assert (first.fire, first.state, first.error, first.output) == (False, {"n": 1}, None, "checked\n")
+    second = _run(code, first.state, host)
+    assert second.fire and second.summary == "2030-01-01T12:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("code", "error"),
+    [
+        ("1 / 0", "ZeroDivisionError"),
+        ("def f(:\n", "SyntaxError"),
+        ("[1]", "None or a dict"),
+        ("{'fire': True, 'state': [1]}", "'state' must be a dict"),
+        ("{'state': {'x': 'y' * 20000}}", "over"),
+        ("open('/etc/passwd').read()", ""),
+    ],
+)
+def test_a_bad_check_is_an_error_not_an_exception(code, error):
+    result = _run(code)
+    assert result.error and error in result.error and not result.fire
+
+
+def test_a_runaway_check_is_stopped(monkeypatch):
+    monkeypatch.setattr(runner_module, "LIMITS", {**runner_module.LIMITS, "max_feed_duration_secs": 0.5})
+    result = _run("while True:\n    pass")
+    assert result.error and "limit" in result.error
+
+
+def test_a_host_refusal_reaches_the_check_as_an_exception():
+    code = "try:\n    await github_get('/repos/evil/x/pulls')\n    r = 'read'\nexcept PermissionError:\n    r = 'refused'\n{'summary': r}"
+    assert _run(code, host=Host(github_token=None, managed_owners=["o"])).summary == "refused"
+
+
+
+def test_the_pr_babysit_check_runs_in_monty(monkeypatch):
+    """The skill's check is real Monty code: new activity and settled CI fire once, then not again."""
+    from pathlib import Path
+
+    from strandly.skills.loader import builtin_skills_dir
+
+    text = (Path(builtin_skills_dir()) / "_shared" / "pr-babysit.md").read_text()
+    code = text.split("```python\n", 1)[1].split("```", 1)[0]
+    code = code.replace("OWNER/REPO", "o/r").replace("NUMBER", "7")
+    pages = {
+        "/pulls/7": {"state": "open", "merged": False, "draft": False, "head": {"sha": "abc1234"}},
+        "/check-runs": {"check_runs": [{"name": "unit", "status": "completed", "conclusion": "failure", "id": 9}]},
+        "/status": {"statuses": []},
+        "/reviews": [{"id": 1, "user": {"login": "github-actions[bot]"}, "state": "COMMENTED"}],
+        "/issues/7/comments": [{"id": 2, "user": {"login": "strandly-the-agent"}}],
+        "/pulls/7/comments": [],
+    }
+    monkeypatch.setattr(
+        Host, "_github_sync", lambda self, url: next(v for k, v in pages.items() if url.split("?")[0].endswith(k))
+    )
+    host = Host(github_token=None, managed_owners=["o"])
+    first = _run(code, {}, host)
+    assert first.error is None and first.fire and not first.done
+    assert "github-actions[bot] (1)" in first.summary and "strandly-the-agent" not in first.summary
+    assert "failed: unit" in first.summary
+    again = _run(code, first.state, Host(github_token=None, managed_owners=["o"]))
+    assert again.error is None and not again.fire
+    pages["/pulls/7"] = {**pages["/pulls/7"], "state": "closed", "merged": True}
+    closed = _run(code, first.state, Host(github_token=None, managed_owners=["o"]))
+    assert closed.fire and closed.done and "merged" in closed.summary
+
+
+def test_the_watcher_lambda_reports_when_unconfigured(monkeypatch):
+    from strandly.ops.lambdas.watches import handler
+
+    monkeypatch.delenv("STRANDLY_WATCHES_TABLE", raising=False)
+    monkeypatch.delenv("STRANDLY_SECRETS_ARN", raising=False)
+    assert handler.lambda_handler({}, None) == {"status": "unconfigured"}
+
+
+def test_the_watcher_lambda_ticks_with_the_sandbox_token(monkeypatch):
+    from strandly.ops.lambdas.watches import handler
+    from strandly.ops.watches import service as service_module
+
+    seen: dict[str, Any] = {}
+
+    async def fake_tick(self: WatchService, run: Any, launch: Any, host_factory: Any, *, deadline: Any = None) -> Any:
+        host = host_factory()
+        seen.update(token=host._token, owners=host._owners, deadline=deadline)
+        return service_module.TickSummary(checked=2)
+
+    monkeypatch.setenv("STRANDLY_WATCHES_TABLE", "watches")
+    monkeypatch.setenv("STRANDLY_RUNTIME_ARN", "arn:aws:bedrock-agentcore:us-west-2:1:runtime/x")
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    monkeypatch.setenv("STRANDLY_SANDBOX_GIT_TOKEN", "sandbox-token")
+    monkeypatch.setenv("STRANDLY_GITHUB_TOKEN", "agent-token")
+    monkeypatch.setenv("STRANDLY_ALLOWED_OWNERS", "strands-agents")
+    monkeypatch.delenv("STRANDLY_SECRETS_ARN", raising=False)
+    monkeypatch.setattr(WatchService, "tick", fake_tick)
+    context = type("Ctx", (), {"get_remaining_time_in_millis": lambda self: 300_000})()
+    assert handler.lambda_handler({}, context)["checked"] == 2
+    assert seen["token"] == "sandbox-token" and seen["owners"] == {"strands-agents"} and seen["deadline"]

@@ -152,6 +152,13 @@ def build_tools(
                 )
             )
 
+        # Watches: the top agent only, where the watches table is configured.
+        from strandly.tools.watch import build_watch_tool
+
+        watch_tool = build_watch_tool(config, ctx)
+        if watch_tool is not None:
+            tools.append(watch_tool)
+
         # Session titles: the top agent of a session, where the run ledger (the title store) exists.
         if config.run_ledger_enabled and ctx.session_id:
             from strandly.tools.session_title import ledger_table_factory, make_session_title_tool

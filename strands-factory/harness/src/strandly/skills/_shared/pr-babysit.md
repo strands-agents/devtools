@@ -1,17 +1,45 @@
-# PR babysitting (CI + automated review)
+# PR babysitting (CI + reviews)
 
-`implement`, `port`, and `test-simplify` don't stop at "PR opened": they see it through CI and the
-automated review without blocking the turn. Pushing fixes to the PR's branch and replying on its
-threads are part of the original ask; any other write still needs confirmation.
+`implement`, `port`, and `test-simplify` don't stop at "PR opened": they see it through CI and
+review without keeping a run alive. Pushing fixes to the PR's branch and replying on its threads
+are part of the original ask; any other write still needs confirmation.
 
-**Arm a timer, don't wait.** `shell` with `_background_execution: true`, `command: "sleep 300"`,
-`timeout: 360` (later rounds `sleep 600` / `660`). Keep working or end the turn naming what you
-wait on — the result wakes you. One timer covers every PR this run opened. The sleep is only a
-clock: read GitHub with `use_github` on wake, never from the shell. Only the top-level agent can
-background, so a subagent returns the PR URL and says it needs babysitting per this file.
+**Arm a watch, then end the turn.** Right after opening the PR, `watch(action="create",
+name="<repo>#<n>", code=<the check below>)` (every 5 min, 3 days, 10 wake-ups by default), say
+what you're waiting on, and stop. Each wake-up is a new turn in this conversation, with its own
+8-hour budget, whatever happened in between: CI finishing, the automated review, a human comment
+days later. One watch per PR; it stays armed across your pushes and ends itself when the PR is
+merged or closed. Only the top-level agent has `watch`: a subagent that opens a PR returns its URL
+and says it needs babysitting per this file. No `watch` tool (a local run)? Fall back to a
+background `shell` `sleep 300` as a timer and check on wake.
 
-**On wake**, run this status query and diff it against the last one; fetch bodies by `id` only for
-what's new.
+```python
+pr = await pr_status("OWNER/REPO", NUMBER)
+me = "strandly-the-agent"  # your own login: your replies don't wake you
+items = pr["reviews"] + pr["comments"] + pr["review_comments"]
+seen = state.get("seen", [])
+who = {}
+for i in items:
+    if i["id"] not in seen and i["author"] != me:
+        who[i["author"]] = who.get(i["author"], 0) + 1
+running = [c["name"] for c in pr["checks"] if c["status"] != "completed"]
+failed = [c["name"] for c in pr["checks"] if c["conclusion"] in ("failure", "timed_out", "cancelled", "error")]
+settled = bool(pr["checks"]) and not running
+lines = []
+if who:
+    lines.append("New review activity from " + ", ".join(f"{a} ({n})" for a, n in who.items()))
+if settled and state.get("ci_sha") != pr["head_sha"]:
+    lines.append(f"CI finished on {pr['head_sha'][:7]}: " + ("failed: " + ", ".join(failed) if failed else "all green"))
+if pr["state"] != "open":
+    lines.append("The PR was merged." if pr["merged"] else "The PR was closed.")
+{"fire": bool(lines), "done": pr["state"] != "open", "summary": "\n".join(lines),
+ "state": {"seen": [i["id"] for i in items], "ci_sha": pr["head_sha"] if settled else state.get("ci_sha")}}
+```
+
+The first run (at arm time) marks what's already there as seen, so only new activity wakes you.
+
+**On a wake-up**, read the details with one `use_github` query; fetch bodies by `id` only for
+what's new:
 
 ```graphql
 query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
@@ -23,26 +51,25 @@ query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(nu
   reviewThreads(last:50){nodes{id isResolved isOutdated comments(first:1){nodes{author{login} path line}}}}}}}
 ```
 
-**Act on what's new**, one fix commit per wake:
+**Act on what's new**, one fix commit per wake-up:
 
 - **CI red** → REST `/repos/{o}/{r}/actions/jobs/{databaseId}/logs` (whole log; grep it in the
   sandbox). Your change → fix, test, local gates, push. Unrelated (flake, infra) → the log line goes
   in your report. Policy checks (bot-approval counts, human sign-off, labels) aren't yours — ignore.
 - **No checks** → a fork PR's run may await maintainer approval
   (`/repos/{o}/{r}/actions/runs?head_sha=<sha>` → `conclusion: action_required`). Tell the
-  requester; don't wait on CI until it's approved.
+  requester; the watch fires once CI runs.
 - **Automated review** (in `strands-agents` repos: `github-actions`, a review plus an `Assessment:`
   comment, ~5 min after each push) → treat it like your `code-review/reviewer` pass: fix real
   findings and reply on the thread with the fixing SHA; disagree → reply with the reason. The
   reviewer resolves its own threads, not you.
 - **Human review** → address it when clear and in scope; design calls and questions go back to the
   requester, never guessed.
-- **Still pending** → re-arm.
 
-The sandbox may be fresh on wake: re-clone your branch before editing; never force-push over
-someone else's commits.
+The sandbox may be fresh on a wake-up: re-clone your branch before editing; never force-push over
+someone else's commits. Stop pushing after 3 fix rounds on the same failure and hand it to the
+requester.
 
-**Stop** at the first of: head checks green (policy aside) and its automated review has nothing
-unaddressed — no automated review within ~15 min of a push means the repo has none; PR merged or
-closed, or the requester says stop; 3 fix rounds or ~2 h, per run, not per PR. Then report once:
-CI status, findings fixed / disputed / open, what needs a human. No status comments on the PR.
+**Report once** when the head is green (policy checks aside) and every finding is fixed, disputed
+or handed back: CI status, findings fixed / disputed / open, what needs a human. Leave the watch
+armed for later feedback. No status comments on the PR beyond that report.

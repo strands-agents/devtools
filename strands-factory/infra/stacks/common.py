@@ -294,6 +294,11 @@ class Naming:
         return f"{self.hyphen}-jobs-scheduler"
 
     @property
+    def watches_table(self) -> str:
+        """The agent's watches, polled by the watcher Lambda (harness ``ops/watches``)."""
+        return f"{self.hyphen}-watches"
+
+    @property
     def vector_bucket(self) -> str:
         return self.hyphen
 
@@ -399,6 +404,10 @@ class Naming:
     @property
     def scheduler_function(self) -> str:
         return f"{self.hyphen}-scheduled-invoker"
+
+    @property
+    def watcher_function(self) -> str:
+        return f"{self.hyphen}-watcher"
 
     @property
     def audit_function(self) -> str:
@@ -769,4 +778,18 @@ def schedules_statements(naming: Naming, region: str, account: str) -> list[iam.
             actions=["lambda:InvokeFunction"],
             resources=[f"arn:aws:lambda:{region}:{account}:function:{naming.scheduler_function}"],
         ),
+    ]
+
+
+def watches_statements(naming: Naming, region: str, account: str) -> list[iam.PolicyStatement]:
+    """The AGENT's grant for its ``watch`` tool (harness ``tools/watch.py``): the watches table's
+    reads and conditional writes; the Scheduler stack's watcher runs the checks."""
+    from aws_cdk import aws_iam as iam
+
+    return [
+        iam.PolicyStatement(
+            sid="WatchesTable",
+            actions=["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Scan"],
+            resources=[f"arn:aws:dynamodb:{region}:{account}:table/{naming.watches_table}"],
+        )
     ]

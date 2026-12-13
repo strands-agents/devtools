@@ -71,8 +71,9 @@ def agent_environment(
 ) -> dict[str, str]:
     """The agent runtime's environment (the three ``STRANDLY_SANDBOX_*TTL*`` ids drive the sandbox
     sessions' sliding delete schedule, ``sandbox/ttl.py``; ``schedules`` are the
-    ``STRANDLY_SCHEDULES_*`` of the ``schedule`` tool; ``traces_sampler`` and
-    ``traces_sampler_arg`` are ``OTEL_TRACES_SAMPLER`` and ``OTEL_TRACES_SAMPLER_ARG``).
+    ``STRANDLY_SCHEDULES_*`` / ``STRANDLY_WATCHES_TABLE`` of the ``schedule`` / ``watch`` tools;
+    ``traces_sampler`` and ``traces_sampler_arg`` are ``OTEL_TRACES_SAMPLER`` and
+    ``OTEL_TRACES_SAMPLER_ARG``).
 
     Raises:
         ValueError: If ``traces_sampler`` is not an OpenTelemetry SDK sampler name, or a ratio
@@ -223,9 +224,12 @@ class AgentRuntimeStack(Stack):
             sandbox_capacity_provider_id=sandbox_capacity_provider_id,
             sandbox_ttl_schedule_group=sandbox_ttl_schedule_group,
             sandbox_ttl_role_arn=sandbox_ttl_role_arn,
-            schedules=schedules_environment(
-                naming, self.region, self.account, max_active=schedules_max_active
-            ),
+            schedules={
+                **schedules_environment(
+                    naming, self.region, self.account, max_active=schedules_max_active
+                ),
+                "STRANDLY_WATCHES_TABLE": naming.watches_table,
+            },
             actions_schedule_repositories=actions_schedule_repositories,
             traces_sampler=traces_sampler,
             traces_sampler_arg=traces_sampler_arg,

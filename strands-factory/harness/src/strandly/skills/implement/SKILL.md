@@ -39,5 +39,5 @@ your own work.
 7. **PR.** Push, open the PR (`Fixes #N`), fill the repo's PR template. Body: what changed and why,
    gate output, review findings fixed / disputed / open. Confirm before pushing to a repo you don't
    own.
-8. **Babysit.** See the PR through CI and the automated review without blocking the turn:
+8. **Babysit.** Arm a watch on the PR and end the turn; each wake-up handles CI and review:
    `skills/_shared/pr-babysit.md`.
