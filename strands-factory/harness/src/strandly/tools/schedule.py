@@ -17,7 +17,8 @@ A scheduled run acts as the team: the job named by ``scheduled:<job_id>[:manual|
 run's ``sched-<job_id>`` session) is looked up, and the run writes as :data:`TEAM_ACTOR` with the
 job's notify destination as its origin. It may create, change, pause, resume and delete jobs,
 including scheduling itself again. When the job cannot be resolved the run is read-only. Writes from
-a scheduled run record ``via`` that run in the job's revision history.
+a scheduled run record ``via`` that run in the job's revision history; every other write records
+``via`` the requester's provenance (surface, trigger id).
 
 The tool is built only at depth 0 with no tool scope (never for a subagent) and only when the
 service is configured (``STRANDLY_SCHEDULES_*``).
@@ -398,7 +399,7 @@ def _confirm(service: ScheduleService, job: Job, verb: str, home_channel: str | 
     lines.append(f"Results go to {_where(job.notify, home_channel)}.")
     lines.append(f"Origin: {job.origin or 'legacy (not recorded)'}.")
     if job.expires_at:
-        lines.append(f"Expires {job.expires_at} unless resumed or renewed.")
+        lines.append(f"Expires {job.expires_at} unless renewed (update or resume with expires_at).")
     if job.sync_state == "unsynced":
         lines.append("Saved, but its schedule is not synced yet; reconciliation will retry (details logged internally).")
     lines.append("Confirm the local time, timezone and destination back to the requester.")
@@ -560,6 +561,8 @@ def make_schedule_tool(
                 svc = svc.for_run_of(
                     requester.job_id, session_id=prov.get("session_id", ""), trigger=prov.get("trigger", ""),
                 )
+            elif requester.provenance:
+                svc = svc.for_requester(requester.provenance)
             if verb == "list":
                 jobs = sorted(svc.list_jobs(), key=lambda j: (j.status != "active", j.id))
                 if not jobs:

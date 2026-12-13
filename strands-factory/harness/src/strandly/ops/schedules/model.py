@@ -345,8 +345,8 @@ class Job:
 @dataclass(frozen=True)
 class Revision:
     """One ``rev#n`` item: the job definition after an edit, who made it, and ``via``: the
-    scheduled run it came from, when a job's own run made it (``job_id``, ``session_id``,
-    ``trigger``)."""
+    scheduled run it came from (``kind="scheduled-run"``, ``job_id``, ``session_id``, ``trigger``)
+    or the requester's provenance (``kind="requester"``, ``surface``, ``trigger_id``, ...)."""
 
     job_id: str
     rev: int

@@ -385,6 +385,13 @@ class ScheduleService:
         scoped._via = {"kind": "scheduled-run", "job_id": job_id, "session_id": session_id, "trigger": trigger}
         return scoped
 
+    def for_requester(self, provenance: Mapping[str, str]) -> ScheduleService:
+        """This service for writes a requester asked for: every revision records ``via`` the
+        request's provenance (surface, trigger id, ...)."""
+        scoped = copy.copy(self)
+        scoped._via = {"kind": "requester", **provenance}
+        return scoped
+
     def _scheduled_run(self) -> bool:
         return self._via is not None and self._via.get("kind") == "scheduled-run"
 
@@ -702,12 +709,14 @@ class ScheduleService:
         expected_version: int | None = None,
     ) -> Job:
         """Re-enable a paused, expired or completed job (a once job needs a future time). A rate
-        job resumes on its phase."""
+        job resumes on its phase. On an active job only ``expires_at`` applies."""
         job = self.get(job_id)
         self._check_can_modify(job, actor)
         self._check_version(job, expected_version)
         if job.status == STATUS_ACTIVE:
-            return job
+            if not expires_at:
+                return job
+            return self._update(job, {"expires_at": expires_at}, actor, expected_version, "resume")
         now = self._clock()
         new = job.with_changes(status=STATUS_ACTIVE)
         if expires_at:
@@ -926,6 +935,7 @@ class ScheduleService:
             raise ValidationError(
                 f"job {job_id!r} was run by hand less than {gap // 60} minutes ago"
             )
+        logger.info("schedules: run_now %r by %s via %s", job.id, actor.actor, self._via)
         outcome = self._launcher(
             job, self._config_or_load(), now=now,
             trigger_source=f"scheduled:{job.id}:manual",

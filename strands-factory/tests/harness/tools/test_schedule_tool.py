@@ -367,16 +367,17 @@ def test_pause_resume_delete(env):
     assert env.call(SLACK, action="get", job_id=jid) == ("error", f"no job {jid!r}")
 
 
-def test_run_now_launches_once_per_gap(env):
-    env.call(SLACK, action="create", name="x", prompt="p", when="rate(1 day)")
+@pytest.mark.parametrize("event", [SLACK, GITHUB])
+def test_run_now_launches_once_per_gap(env, event):
+    env.call(event, action="create", name="x", prompt="p", when="rate(1 day)")
     jid = env.only_job().id
-    status, text = env.call(SLACK, action="run_now", job_id=jid)
+    status, text = env.call(event, action="run_now", job_id=jid)
     assert status == "success" and "dispatched" in text
     assert env.launches == [(jid, f"scheduled:{jid}:manual")]
-    status, text = env.call(SLACK, action="run_now", job_id=jid)
+    status, text = env.call(event, action="run_now", job_id=jid)
     assert status == "error" and "less than 15 minutes" in text
     env.now += timedelta(minutes=16)
-    assert env.call(SLACK, action="run_now", job_id=jid)[0] == "success"
+    assert env.call(event, action="run_now", job_id=jid)[0] == "success"
 
 
 def test_unknown_action_and_missing_ids(env):
@@ -550,6 +551,26 @@ def test_github_updates_resume_and_run_now_need_no_second_mention(env, changes):
     assert env.call(GITHUB, action="resume", job_id=job.id)[0] == "success"
     assert env.only_job().status == "active"
     assert env.call(GITHUB, action="run_now", job_id=job.id)[0] == "success" and len(env.launches) == 1
+
+
+def test_requester_writes_record_the_trigger_id(env):
+    env.call(GITHUB, action="create", name="x", prompt="p", when="rate(2 hours)")
+    job = env.only_job()
+    env.call({**GITHUB, "triggerId": "mention-2"}, action="update", job_id=job.id, prompt="q")
+    env.call({**GITHUB, "triggerId": "mention-3"}, action="delete", job_id=job.id)
+    delete, update, create = env.service.revisions(job.id)
+    assert update.action == "update" and update.via == {
+        "kind": "requester", "surface": "github", "requester_login": "octocat",
+        "url": GITHUB["githubUrl"], "trigger_id": "mention-2",
+    }
+    assert [r.via and r.via["trigger_id"] for r in (create, delete)] == ["mention-1", "mention-3"]
+
+
+def test_resume_of_an_active_job_applies_its_new_expiry(env):
+    env.call(SLACK, action="create", name="x", prompt="p", when="rate(2 hours)")
+    status, text = env.call(SLACK, action="resume", job_id=env.only_job().id, expires_at="2030-02-01T00:00:00Z")
+    assert status == "success" and "Expires 2030-02-01" in text
+    assert env.only_job().expires_at.startswith("2030-02-01")
 
 
 def test_a_legacy_pending_job_is_not_stuck(env):
@@ -1052,7 +1073,8 @@ def test_an_unresolvable_scheduled_job_is_read_only(env):
     assert [j.id for j in env.service.list_jobs()] == [job.id]
 
 
-def test_a_scheduled_run_keeps_the_teams_limits(env):
+@pytest.mark.parametrize(("first", "last"), [(PORTAL, SLACK), (GITHUB, GITHUB)])
+def test_a_scheduled_run_keeps_the_teams_limits(env, first, last):
     job = _slack_job(env)
     status, text = _sched_call(env, job.id, action="create", name="x", prompt="p", when="rate(30 minutes)")
     assert status == "error" and "more often than once an hour" in text
@@ -1063,11 +1085,11 @@ def test_a_scheduled_run_keeps_the_teams_limits(env):
     status, text = _sched_call(env, job.id, action="run_now", job_id=job.id)
     assert status == "error" and "may not run a job now" in text and env.launches == []
     env.service._max_active = 3
-    env.call(PORTAL, action="create", name="Portal", prompt="p", when="rate(2 hours)")
+    assert env.call(first, action="create", name="First", prompt="p", when="rate(2 hours)")[0] == "success"
     assert _sched_call(env, job.id, action="create", name="j", prompt="p", when="rate(2 hours)")[0] == "success"
     status, text = _sched_call(env, job.id, action="create", name="one-too-many", prompt="p", when="rate(2 hours)")
     assert status == "error" and "the team already has 3 active jobs" in text
-    status, text = env.call(SLACK, action="create", name="one-too-many", prompt="p", when="rate(2 hours)")
+    status, text = env.call(last, action="create", name="one-too-many", prompt="p", when="rate(2 hours)")
     assert status == "error" and "at most 3" in text
 
 

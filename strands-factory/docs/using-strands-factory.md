@@ -243,7 +243,7 @@ stateDiagram-v2
 
 The schedule is the source of truth at fire time: a paused or deleted job never runs, even if its timer still exists. Each job keeps a revision history, and the portal can revert to an earlier revision.
 
-Every job belongs to the team. Any verified requester and any scheduled run can create, change, pause, resume, or delete any job; a run without a verified requester can only list jobs. `created_by`, `updated_by`, and the revision history record who made each change, for audit only.
+Every job belongs to the team. Any verified requester and any scheduled run can create, change, pause, resume, or delete any job; a run without a verified requester can only list jobs. `created_by`, `updated_by`, and the revision history record who made each change, for audit only; each revision also records the request it came from (surface and trigger id).
 
 On every surface, a recurring job repeats at most once an hour and expires at most 90 days after it is created, changed, or resumed, and the team holds at most 100 active jobs ([`schedules_max_active`](deploy.md#stack-switches)). An expiry set later than that, or removed, becomes 90 days from now. Resume an expired job to run it for another 90 days.
 
