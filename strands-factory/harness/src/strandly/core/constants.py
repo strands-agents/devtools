@@ -196,6 +196,8 @@ MEMORY_FACTS_STRATEGY = "facts"
 MEMORY_FACTS_NAMESPACE_TEMPLATE = "/facts/{actorId}/"
 MEMORY_PREFERENCES_STRATEGY = "preferences"
 MEMORY_PREFERENCES_NAMESPACE_TEMPLATE = "/preferences/{actorId}/"
+MEMORY_SUMMARIES_STRATEGY = "summaries"
+MEMORY_SUMMARIES_NAMESPACE_TEMPLATE = "/summaries/{actorId}/{sessionId}"
 # Transcript events (memory/transcript.py): one CreateEvent per message. A payload item holds at
 # most 100,000 characters (the API limit); a message longer than TRANSCRIPT_EVENT_MAX_ITEMS items
 # is cut with an explicit marker. The dashboard clips tool output far below this, so ~1M
@@ -457,6 +459,8 @@ SANDBOX_READ_MAX_BYTES = 16 * 1024 * 1024
 # dashboard Lambda handler (standalone bundle), and the run-ledger writer reads it here. The
 # tests/test_infra_constants_sync.py guard asserts all mirrors equal this.
 RUN_LEDGER_GSI_NAME = "recent"
+# Every ledger row's ``gsi_pk``: the one partition the ``recent`` GSI is queried on.
+RUN_LEDGER_GSI_PARTITION = "RUN"
 
 # --- mention-log DynamoDB (dashboard "Mentions" tab) ---
 # One row per mention the poller processed (dispatched, unauthorized, stale, ...), so the dashboard

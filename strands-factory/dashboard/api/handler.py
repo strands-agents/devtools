@@ -7,6 +7,10 @@ Routes (behind an API Gateway HTTP API with a Cognito JWT authorizer):
                                events, else the session store's snapshot, else the ledger-derived
                                one (prompt + result per turn). Both session routes carry the
                                session's ``title`` (``null`` when it has none)
+    GET  /api/sessions/search?q=&limit=  past sessions matching ``q`` (``strandly.ops.session_search``:
+                               Memory session summaries, then a keyword match over recent runs):
+                               ``{sessions: [{session_id, title, last_activity, snippet}]}``. A
+                               missing or over-long ``q`` is a 400
     PATCH /api/sessions/{id}   ``{"title": string | null}`` sets/replaces the title; empty or null
                                clears it. 404 for a session the detail route would not find
     POST /api/chat             continue a session: launch a detached run; returns a ``taskId``.
@@ -129,6 +133,7 @@ from strandly.ops.people import (
     direct_invoke_person,
     is_direct_invoke,
 )
+from strandly.ops.session_search import QUERY_MAX_CHARS, search_sessions
 from strandly.ops.session_titles import SessionTitleStore
 
 logger = logging.getLogger(__name__)
@@ -208,6 +213,7 @@ _TRANSCRIPT_OFFLOAD_RESOLVE_MAX = 50
 _TRANSCRIPT_SEQ = re.compile(r"^\d{1,32}-\d{1,16}$")
 
 SESSIONS_WINDOW = 200  # how many recent rows to group into sessions / scan for a transcript
+SEARCH_WINDOW = 300  # recent rows a search keyword-matches: the portal searches as the user types
 SESSION_MESSAGES_DEFAULT_LIMIT = 50
 SESSION_MESSAGES_MAX_LIMIT = 200
 RUNS_DEFAULT_LIMIT = 50
@@ -364,6 +370,16 @@ class LedgerReader:
             Limit=limit,
         )
         return resp.get("Items", [])
+
+    def search(
+        self, query: str, limit: int, titles: SessionTitleStore | None, summaries: MemoryReader | None
+    ) -> list[dict[str, Any]]:
+        """Sessions matching ``query``; Memory session summaries too when ``summaries`` is set."""
+        return search_sessions(
+            query, table=self._table, titles=titles, limit=limit,
+            window=SEARCH_WINDOW, memory=summaries.search_client() if summaries else None,
+            memory_id=summaries.memory_id if summaries else None,
+        )
 
 
 class WorkProductReader:
@@ -601,9 +617,10 @@ class MemoryReader:
     """
 
     def __init__(self, memory_id: str, region: str | None = None, *, client: Any | None = None):
-        self._memory_id = memory_id
+        self.memory_id = memory_id
         self._region = region
         self._client = client
+        self._search_client = client
 
     def client(self) -> Any:
         if self._client is None:
@@ -612,6 +629,18 @@ class MemoryReader:
             session = boto3.Session(region_name=self._region) if self._region else boto3.Session()
             self._client = session.client("bedrock-agentcore")
         return self._client
+
+    def search_client(self) -> Any:
+        """A client that gives up fast, so a slow Memory leaves a search its keyword results."""
+        if self._search_client is None:
+            import boto3
+            from botocore.config import Config as BotocoreConfig
+
+            session = boto3.Session(region_name=self._region) if self._region else boto3.Session()
+            self._search_client = session.client("bedrock-agentcore", config=BotocoreConfig(
+                connect_timeout=2, read_timeout=5, retries={"total_max_attempts": 2, "mode": "standard"},
+            ))
+        return self._search_client
 
     def transcript_events(
         self, actor_id: str, session_id: str, *, deadline: float
@@ -628,7 +657,7 @@ class MemoryReader:
         truncated = False
         while True:
             params: dict[str, Any] = {
-                "memoryId": self._memory_id,
+                "memoryId": self.memory_id,
                 "actorId": actor_id,
                 "sessionId": _memory_session_id(session_id),
                 "maxResults": 100,
@@ -1701,6 +1730,7 @@ def route(
     people: PeopleDirectory | None = None,
     uploads: UploadSigner | None = None,
     transcriber: Transcriber | None = None,
+    summaries: MemoryReader | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Pure router: (status_code, body) for an HTTP API v2 event. No AWS unless a reader is used."""
     http = (event.get("requestContext") or {}).get("http") or {}
@@ -1738,6 +1768,9 @@ def route(
 
     if reader is None:  # chat and work products are the only routes that don't need the table
         return 500, {"error": "ledger table not configured"}
+
+    if segments == ["api", "sessions", "search"] and method == "GET":
+        return _search(event, reader, titles, summaries)
 
     if is_sessions:
         sessions = _sessions(reader.recent(SESSIONS_WINDOW))
@@ -1778,6 +1811,21 @@ def route(
         detail["title"] = _read_title(titles, sid)
         return 200, detail
     return 404, {"error": "session not found", "session_id": sid}
+
+
+def _search(
+    event: dict[str, Any], reader: LedgerReader, titles: SessionTitleStore | None, summaries: MemoryReader | None
+) -> tuple[int, dict[str, Any]]:
+    """``GET /api/sessions/search?q=<text>[&limit=]``."""
+    q = event.get("queryStringParameters") or {}
+    query = str(q.get("q") or "").strip()
+    if not query or len(query) > QUERY_MAX_CHARS:
+        return 400, {"error": f"q must be 1-{QUERY_MAX_CHARS} characters"}
+    try:
+        limit = int(q.get("limit") or 20)
+    except ValueError:
+        return 400, {"error": "limit must be an integer"}
+    return 200, {"sessions": reader.search(query, limit, titles, summaries)}
 
 
 def _read_titles(titles: SessionTitleStore | None, session_ids: list[str]) -> dict[str, str]:
@@ -1977,6 +2025,7 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
             _build_people(),
             _build_upload_signer(),
             _build_transcriber(),
+            _build_memory_reader(),
         )
     finally:
         _report_unknown_payload_members()

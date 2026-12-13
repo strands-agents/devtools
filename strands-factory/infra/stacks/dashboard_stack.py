@@ -493,8 +493,8 @@ class DashboardStack(Stack):
             )
 
         # Transcripts: with a memory id the read Lambda gets AGENTCORE_MEMORY_ID and may read events
-        # (ListEvents/GetEvent, nothing else) on that one Memory — the transcript events of every
-        # session (team and DM actors). The session's actor comes from the session store (read
+        # (ListEvents/GetEvent) and search records (RetrieveMemoryRecords, for session search) on
+        # that one Memory — of every session (team and DM actors). The session's actor comes from the session store (read
         # above). Unset it and /api/sessions/{id} shows the latest snapshot, else the ledger-derived
         # transcript.
         if memory_id:
@@ -502,7 +502,7 @@ class DashboardStack(Stack):
             memory_arn = f"arn:aws:bedrock-agentcore:{self.region}:{self.account}:memory/{memory_id}"
             fn.add_to_role_policy(
                 iam.PolicyStatement(
-                    actions=list(MEMORY_READER_ACTIONS),
+                    actions=[*MEMORY_READER_ACTIONS, "bedrock-agentcore:RetrieveMemoryRecords"],
                     resources=[memory_arn, f"{memory_arn}/*"],
                 )
             )
@@ -864,11 +864,11 @@ _ROOT = Path(__file__).resolve().parents[2]
 
 
 # The other stdlib-only harness modules the handler imports: the people directory (ops/people.py),
-# session titles (ops/session_titles.py), the constants it reads and the chat upload contract
-# (core/uploads.py).
+# session titles (ops/session_titles.py), session search (ops/session_search.py), the constants it
+# reads and the chat upload contract (core/uploads.py).
 _SHARED_MODULES = (
     "strandly/core/constants.py", "strandly/core/uploads.py", "strandly/ops/__init__.py",
-    "strandly/ops/people.py", "strandly/ops/session_titles.py",
+    "strandly/ops/people.py", "strandly/ops/session_search.py", "strandly/ops/session_titles.py",
 )
 
 

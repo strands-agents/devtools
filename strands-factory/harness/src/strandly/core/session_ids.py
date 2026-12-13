@@ -111,6 +111,11 @@ def memory_session_id(session_id: str) -> str:
     return f"{base[: SESSION_ID_MAX_LEN - _DIGEST_LEN - 1]}-{digest}"
 
 
+def is_hashed_memory_session_id(memory_id: str) -> bool:
+    """Whether ``memory_id`` has the digest suffix of a hashed id (one not mappable back on its own)."""
+    return re.fullmatch(rf".+-[0-9a-f]{{{_DIGEST_LEN}}}", memory_id) is not None
+
+
 def snapshot_key(session_id: str) -> str:
     """The latest snapshot key in the SDK's session-store layout."""
     sid = store_session_id(session_id)

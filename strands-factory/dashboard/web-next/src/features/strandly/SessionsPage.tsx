@@ -4,14 +4,16 @@
  * box and the top row jumps straight to that item's `gh-…` session (Enter does too). "New session"
  * mints a `portal-<login>-…` id; on mobile a composer-first FAB opens a bottom sheet so the first
  * message is typed BEFORE the session exists — the chat page then sends it on mount (router state
- * `firstMessage`). A URL in that draft routes the message to the item's session instead.
+ * `firstMessage`). A URL in that draft routes the message to the item's session instead. Free text
+ * also searches past sessions server-side (debounced): those matches show above the filtered list.
  */
 import { useEffect, useMemo, useState } from "react";
+import { useDebouncedValue } from "@mantine/hooks";
 import { ActionIcon, Badge, Button, Drawer, Group, SegmentedControl, Stack, Text, Textarea, TextInput, Title, UnstyledButton } from "@mantine/core";
 import { IconArrowRight, IconChevronRight, IconMessagePlus, IconSearch, IconX } from "@tabler/icons-react";
 import { useNavigate } from "react-router-dom";
 import { useApi } from "../../api/ApiContext";
-import type { SessionSummary } from "../../api/types";
+import type { SessionSearchHit, SessionSummary } from "../../api/types";
 import { EmptyBlock, ErrorBlock, LoadingBlock } from "../../components/StateBlock";
 import { useGitHub } from "../../github/GitHubContext";
 import { relTime } from "../../lib/format";
@@ -26,6 +28,7 @@ import {
   pageWindow,
   primaryLabel,
   SCOPES,
+  searchQuery,
   secondaryText,
   SESSIONS_PAGE_SIZE,
   splitItemDraft,
@@ -67,6 +70,44 @@ function SessionRow({ session, onOpen }: { session: SessionSummary; onOpen: () =
           </span>
           {session.last_activity ? <span>· {relTime(session.last_activity)}</span> : null}
         </div>
+      </div>
+      <IconChevronRight size={18} className={classes.chevron} />
+    </UnstyledButton>
+  );
+}
+
+/** One past-session search match: title (else id), the matching line, and when it was last active. */
+export function SearchResults({ found, onOpen }: {
+  found: { data: SessionSearchHit[] | null; loading: boolean; error: string | null };
+  onOpen: (sessionId: string) => void;
+}) {
+  return (
+    <Stack gap={6} role="region" aria-label="Past session search results" aria-live="polite">
+      <Title order={3} size="sm" fw={600} c="dimmed">
+        Search results
+      </Title>
+      {found.loading ? (
+        <LoadingBlock label="Searching past sessions…" />
+      ) : found.error ? (
+        <ErrorBlock error={found.error} />
+      ) : !found.data?.length ? (
+        <EmptyBlock label="No past sessions match." />
+      ) : (
+        found.data.map((h) => <SearchRow key={h.session_id} hit={h} onOpen={() => onOpen(h.session_id)} />)
+      )}
+    </Stack>
+  );
+}
+
+function SearchRow({ hit, onOpen }: { hit: SessionSearchHit; onOpen: () => void }) {
+  return (
+    <UnstyledButton className={classes.row} onClick={onOpen}>
+      <div className={classes.rowBody}>
+        <div className={classes.rowTop}>
+          <span className={classes.rowTitle}>{hit.title || hit.session_id}</span>
+        </div>
+        <div className={classes.rowSub}>{hit.snippet}</div>
+        {hit.last_activity ? <div className={classes.rowMeta}>{relTime(hit.last_activity)}</div> : null}
       </div>
       <IconChevronRight size={18} className={classes.chevron} />
     </UnstyledButton>
@@ -116,6 +157,9 @@ export function SessionsPage() {
   const visible = useMemo(() => pageWindow(sessions, shown), [sessions, shown]);
 
   const targets = useMemo(() => itemTargets(query), [query]);
+  const [debounced] = useDebouncedValue(query, 350);
+  const search = searchQuery(query) ? searchQuery(debounced) : null; // cleared text hides at once
+  const found = useAsync(() => (search ? api.searchSessions(search, 10) : Promise.resolve([])), [search]);
   const openItem = (item: ParsedItem, firstMessage?: string) => {
     const state: SessionNavState = { viewing: viewingFor(item), firstMessage: firstMessage || undefined };
     navigate(sessionLink(item.sessionId), { state });
@@ -169,7 +213,7 @@ export function SessionsPage() {
               openItem(targets[0]);
             }
           }}
-          placeholder="Filter by id, description, @login — or paste a GitHub URL"
+          placeholder="Filter or search past sessions — or paste a GitHub URL"
           leftSection={<IconSearch size={16} />}
           rightSection={
             query ? (
@@ -194,22 +238,26 @@ export function SessionsPage() {
         </Stack>
       ) : null}
 
+      {search ? <SearchResults found={found} onOpen={(id) => navigate(sessionLink(id))} /> : null}
+
       {loading ? (
         <LoadingBlock label="Loading sessions…" />
       ) : error ? (
         <ErrorBlock error={error} />
       ) : sessions.length === 0 ? (
-        <EmptyBlock
-          label={
-            targets.length > 0
-              ? "No recent session for that item — open it above to start one."
-              : query
-              ? "No sessions match that filter."
-              : scope === "mine"
-                ? "No conversations of yours yet — start one."
-                : "No sessions yet."
-          }
-        />
+        search ? null : (
+          <EmptyBlock
+            label={
+              targets.length > 0
+                ? "No recent session for that item — open it above to start one."
+                : query
+                ? "No sessions match that filter."
+                : scope === "mine"
+                  ? "No conversations of yours yet — start one."
+                  : "No sessions yet."
+            }
+          />
+        )
       ) : (
         <Stack gap={6} className={classes.list}>
           {visible.rows.map((s) => (

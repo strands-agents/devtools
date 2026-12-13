@@ -56,6 +56,7 @@ A GitHub item's session id is `gh-<owner>-<repo>-<h8>-<kind>-<number>`, lowercas
 | Session snapshot (managed conversation) and context stash | S3 session bucket, KMS-encrypted | Fails closed: a deployed run never falls back to local files |
 | Verbatim transcript, one event per message, plus the context injected into each ask | AgentCore Memory; an event over Memory's 100 KB limit keeps a preview there and its full payload in the session bucket | Fails open |
 | Long-term memory (team facts and preferences, personal facts per person, shared between their Slack DMs and the portal) | AgentCore Memory namespaces per actor | Fails open |
+| Session summaries, read by session search | AgentCore Memory, `/summaries/<actor>/<session>` | Fails open: search falls back to keywords over recent runs |
 | Run ledger, work products, dedup, mention log | DynamoDB | Ledger writes alarm on failure |
 | People directory | DynamoDB, read only by the ingresses | Fails closed |
 | Schedules and revisions | DynamoDB, plus one EventBridge schedule per job | The table wins at fire time. Every job belongs to the team, and a run can schedule more work ([Schedule work](using-strands-factory.md#schedule-work)) |

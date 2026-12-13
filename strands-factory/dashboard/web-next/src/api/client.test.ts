@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveApi, presignedPost } from "./client";
 import { ApiError, CursorExpiredError, errorCode } from "./errors";
 import { MockApi, MOCK_TRANSCRIPT_LENGTH } from "./mock";
-import { MOCK_WORK_PRODUCTS } from "./fixtures";
+import { MOCK_SESSION_SEARCH, MOCK_WORK_PRODUCTS } from "./fixtures";
 import { sessionDetailToMessages } from "../lib/chat";
 
 vi.mock("../auth/dashboardToken", () => ({
@@ -318,6 +318,25 @@ describe("session titles", () => {
     await expect(mock.renameSession(first.session_id, "x".repeat(81))).rejects.toBeInstanceOf(ApiError);
     await expect(mock.renameSession(first.session_id, "")).resolves.toBeNull();
     expect((await mock.listSessions())[0].title).toBeNull();
+  });
+});
+
+describe("session search", () => {
+  it("searchSessions GETs the search route with the encoded query", async () => {
+    const hit = { session_id: "s", title: null, last_activity: null, snippet: "fixed retries" };
+    const fetch = respond({ sessions: [hit] });
+    await expect(api.searchSessions("retry & loop", 10)).resolves.toEqual([hit]);
+    expect(url(fetch)).toBe("https://portal.test/api/sessions/search?q=retry+%26+loop&limit=10");
+    respond({ error: "q must be 1-500 characters" }, 400);
+    await expect(api.searchSessions("x")).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("the mock matches every word of the query", async () => {
+    const mock = new MockApi();
+    expect((await mock.searchSessions("BEDROCK retry")).map((h) => h.session_id)).toEqual(
+      MOCK_SESSION_SEARCH.map((h) => h.session_id),
+    );
+    expect(await mock.searchSessions("bedrock nothing")).toEqual([]);
   });
 });
 

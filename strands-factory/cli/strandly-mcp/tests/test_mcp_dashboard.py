@@ -142,6 +142,13 @@ def test_session_reads_the_detail_route_url_encoded():
     assert client._request.requests[0]["url"] == "https://api.example.com/api/sessions/a%2Fb"
 
 
+def test_search_reads_the_search_route():
+    rows = [{"session_id": "s-1", "snippet": "fixed"}]
+    client = _client([(200, {"sessions": rows})])
+    assert client.search("retry loop", 5) == rows
+    assert client._request.requests[0]["url"] == "https://api.example.com/api/sessions/search?q=retry+loop&limit=5"
+
+
 def test_session_404_is_none_not_an_error():
     client = _client([(404, {"error": "session not found"})])
     assert client.session("gh-o-r-pr-9") is None

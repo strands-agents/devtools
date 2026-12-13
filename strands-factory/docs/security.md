@@ -64,6 +64,7 @@ A deployment stores what people send the agent and what it reads and writes whil
 | Voice messages: the recording and its Amazon Transcribe transcript (`transcript.json`, with word timings) | The recording is a chat attachment; the transcript sits next to it in the same bucket, encrypted with the session KMS key | Like chat attachments. Amazon Transcribe keeps each job record (name, status, and S3 locations) for 90 days, and the app never deletes one |
 | Transcript, one event per message | AgentCore Memory | 90 days |
 | Long-term memory: team facts and preferences, and personal facts per person | AgentCore Memory | Until you delete it |
+| Session summaries, which any run and any signed-in portal user can search, Slack DMs included | AgentCore Memory | 90 days, like the transcript |
 | Run ledger: each run's status, timing, token counts, and the first 4,000 characters of its prompt and result | DynamoDB | Until you delete it |
 | Agent, sandbox, and Lambda logs, including prompts, tool output, and command text | CloudWatch Logs | 30 days |
 | Sandbox workspace: clones and build output | One EBS volume per sandbox session | 5 days after last use |

@@ -71,7 +71,7 @@ Ingresses check authorization before the agent sees a request, so the agent itse
 The portal is the deployment's web app. You sign in with the account your operator created for you. Your first sign-in asks you to register an authenticator app (TOTP); every sign-in after that asks for its code.
 
 - **Today, Pulls, Issues:** your repositories' open work, read from GitHub in the browser with your own GitHub token. That token never leaves the browser.
-- **Strandly:** start a chat, watch a run's events stream in, rename sessions, cancel a run, and open the work products (reviews, comments, pull requests) a run produced.
+- **Strandly:** start a chat, watch a run's events stream in, rename sessions, cancel a run, and open the work products (reviews, comments, pull requests) a run produced. Text of three or more characters in the Sessions box filters the list and also searches past sessions (see [Work across sessions](#work-across-sessions)).
 - **Schedules:** create, edit, pause, resume, run, revert, and delete scheduled jobs.
 - **Settings, Who are you?:** your GitHub login, which the portal sends with every request (see [Tell the agent who you are](#tell-the-agent-who-you-are)). **Use my GitHub login** fills it from your GitHub token in the browser.
 
@@ -271,7 +271,9 @@ The agent arms, tests, lists, and cancels its own watches; a watch belongs to th
 
 ## Work across sessions
 
-The agent's `sessions` tool lists the team's recent sessions and reads one (an id or a GitHub issue, PR, or discussion URL): its latest run's status and result and its last messages. Any run can do that, including a subagent's, and every session is readable from every run.
+The agent's `sessions` tool lists the team's recent sessions, searches them, and reads one (an id or a GitHub issue, PR, or discussion URL): its latest run's status and result and its last messages. Any run can do that, including a subagent's, and every session is readable from every run.
+
+Search answers "when did we do X?". It matches the query against each session's summary in AgentCore Memory by meaning, then against the ids, titles, prompts, and results of the latest runs by keyword (1,000 for the agent, 300 for the portal and MCP), and returns each session's title, last activity, and a matching line. The portal's Sessions box and MCP `session(query=…)` run the same search. Summaries exist only for conversations after the summary strategy was deployed, so older sessions are found by keyword only. Search on MCP needs the dashboard login, not `serve --agentcore`.
 
 The same tool lets the agent message a session through the scheduled invoker, fire and forget. With no session named it starts a new `spawn-<name>-<random>` session with its own runtime session and sandbox, for parallel work; with a session named, the message joins that session's conversation, so a started session can answer the one that messaged it. The run sees the sender's session id on the first line of its prompt, and the prompt says where to post a result; otherwise it stays in the session. If the session is busy the message is refused, unless the agent interrupts, which supersedes the running turn as a new chat message does. The agent can also cancel a session's run and its background tasks, like the portal's Stop. Any session can be messaged, interrupted, or cancelled, including a person's live portal or Slack conversation.
 

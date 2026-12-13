@@ -20,8 +20,9 @@ strandly-mcp login
 } } }
 ```
 
-Two tools. `ask(prompt, session?, wait?)` talks to the agent; `session(id?)` lists its recent
-conversation threads or reads one. Pass a GitHub issue / PR / discussion **URL** as `session` to
+Two tools. `ask(prompt, session?, wait?)` talks to the agent; `session(id?, query?)` lists its
+recent conversation threads, reads one, or with `query` finds the past threads where something
+happened (dashboard login only, not `serve --agentcore`). Pass a GitHub issue / PR / discussion **URL** as `session` to
 join the agent's thread for that item — the same thread the mention poller, GitHub Actions and the
 dashboard use. `wait=false` starts a long run and returns at once; `session(id)` reads its result.
 

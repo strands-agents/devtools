@@ -43,6 +43,7 @@ class _ScriptedClient:
         self.launches = []
         self.poll_calls = []
         self.detail_calls = []
+        self.searches = []
 
     def launch(self, session_id, message, *, trigger_source=None):
         self.launches.append({"session_id": session_id, "message": message, "trigger_source": trigger_source})
@@ -58,6 +59,10 @@ class _ScriptedClient:
     def session(self, session_id):
         self.detail_calls.append(session_id)
         return self._detail
+
+    def search(self, query, limit):
+        self.searches.append((query, limit))
+        return self._sessions
 
 
 async def _tools(srv) -> dict:
@@ -106,7 +111,7 @@ async def test_ask_schema_has_described_params_and_a_boolean_wait():
 
 async def test_session_schema_has_described_params():
     schema = _schema((await _tools(server.build_dashboard_proxy_server(_ScriptedClient())))["session"])
-    assert set(schema["properties"]) == {"id", "limit", "include_tools"} and "required" not in schema
+    assert set(schema["properties"]) == {"id", "limit", "include_tools", "query"} and "required" not in schema
     assert schema["properties"]["limit"]["type"] == "integer" and schema["properties"]["limit"]["default"] == 20
     for prop in schema["properties"].values():
         assert prop["description"]
@@ -201,6 +206,17 @@ async def test_session_lists_recent_threads_with_the_picking_fields():
     assert "tokens_total" not in out[0] and "session_id" not in out[0] and out[0]["target"] == {"repo": "o/r"}
     assert len(json.loads(_text(await srv.call_tool("session", {})))) == 3  # default limit 20 > rows
     assert len(json.loads(_text(await srv.call_tool("session", {"id": "  "})))) == 3  # blank id == no id
+
+
+async def test_session_query_searches_past_threads():
+    hits = [{"session_id": "s-1", "title": "Retry bug", "last_activity": "t", "snippet": "fixed it", "x": 1}]
+    client = _ScriptedClient(sessions=hits)
+    srv = server.build_dashboard_proxy_server(client)
+    out = json.loads(_text(await srv.call_tool("session", {"query": " retry ", "limit": 5})))
+    assert out == [{"session": "s-1", "title": "Retry bug", "last_activity": "t", "snippet": "fixed it"}]
+    assert client.searches == [("retry", 5)]
+    out = _text(await srv.call_tool("session", {"query": "retry", "id": "s-1"}))
+    assert out.startswith("[error]") and client.searches == [("retry", 5)]
 
 
 async def test_session_detail_clips_and_derives_latest_run_from_the_newest_turn():
@@ -324,6 +340,8 @@ async def test_agentcore_session_reads_are_unavailable():
     assert out.startswith("[error]") and "--agentcore" in out and "strandly-mcp login" in out
     out = _text(await srv.call_tool("session", {"id": PR_URL}))
     assert out.startswith("[error]") and "--agentcore" in out
+    out = _text(await srv.call_tool("session", {"query": "retry"}))
+    assert out.startswith("[error] searching sessions") and "strandly-mcp login" in out
 
 
 # ---- transport failures reach the caller (over the wire, both mcp majors) -----------------------
