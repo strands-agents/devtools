@@ -50,6 +50,9 @@ AGENT_MAX_LIFETIME_SECONDS = 28_800
 # --- the `subagent` tool ---
 # Delegation depth (the harness's `max_depth`): the top agent may delegate, its subagents may not.
 SUBAGENT_MAX_DEPTH = 1
+# --- the `sessions` tool ---
+# How many session-to-session messages may chain: stops agents messaging each other forever, not cost.
+MESSAGE_MAX_HOPS = 10
 # The action tools a `subagent` call's `tools` list — or a role's `allowed-tools:` frontmatter — may
 # restrict a subagent to. Naming a subset is a real capability gate, not a request: `build_agent`
 # filters the harness's builtins to it and `toolset.build_tools` skips anything not named, so a role
@@ -70,6 +73,7 @@ SUBAGENT_SCOPABLE_TOOLS = frozenset(
         "use_github",
         "use_slack",
         "subagent",
+        "sessions",
     }
 )
 # Names a scope may legally CONTAIN but that the harness does not gate: they come from plugins /

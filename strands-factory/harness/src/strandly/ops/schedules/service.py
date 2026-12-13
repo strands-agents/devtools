@@ -392,8 +392,15 @@ class ScheduleService:
         scoped._via = {**provenance, "kind": "requester"}
         return scoped
 
+    def for_message_run(self, *, session_id: str, trigger: str) -> ScheduleService:
+        """This service for writes made by a message-started run, which the scheduled-run rules
+        bind too (once-job lead time, no ``run_now``): every revision records ``via`` that run."""
+        scoped = copy.copy(self)
+        scoped._via = {"kind": "message-run", "session_id": session_id, "trigger": trigger}
+        return scoped
+
     def _scheduled_run(self) -> bool:
-        return self._via is not None and self._via.get("kind") == "scheduled-run"
+        return self._via is not None and self._via.get("kind") in ("scheduled-run", "message-run")
 
     # --- reads ------------------------------------------------------------------------------
 
@@ -926,7 +933,9 @@ class ScheduleService:
             raise ForbiddenError("scheduled jobs are globally disabled")
         if self._scheduled_run():
             # Run-now chains would bypass the minimum interval; a once job is the paced equivalent.
-            raise ForbiddenError("a scheduled run may not run a job now; create a once job instead")
+            raise ForbiddenError(
+                "a scheduled or message-started run may not run a job now; create a once job instead"
+            )
         job = self.get(job_id)
         self._check_can_modify(job, actor)
         now = self._clock()

@@ -168,6 +168,11 @@ def poll_run(runtime_arn: str, region: str, session_id: str, task_id: str) -> di
     )
 
 
+def cancel_run(runtime_arn: str, region: str, session_id: str) -> dict[str, Any]:
+    """Stop a session's run in flight and its background tasks → ``{status: cancelled|idle|error}``."""
+    return _invoke(runtime_arn, region, session_id, {"action": "cancel", "sessionId": session_id})
+
+
 def _parse_sse(lines: Iterator[bytes | str]) -> Iterator[dict[str, Any]]:
     """Parse ``data: {json}`` SSE lines into event dicts (pure; testable without boto)."""
     for line in lines:

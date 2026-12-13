@@ -168,6 +168,7 @@ def test_enabled_missing_or_invalid_home_does_not_broaden_dm_destinations(monkey
         ("sched-daily", {"triggerSource": "scheduled:daily", "slackChannelId": "D0DM", "slackThreadTs": "1.2"}),
         ("sched-daily", {"slackChannelId": "D0DM", "slackUserId": "U0BOB"}),
         ("s1", {"triggerSource": "scheduled:daily", "slackChannelId": "D0DM"}),
+        ("s1", {"triggerSource": "message:slack-1", "slackChannelId": "D0DM"}),
     ],
 )
 def test_a_scheduled_run_never_gets_a_dm_to_reply_in(monkeypatch, session, event):

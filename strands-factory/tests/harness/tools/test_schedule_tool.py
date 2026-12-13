@@ -25,6 +25,7 @@ from strandly.ops.schedules.timer import JobTimer, TimerSettings
 from strandly.tools.schedule import (
     expression_for,
     make_schedule_tool,
+    may_act_as_team,
     requester_of,
     resolve_scheduled_run,
 )
@@ -1217,3 +1218,62 @@ def test_a_scheduled_run_of_a_legacy_dm_job_passes_on_no_dm(env):
     assert child.notify is None
     status, text = _sched_call(env, job.id, action="update", job_id=child.id, notify="slack:D0BBB")
     assert status == "error" and env.service.get(child.id).notify is None
+
+
+# ---- message-started runs act as the team ------------------------------------------------------
+
+
+MESSAGE_SOURCE = "message:spawn-triage-7-0a1b2c3d"
+DM_SESSION = "slack-T0-D0BOB-1700000000.000100"
+
+
+def _messaged(**extra: Any) -> dict[str, Any]:
+    """A message-started run's payload, as the invoker launches it."""
+    return {"triggerSource": MESSAGE_SOURCE, "messageHops": 1, **extra}
+
+
+@pytest.mark.parametrize("session", [DM_SESSION, "sched-daily-20300101", "gh-o-r-issue-7"])
+def test_a_message_started_run_acts_as_the_team_in_any_session(session):
+    requester = requester_of(_ctx(_messaged(), session))
+    assert requester.origin == "message" and requester.actor == TEAM and requester.notify is None
+    assert requester.provenance == {"surface": "message", "session_id": session, "trigger": MESSAGE_SOURCE}
+
+
+@pytest.mark.parametrize("source", ["message:", "message:../x", "message:a b"])
+def test_a_malformed_message_trigger_is_read_only(env, source):
+    assert requester_of(_ctx({"triggerSource": source}, DM_SESSION)).actor is None
+    status, _ = env.call({"triggerSource": source}, session=DM_SESSION, action="create", name="x", prompt="p",
+                         when="rate(2 hours)")
+    assert status == "error" and env.service.list_jobs() == []
+
+
+def test_a_message_started_run_writes_as_the_team_via_its_session(env):
+    status, text = env.call(_messaged(), session=DM_SESSION, action="create", name="x", prompt="p", when="rate(2 hours)")
+    assert status == "success", text
+    job = env.only_job()
+    assert job.created_by == TEAM and job.origin == {"surface": "message", "session_id": DM_SESSION,
+                                                     "trigger": MESSAGE_SOURCE}
+    (rev,) = env.service.revisions(job.id)
+    assert rev.via == {"kind": "message-run", "session_id": DM_SESSION, "trigger": MESSAGE_SOURCE}
+
+
+def test_a_message_started_run_keeps_the_scheduled_run_pacing(env):
+    job = _slack_job(env)
+    status, text = env.call(_messaged(), session=DM_SESSION, action="run_now", job_id=job.id)
+    assert status == "error" and "may not run a job now" in text and env.launches == []
+    status, text = env.call(_messaged(), session=DM_SESSION, action="create", name="y", prompt="p",
+                            when="2030-01-01T12:10")
+    assert status == "error" and "at least 15 minutes ahead" in text
+
+
+@pytest.mark.parametrize(
+    ("event", "allowed"),
+    [
+        (_messaged(), True),
+        ({"triggerSource": "message:"}, False),
+        ({"triggerSource": "scheduled:daily"}, True),  # bound before its job is looked up
+        ({"triggerSource": "scheduled:"}, False),
+    ],
+)
+def test_may_act_as_team(event, allowed):
+    assert may_act_as_team(requester_of(_ctx(event, "sched-daily-20300101")), ()) is allowed

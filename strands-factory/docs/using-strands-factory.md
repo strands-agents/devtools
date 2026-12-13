@@ -269,12 +269,21 @@ A run lives at most 8 hours, so the agent never waits inside one. To wait on som
 
 The agent arms, tests, lists, and cancels its own watches; a watch belongs to the conversation that armed it.
 
+## Work across sessions
+
+The agent's `sessions` tool lists the team's recent sessions and reads one (an id or a GitHub issue, PR, or discussion URL): its latest run's status and result and its last messages. Any run can do that, including a subagent's, and every session is readable from every run.
+
+The same tool lets the agent message a session through the scheduled invoker, fire and forget. With no session named it starts a new `spawn-<name>-<random>` session with its own runtime session and sandbox, for parallel work; with a session named, the message joins that session's conversation, so a started session can answer the one that messaged it. The run sees the sender's session id on the first line of its prompt, and the prompt says where to post a result; otherwise it stays in the session. If the session is busy the message is refused, unless the agent interrupts, which supersedes the running turn as a new chat message does. The agent can also cancel a session's run and its background tasks, like the portal's Stop. Any session can be messaged, interrupted, or cancelled, including a person's live portal or Slack conversation.
+
+A run a message starts acts as the team, like a scheduled run, with the same limits: it never runs a job now, and team memory, not the person's, applies even in a Slack DM session. Because it acts as the team, only a run that can change schedules can send or cancel. A chain of messages stops after 10 hops. The scheduled jobs kill switch (`STRANDLY_SCHEDULES_ENABLED`) stops messages too.
+
 ## Who can do what
 
-| Action | Portal and CLI | Slack | GitHub | GitHub Actions | Scheduled run |
+| Action | Portal and CLI | Slack | GitHub | GitHub Actions | Scheduled or message-started run |
 |---|---|---|---|---|---|
 | Chat with the agent | Yes | Yes | Yes | Yes | Not applicable |
-| See all sessions | Yes | No | No | No, only its own runs | No |
+| See all sessions | Yes | No, but the agent can read any session | No, but the agent can read any session | No, but the agent can read any session | The agent can read any session |
+| Agent messages or cancels sessions | Yes | Yes | Yes | Opted-in repositories only | Yes, up to 10 hops |
 | Agent writes to GitHub | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only |
 | Agent posts to Slack | No | Reply in thread | No | No, unless home channel is on | Home channel only, when it is on; never a DM |
 | Create schedules | Yes (ACP: with a bound person) | Yes | Yes | Opted-in repositories only | Yes |

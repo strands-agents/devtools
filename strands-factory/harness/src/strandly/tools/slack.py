@@ -25,7 +25,12 @@ from typing import Any
 from strands import ToolContext  # noqa: TC002 — tool decorator resolves the annotation at runtime
 
 from strandly.core.config import SlackSettings
-from strandly.core.context import RUN_CONTEXT_STATE_KEY, TRIGGER_SOURCE_KEY, RuntimeContext
+from strandly.core.context import (
+    RUN_CONTEXT_STATE_KEY,
+    TRIGGER_SOURCE_KEY,
+    RuntimeContext,
+    is_team_run,
+)
 from strandly.core.session_ids import sanitize_session_id
 from strandly.ops.slack import (
     THREAD_LINK_TITLE_MAX,
@@ -161,10 +166,7 @@ def make_use_slack(
             return _result("error", "channel_id is required.")
 
         current = (tool_context.invocation_state or {}).get(RUN_CONTEXT_STATE_KEY) if tool_context else None
-        current_scheduled = isinstance(current, RuntimeContext) and (
-            (current.session_id or "").startswith("sched-")
-            or str((current.event or {}).get("triggerSource", "")).startswith("scheduled:")
-        )
+        current_scheduled = isinstance(current, RuntimeContext) and is_team_run(current)
         channel, thread = default_channel_id, default_thread_ts
         if current_scheduled and isinstance(current, RuntimeContext):
             channel, thread = current.slack_channel_id, current.slack_thread_ts
