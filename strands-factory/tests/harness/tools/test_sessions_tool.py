@@ -169,6 +169,7 @@ def test_parallel_sends_in_one_turn_respect_the_cap_and_the_budget(monkeypatch):
 
     budget = sessions.message_budget
     monkeypatch.setattr(sessions, "message_budget", slow)
+    monkeypatch.setattr(sessions, "MESSAGE_LINEAGE_BUDGET", 100)  # so the cap, not the budget, binds
     invoker, ctx = Invoker(), _writable()
     tool, start = _sessions_tool(invoker), threading.Barrier(20)
 
@@ -181,7 +182,7 @@ def test_parallel_sends_in_one_turn_respect_the_cap_and_the_budget(monkeypatch):
         t.start()
     for t in threads:
         t.join()
-    assert len(invoker.events) == 5 and sum(e["message"]["budget"] for e in invoker.events) <= 20
+    assert len(invoker.events) == 5 and sum(e["message"]["budget"] for e in invoker.events) <= 100
 
 
 def test_a_superseded_turn_does_not_reset_the_new_turns_counts():
