@@ -362,7 +362,9 @@ class Config:
 
         Scope it to **Contents: Read and write + Metadata: Read** and nothing else. Contents is all
         native git needs (clone / fetch / push); withholding Issues and Pull requests is what stops a
-        leaked credential from commenting, reviewing, or approving as the agent. Everything that
+        leaked credential from commenting, reviewing, or approving as the agent. The watcher Lambda
+        reads GitHub with it too; watches on private repositories need read-only Pull requests,
+        Checks and Commit statuses added. Everything that
         *speaks* as the agent goes through ``use_github`` host-side, never through git.
 
         Unset ⇒ the sandbox gets no git credential at all: public clones still work anonymously

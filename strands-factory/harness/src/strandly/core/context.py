@@ -50,6 +50,10 @@ GITHUB_ISSUER_KEY = "githubIssuer"
 # run, actor), with ``triggerSource`` ``github-actions:<owner>/<repo>/<workflow file>``.
 GITHUB_ACTIONS_KEY = "githubActions"
 GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com"
+# Set by the watcher Lambda (``ops.lambdas.watches``) on a wake-up it sends to the session that armed
+# the watch. The rest of that payload replays the arming run's own keys, so this marks the run as one
+# no person started: the ``schedule`` tool refuses its writes.
+WATCH_ID_KEY = "watchId"
 # Invocation-state key ``run_turn`` stamps with the CURRENT turn's ``RuntimeContext``: the agent is
 # cached per session, so a tool that depends on who triggered the turn reads it from here.
 RUN_CONTEXT_STATE_KEY = "strandly.run_context"

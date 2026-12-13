@@ -258,6 +258,17 @@ A job takes effect as soon as it is saved, whether it came from Slack, GitHub, o
 
 The agent can schedule itself. A scheduled run acts as the team: it uses team memory, the agent's limits above, and its job's notify destination as its origin, so a follow-up job it creates reports to the same home-channel thread or GitHub item. A one-time job it creates must be at least 15 minutes away and it never runs a job now. Each run's prompt names its job, and the run can pause that job, for example when its goal is done. The revision history records each change a run made as coming from that job's run.
 
+## Wait for something
+
+A run lives at most 8 hours, so the agent never waits inside one. To wait on something outside the sandbox (CI, a pull request review, a deploy, any URL), it arms a **watch** with the `watch` tool and ends its turn. A watch is a short Python check the agent writes. The watcher Lambda runs it every few minutes in the [Monty](https://github.com/pydantic/monty) interpreter, with no model and no sandbox. When the check fires, the watcher starts a new turn in the conversation that armed it, and that turn gets the check's summary. The agent uses this to see its own pull requests through CI and review (`skills/_shared/pr-babysit.md`).
+
+- **What a check can reach.** Only these host functions: `github_get` (REST reads of repositories the deployment manages, with the sandbox's git token), `pr_status` (a compact snapshot of one pull request), `http_get` (HTTPS to public addresses only, no credentials), and `now`. The check runs in a separate `monty` worker process with an empty environment and has no filesystem, environment, network, or process access of its own. Each run is limited to 60 seconds and 30 requests, and its `state` (up to 16 KB) carries over to the next run.
+- **What a wake-up is.** A run in the same session, with the arming run's trigger context: the same Slack thread, person, role, memory scope, and model, replayed as stored (for up to 14 days) without re-checking them. It is marked with `watchId`. It never interrupts a running turn (`queueStrategy: "reject"`); a busy session gets the wake-up on a later tick. It cannot create or change schedules.
+- **GitHub rate limits.** GitHub answers are cached by ETag, and an unchanged answer doesn't count against the limit. A rate-limited check waits until the limit lifts and doesn't count as an error. A watch that reads GitHub needs `STRANDLY_SANDBOX_GIT_TOKEN`; without it the agent can't arm one.
+- **Limits.** A check runs every 60 seconds to 24 hours (default 5 minutes). A watch lasts up to 14 days (default 3) and wakes the conversation up to 50 times (default 10). A conversation can hold 10 active watches and the deployment 200. Three failed checks in a row end the watch and wake the conversation with the error, and an expired watch wakes it once to say so.
+
+The agent arms, tests, lists, and cancels its own watches; a watch belongs to the conversation that armed it.
+
 ## Who can do what
 
 | Action | Portal and CLI | Slack | GitHub | GitHub Actions | Scheduled run |

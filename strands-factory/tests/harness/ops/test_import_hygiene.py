@@ -29,6 +29,8 @@ FORBIDDEN = [
     "mcp",
     "requests",
     "httpx",
+    # Only the watcher Lambda carries Monty (a layer); ops imports it when a check runs.
+    "pydantic_monty",
 ]
 
 

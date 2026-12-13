@@ -46,6 +46,7 @@ from strandly.core.context import (
     PORTAL_USER_KEY,
     RUN_CONTEXT_STATE_KEY,
     TRIGGER_SOURCE_KEY,
+    WATCH_ID_KEY,
     RuntimeContext,
     is_direct_invoke_payload,
 )
@@ -123,6 +124,9 @@ class Requester:
 def requester_of(ctx: RuntimeContext) -> Requester:
     """The run's requester, from the trigger fields the ingresses put in the invoke payload."""
     event = ctx.event if isinstance(ctx.event, dict) else {}
+    if event.get(WATCH_ID_KEY):
+        # A watch's wake-up replays its arming run's trigger keys, but no person sent it.
+        return Requester("unknown")
     raw_source = event.get(TRIGGER_SOURCE_KEY)
     source = raw_source.strip() if isinstance(raw_source, str) else ""
     if source.startswith("scheduled:") or (ctx.session_id or "").startswith("sched-"):

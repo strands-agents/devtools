@@ -59,6 +59,7 @@ A GitHub item's session id is `gh-<owner>-<repo>-<h8>-<kind>-<number>`, lowercas
 | Run ledger, work products, dedup, mention log | DynamoDB | Ledger writes alarm on failure |
 | People directory | DynamoDB, read only by the ingresses | Fails closed |
 | Schedules and revisions | DynamoDB, plus one EventBridge schedule per job | The table wins at fire time. Every job belongs to the team, and a run can schedule more work ([Schedule work](using-strands-factory.md#schedule-work)) |
+| Watches | DynamoDB, polled every minute by the watcher Lambda | A wake-up resumes the arming session and waits while that session is busy ([Wait for something](using-strands-factory.md#wait-for-something)) |
 
 The snapshot holds what the context manager kept: old turns are summarized, and large tool results and oversized user messages (a text block over 50,000 tokens, or `STRANDLY_USER_TEXT_OFFLOAD_TOKENS`) are cut to previews. The originals stay in the context stash, where `retrieve_context` reads them. The transcript is the full record, which is why the portal reads it first.
 
@@ -81,12 +82,12 @@ Paths are relative to this folder.
 | Path | Contents |
 |---|---|
 | `harness/src/strandly/core/` | Agent factory, config, prompt, event contract |
-| `harness/src/strandly/tools/` | `use_github`, `use_slack`, `schedule`, `subagent` |
+| `harness/src/strandly/tools/` | `use_github`, `use_slack`, `schedule`, `watch`, `subagent` |
 | `harness/src/strandly/plugins/` | Per-turn context, goal check, tool metrics |
 | `harness/src/strandly/memory/` | Session store, transcript, long-term memory, actor scopes |
 | `harness/src/strandly/sandbox/` | Sandbox selection, the runtime client, session TTL |
 | `harness/src/strandly/serve/` | CLI, MCP, AgentCore entrypoint, deploy and provision commands |
-| `harness/src/strandly/ops/` | Ingress, scheduler, and monitoring Lambdas (stdlib and boto3 only) |
+| `harness/src/strandly/ops/` | Ingress, scheduler, watcher, and monitoring Lambdas (stdlib and boto3 only; the watcher adds Monty) |
 | `harness/src/strandly/skills/` | Packaged skills |
 | `cli/src/strandly_cli/` | Client CLI and `strands-factory cli build` (no harness imports) |
 | `cli/strandly-mcp/` | Thin MCP client library and package |
