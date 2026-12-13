@@ -263,6 +263,15 @@ def test_a_run_that_may_not_change_schedules_may_not_send_or_cancel(event, actio
     assert status == "error" and "may not change schedules" in text and invoker.events == []
 
 
+@pytest.mark.parametrize("action", ["send", "cancel"])
+def test_a_watch_wake_up_may_not_send_or_cancel_even_replaying_a_message_run(action):
+    invoker = Invoker()
+    wake = {"triggerSource": "message:slack-1", "messageHops": 1, "messageBudget": 9, "watchId": "w1"}
+    status, text = _call(invoker, RuntimeContext(session_id="spawn-a-0a1b2c3d", event=wake),
+                         action=action, session_id="o", prompt="p")
+    assert status == "error" and "may not change schedules" in text and invoker.events == []
+
+
 @pytest.mark.parametrize(
     "ctx",
     [
