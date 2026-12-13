@@ -389,7 +389,7 @@ class ScheduleService:
         """This service for writes a requester asked for: every revision records ``via`` the
         request's provenance (surface, trigger id, ...)."""
         scoped = copy.copy(self)
-        scoped._via = {"kind": "requester", **provenance}
+        scoped._via = {**provenance, "kind": "requester"}
         return scoped
 
     def _scheduled_run(self) -> bool:
@@ -716,6 +716,8 @@ class ScheduleService:
         if job.status == STATUS_ACTIVE:
             if not expires_at:
                 return job
+            if job.kind == KIND_ONCE:
+                raise ValidationError("a once job cannot have starts_at or expires_at")
             return self._update(job, {"expires_at": expires_at}, actor, expected_version, "resume")
         now = self._clock()
         new = job.with_changes(status=STATUS_ACTIVE)

@@ -571,6 +571,14 @@ def test_resume_of_an_active_job_applies_its_new_expiry(env):
     status, text = env.call(SLACK, action="resume", job_id=env.only_job().id, expires_at="2030-02-01T00:00:00Z")
     assert status == "success" and "Expires 2030-02-01" in text
     assert env.only_job().expires_at.startswith("2030-02-01")
+    latest = env.service.revisions(env.only_job().id)[0]
+    assert latest.action == "resume" and latest.via and latest.via["kind"] == "requester"
+    env.call(SLACK, action="resume", job_id=env.only_job().id, expires_at="2031-12-01T00:00:00Z")
+    assert env.only_job().expires_at.startswith("2030-04-01")  # the 90-day cap still applies
+    env.call(SLACK, action="create", name="once", prompt="p", when="2030-01-02T15:00", timezone="UTC")
+    once = next(j for j in env.service.list_jobs() if j.name == "once")
+    status, text = env.call(SLACK, action="resume", job_id=once.id, expires_at="2030-02-01T00:00:00Z")
+    assert status == "error" and "a once job cannot have" in text
 
 
 def test_a_legacy_pending_job_is_not_stuck(env):
