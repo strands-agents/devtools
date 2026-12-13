@@ -4,16 +4,13 @@
 way the GitHub poller does. Per request: verify the Slack signature (HMAC over
 ``v0:{timestamp}:{body}``, five-minute replay window) before anything else, including the
 ``url_verification`` challenge; accept only fresh human messages; authorize the sender against the
-secret's ``allowed_users`` or the people directory (fail-closed; an unknown sender gets a silent
-200); deduplicate on ``event_id``; derive the thread session (``sessions``); render ids into names
-(``profiles``, ``render``) and introduce the people-directory members the message mentions, with
-lookups capped and fail-soft to keep within Slack's 3-second ack window; launch the run; react
-with ``eyes`` once it is accepted. It always answers 200, and a rejected dispatch rolls back the
-dedup record so the next message retries.
+secret's ``allowed_users`` or the people directory. A mention-only receiver can also admit members
+of a configured channel to a read-only runtime. Deduplicate on ``event_id`` and dispatch once per
+message. A rejected dispatch rolls back the dedup record so the next delivery can retry.
 
-The home channel is handled only with the operator's enable flag, bot token and ``home_channel``
-set, and only for messages that @-mention Strandly (thread replies included); messages starting
-with ``//`` or addressed to someone else are ignored. Threads there are team-memory sessions, and a
+A mention-only receiver uses the signed Slack event and its configured app and channel IDs.
+The default receiver uses the operator's enable flag, bot token and ``home_channel`` setting.
+Both require a tag in the home channel and ignore messages addressed to someone else. Threads there are team-memory sessions, and a
 tagged reply in a notification's thread gets that notification's thread link
 (``strandly.ops.slack``) as context. The signing secret lives only in this Lambda's own secret
 (``STRANDLY_SLACK_SECRETS_ARN``), never in the runtime's config. See docs/deploy.md.
@@ -35,12 +32,17 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from strandly.core.config import SLACK_HOME_CHANNEL_ENABLED, home_channel_enabled, slack_channel_id
+from strandly.core.config import (
+    SLACK_HOME_CHANNEL,
+    SLACK_HOME_CHANNEL_ENABLED,
+    home_channel_enabled,
+    slack_channel_id,
+)
 from strandly.core.context import SLACK_CHANNEL_KEY
 from strandly.ops import metrics, people, runtime_client
 from strandly.ops.lambdas import configure_logging
 from strandly.ops.lambdas.mention_poller import dedup
-from strandly.ops.lambdas.slack_ingress import profiles, render
+from strandly.ops.lambdas.slack_ingress import profiles, render, thread_context
 from strandly.ops.lambdas.slack_ingress.profiles import UserProfile
 from strandly.ops.lambdas.slack_ingress.sessions import (
     session_id_for_channel,
@@ -84,6 +86,9 @@ DEDUP_KEY_PREFIX = "slack-"
 USER_NAMES_SECRET_KEY = "user_names"
 # Secret key holding the team's Slack home channel id (``C…``/``G…``); unset ⇒ no home channel.
 HOME_CHANNEL_SECRET_KEY = "home_channel"
+# A deployment that subscribes only to app_mention binds incoming events to this Slack app.
+MENTION_APP_ID_ENV = "STRANDLY_SLACK_MENTION_APP_ID"
+READ_CHANNEL_ENV = "STRANDLY_SLACK_READ_CHANNEL"
 # ``channel_type`` of a public / private channel message (``im`` is a DM).
 CHANNEL_TYPES = frozenset({"channel", "group"})
 # A home-channel message starting with this is between humans: Strandly ignores it.
@@ -256,6 +261,7 @@ class DirectMessage:
     app_id: str = ""
     thread_root: str = ""
     origin: Mapping[str, str] | None = None
+    mention_history: str = ""
 
     @property
     def in_channel(self) -> bool:
@@ -292,11 +298,12 @@ def bot_user_id(envelope: Mapping[str, Any]) -> str:
 
 
 def parse_message(
-    envelope: Mapping[str, Any], home_channel: str | None
+    envelope: Mapping[str, Any], home_channel: str | None, *, mention_app_id: str = ""
 ) -> DirectMessage | None:
     """The event as a :class:`DirectMessage`, or ``None`` when it isn't one we answer (step 3).
 
-    The filter: only ``message`` events, in a DM (``channel_type == "im"``) or in the
+    With ``mention_app_id``, accept only ``app_mention`` for that app in the home channel.
+    Otherwise accept ``message`` events, in a DM (``channel_type == "im"``) or in the
     ``home_channel`` (``channel``/``group``; any other channel is ignored, and with no home channel
     every channel is). ``subtype`` drops edits/deletes/joins, and ``bot_id`` drops bot posts,
     ours included — without which the bot's ``use_slack`` post would re-trigger this ingress in a
@@ -308,9 +315,19 @@ def parse_message(
     event = envelope.get("event")
     if not isinstance(event, dict):
         return None
-    if event.get("type") != "message" or event.get("subtype") or event.get("bot_id"):
+    if event.get("subtype") or event.get("bot_id"):
         return None
     channel_type = str(event.get("channel_type") or "")
+    if mention_app_id:
+        if event.get("type") != "app_mention" or envelope.get("api_app_id") != mention_app_id:
+            return None
+        # Slack can omit channel_type on app_mention. The exact home-channel comparison below
+        # still applies, including to thread replies.
+        channel_type = channel_type or "channel"
+        if channel_type not in CHANNEL_TYPES:
+            return None
+    elif event.get("type") != "message":
+        return None
     channel_id = str(event.get("channel") or "")
     text = str(event.get("text") or "")
     bot_id = bot_user_id(envelope)
@@ -503,6 +520,8 @@ def build_prompt(
             *(f"> {line}" for line in dm.thread_root.splitlines()),
             "",
         ]
+    if dm.mention_history:
+        lines += [dm.mention_history, ""]
     if body:
         lines += ["What they said:", body, ""]
     introductions = _mentioned_lines(dm, profiles_by_id, mentioned or {})
@@ -596,7 +615,7 @@ def _reply_call(dm: DirectMessage) -> str:
 
 def _react_hint(dm: DirectMessage) -> str:
     """The message ``ts`` the agent needs to react to it."""
-    if not dm.message_ts:
+    if not dm.message_ts or os.environ.get(MENTION_APP_ID_ENV):
         return ""
     return (
         ' To react on their message: use_slack(action="reactions.add", '
@@ -668,20 +687,28 @@ def process_event(
 
     # Step 3: only fresh, human DMs and home-channel messages — ``parse_message`` owns the filter and pulls out every
     # field the prompt is built from (ids, ts, thread, attachments, our own bot id).
-    dm = parse_message(envelope, (slack_channel_id(secrets.get(HOME_CHANNEL_SECRET_KEY))
-         if home_channel_enabled(os.environ.get(SLACK_HOME_CHANNEL_ENABLED)) and secrets.get("bot_token")
-         else None))
+    home_channel = None
+    mention_app_id = os.environ.get(MENTION_APP_ID_ENV, "")
+    if home_channel_enabled(os.environ.get(SLACK_HOME_CHANNEL_ENABLED)):
+        if mention_app_id:
+            # Signed mentions already carry the text and thread ID. This receiver needs no bot token.
+            home_channel = slack_channel_id(os.environ.get(SLACK_HOME_CHANNEL))
+        elif secrets.get("bot_token"):
+            home_channel = slack_channel_id(secrets.get(HOME_CHANNEL_SECRET_KEY))
+    dm = parse_message(envelope, home_channel, mention_app_id=mention_app_id)
     event_id = envelope.get("event_id") or ""
     if dm is None or not event_id:
         return "ignored"
 
-    # Step 4: authorize — the static allow-list first (no I/O), then the people directory (one
-    # DynamoDB query, fail-closed; also looked up for a static user because it is what tells the
-    # prompt WHO they are). Silent no-op for strangers (never reveal the bot exists), fail-closed on
-    # an empty allow-list with no directory.
+    # parse_message verified the configured app and home channel. Only a deployment with
+    # a read-only chat runtime opts that channel into questions from all its members.
+    # This check admits messages. The target runtime determines which tools they can use.
+    channel_reader = (
+        bool(mention_app_id) and dm.in_channel and dm.channel_id == os.environ.get(READ_CHANNEL_ENV)
+    )
     directory = people.PeopleDirectory(ddb_client, os.environ.get(PEOPLE_TABLE_ENV))
     person = directory.find_by_slack(dm.user_id)
-    if dm.user_id not in allowed_users(secrets) and not directory.authorizes(person):
+    if not channel_reader and dm.user_id not in allowed_users(secrets) and not directory.authorizes(person):
         logger.info(
             "slack ingress: unauthorized user %s in %s — ignoring", dm.user_id, dm.channel_id
         )
@@ -732,20 +759,19 @@ def process_event(
         # anything that raises between here and the invoke would otherwise burn this event id and
         # the DM would never re-fire.
         introduced = directory.introduces(person)
-        mentioned = find_mentioned_people(directory, dm)
+        mentioned = {} if mention_app_id else find_mentioned_people(directory, dm)
         token = secrets.get("bot_token") or ""
-        if dm.is_thread_reply and dm.in_channel:
+        context_secret = os.environ.get(thread_context.SECRET_ENV)
+        if dm.is_thread_reply and channel_reader and context_secret:
+            history = thread_context.read(context_secret, dm.channel_id, dm.thread_ts, dm.message_ts)
+            dm = replace(dm, mention_history=history)
+        elif dm.is_thread_reply and dm.in_channel and not mention_app_id:
             link = read_thread_link(
                 ddb_client, os.environ.get(RUN_LEDGER_TABLE_ENV), dm.channel_id, dm.thread_ts
             )
             dm = replace(dm, origin=link) if link else replace(dm, thread_root=fetch_thread_root(token, dm))
-        prompt = build_prompt(
-            dm,
-            resolve_people(dm, secrets, introduced, mentioned),
-            now,
-            person=introduced,
-            mentioned=mentioned,
-        )
+        labels = {} if mention_app_id else resolve_people(dm, secrets, introduced, mentioned)
+        prompt = build_prompt(dm, labels, now, person=introduced, mentioned=mentioned)
         result = dispatch(os.environ.get(RUNTIME_ARN_ENV), session_id, prompt, slack_context)
     except Exception as e:  # noqa: BLE001 — must still 200 to Slack; roll back so the next DM re-fires
         if runtime_client.launch_maybe_accepted(e):
@@ -779,7 +805,8 @@ def process_event(
     )
     metrics.emit({metrics.DISPATCHED: 1}, surface=metrics.SURFACE_SLACK)
     # Step 9: best-effort 👀 ack on the triggering message (truthful — only after acceptance).
-    add_ack_reaction(secrets.get("bot_token") or "", dm.channel_id, dm.message_ts)
+    if not mention_app_id:
+        add_ack_reaction(secrets.get("bot_token") or "", dm.channel_id, dm.message_ts)
     return "dispatched"
 
 

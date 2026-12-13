@@ -37,6 +37,24 @@ The command name comes from the deployment's profile. The same CLI also serves A
 
 A deployment is a profile JSON file plus a set of AWS CDK stacks. Follow [Deploy your own](docs/deploy.md), which includes a complete example profile. A fresh deployment has no GitHub write access and nobody can invoke it until you list repositories and people in the profile.
 
+### Allow questions from a Slack channel
+
+Use a dedicated runtime whose tools and credentials give it read-only access to the repositories the channel can discuss. Channel members can use all tools that runtime provides. Configure these environment variables on the Slack receiver and subscribe the app to `app_mention` events.
+
+| Receiver setting | Value |
+| --- | --- |
+| `STRANDLY_SLACK_HOME_CHANNEL_ENABLED` | `true` to accept channel messages |
+| `STRANDLY_SLACK_HOME_CHANNEL` | Slack ID of the channel where the app accepts mentions |
+| `STRANDLY_SLACK_MENTION_APP_ID` | Slack ID of the app that members tag |
+| `STRANDLY_SLACK_READ_CHANNEL` | The same channel ID to admit members without an individual access entry |
+| `STRANDLY_SLACK_THREAD_CONTEXT_SECRET` | Optional AWS Secrets Manager secret name for reading replies to a tagged thread |
+
+The receiver verifies Slack’s signature, the app ID, and the channel ID before it starts a run. Leave `STRANDLY_SLACK_READ_CHANNEL` unset to require individual access.
+
+To include earlier messages when someone tags the app in a thread, enable channel reads and give the receiver read access to the thread context secret. Store `bot_token` and the matching `home_channel` ID in its JSON value. The app must belong to the channel and have the Slack history permission for that channel type. [Slack thread API](https://docs.slack.dev/reference/methods/conversations.replies/)
+
+The agent receives text from the parent and up to ten earlier replies. The receiver skips `//` asides and marks incomplete history. If Slack denies the read, the agent still gets the current question.
+
 ## Documentation
 
 | Page | Read it when you want to |
