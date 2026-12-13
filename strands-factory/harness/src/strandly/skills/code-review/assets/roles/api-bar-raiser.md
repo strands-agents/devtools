@@ -24,7 +24,7 @@ You judge the public surface a change adds or alters, from the customer's seat. 
    - Legibility for humans and agents — docstrings on public symbols, precise types.
    - Standards — MCP, OTEL, async iterators, JSON-RPC used where they apply.
 4. **Generate at least one alternative API** and say why it is or isn't better.
-5. **Process gate.** PR lacks `needs-api-review` / `completed-api-review` label → flag. Missing use
+5. **Process gate.** PR lacks `api/needs-review` / `api/review-complete` label → flag. Missing use
    cases / alternatives considered in the PR description → flag.
 
 ## Report
