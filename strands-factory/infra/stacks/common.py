@@ -93,6 +93,9 @@ SINGLE_INVOKE_LAMBDA_TIMEOUT_S = INVOKE_AGENT_READ_TIMEOUT_S + INVOKE_CALLER_MAR
 #: is safe: each dispatched thread's dedup intent is already written, and the unread rest are
 #: picked up by the next tick.
 POLLER_LAMBDA_TIMEOUT_S = 900
+#: The check runner's timeout (one Monty check: 60 s wall clock plus start-up). Mirrors harness
+#: ``ops/schedules/checks.py:RUNNER_TIMEOUT_SECONDS``; the invoker waits a little longer.
+CHECK_RUNNER_TIMEOUT_S = 90
 
 # --- sandbox capacity provider (not mirrored: CDK-only) ---
 # Bump when anything in the capacity provider's compute configuration changes (instance types,
@@ -296,8 +299,13 @@ class Naming:
         return f"{self.hyphen}-jobs-scheduler"
 
     @property
+    def schedules_dlq(self) -> str:
+        """The SQS queue every job schedule sends a fire it could not deliver to."""
+        return f"{self.hyphen}-schedules-dlq"
+
+    @property
     def watches_table(self) -> str:
-        """The agent's watches, polled by the watcher Lambda (harness ``ops/watches``)."""
+        """The retired watcher's watches; the invoker converts any still active into check jobs."""
         return f"{self.hyphen}-watches"
 
     @property
@@ -408,8 +416,8 @@ class Naming:
         return f"{self.hyphen}-scheduled-invoker"
 
     @property
-    def watcher_function(self) -> str:
-        return f"{self.hyphen}-watcher"
+    def check_runner_function(self) -> str:
+        return f"{self.hyphen}-check-runner"
 
     @property
     def audit_function(self) -> str:
@@ -721,6 +729,7 @@ def schedules_environment(
             f"arn:aws:lambda:{region}:{account}:function:{naming.scheduler_function}"
         ),
         "STRANDLY_SCHEDULES_ROLE_ARN": f"arn:aws:iam::{account}:role/{naming.jobs_scheduler_role}",
+        "STRANDLY_SCHEDULES_DLQ_ARN": f"arn:aws:sqs:{region}:{account}:{naming.schedules_dlq}",
     }
 
 
@@ -783,16 +792,3 @@ def schedules_statements(naming: Naming, region: str, account: str) -> list[iam.
         ),
     ]
 
-
-def watches_statements(naming: Naming, region: str, account: str) -> list[iam.PolicyStatement]:
-    """The AGENT's grant for its ``watch`` tool (harness ``tools/watch.py``): the watches table's
-    reads and conditional writes; the Scheduler stack's watcher runs the checks."""
-    from aws_cdk import aws_iam as iam
-
-    return [
-        iam.PolicyStatement(
-            sid="WatchesTable",
-            actions=["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Scan"],
-            resources=[f"arn:aws:dynamodb:{region}:{account}:table/{naming.watches_table}"],
-        )
-    ]

@@ -15,6 +15,8 @@ from strandly.ops.schedules.model import (
     JOB_SK,
     REV_PREFIX,
     STATUS_ACTIVE,
+    STATUS_COMPLETED,
+    CheckSpec,
     Job,
     LastRun,
     Revision,
@@ -52,6 +54,19 @@ def _plain(value: Any) -> Any:
     return value
 
 
+def _numbers(value: Any) -> Any:
+    """Floats (a check's state may hold them) as the Decimals DynamoDB stores."""
+    from decimal import Decimal
+
+    if isinstance(value, float):
+        return Decimal(str(value))
+    if isinstance(value, dict):
+        return {k: _numbers(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_numbers(v) for v in value]
+    return value
+
+
 def _is_conditional_failure(error: BaseException) -> bool:
     code = getattr(error, "response", {}).get("Error", {}).get("Code", "")
     return code in ("ConditionalCheckFailedException", "TransactionCanceledException")
@@ -84,7 +99,7 @@ class JobStore:
         self._ser, self._de = _codec()
 
     def _encode(self, item: dict[str, Any]) -> dict[str, Any]:
-        return {k: self._ser.serialize(v) for k, v in item.items()}
+        return {k: self._ser.serialize(_numbers(v)) for k, v in item.items()}
 
     def _decode(self, item: dict[str, Any]) -> dict[str, Any]:
         return {k: _plain(self._de.deserialize(v)) for k, v in item.items()}
@@ -280,6 +295,27 @@ class JobStore:
             update += f" REMOVE {expr.name('sync_error')}"
         condition = f"{expr.name('version')} = {expr.value('v', version)}"
         return self._update(job_id, update, condition, expr)
+
+    def save_check(self, job_id: str, check: CheckSpec, *, finish: bool = False) -> CheckSpec | None:
+        """Write a check job's running state over ``check.seq`` (``finish`` also completes the
+        job); ``None`` if the job is gone, no longer active, or another firing wrote first."""
+        expr = _Expr()
+        new = check.with_changes(seq=check.seq + 1)
+        update = (
+            f"SET {expr.name('check')} = {expr.value('check', new.to_item())}, "
+            f"{expr.name('check_seq')} = {expr.value('next', new.seq)}"
+        )
+        if finish:
+            update += (
+                f", {expr.name('status')} = {expr.value('done', STATUS_COMPLETED)}, "
+                f"{expr.name('enabled')} = {expr.value('off', False)}"
+            )
+        condition = (
+            f"attribute_exists({expr.name('id')}) AND {expr.name('status')} = "
+            f"{expr.value('active', STATUS_ACTIVE)} AND {expr.name('check_seq')} = "
+            f"{expr.value('seq', check.seq)}"
+        )
+        return new if self._update(job_id, update, condition, expr) else None
 
     def claim(self, job_id: str, *, window: str, last_run: LastRun) -> bool:
         """Take the fire ``window`` for an active job; ``False`` if the job is not active or the

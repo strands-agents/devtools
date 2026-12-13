@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Schedule, ScheduleRevision } from "../../api/types";
 import {
   actorLabel,
+  actsAsLabel,
+  isCheck,
   apiErrorMessage,
   canToggle,
   changesFromForm,
@@ -263,5 +265,26 @@ describe("edit preview payload", () => {
     expect(changesFromForm(completed, edited)).toEqual({ prompt: "new prompt" });
     expect(previewFromForm(edited, completed.id).expression).toBe(completed.expression);
     expect(formErrors(edited)).toEqual({});
+  });
+});
+
+describe("check jobs", () => {
+  const check = {
+    code: "None",
+    session_id: "slack-T1-D1-1.2",
+    fires: 1,
+    max_fires: 10,
+    errors: 0,
+    last_check: null,
+    pending: false,
+    outcome: null,
+  };
+
+  it("say whose identity their runs carry", () => {
+    expect(isCheck(job())).toBe(false);
+    expect(actsAsLabel(job())).toBe("Acts as the team");
+    const armed = job({ acts_as: "requester", check, created_by: { actor: "slack:U1", surface: "agent" } });
+    expect(isCheck(armed)).toBe(true);
+    expect(actsAsLabel(armed)).toBe(`Acts as ${actorLabel("slack:U1")} in their conversation`);
   });
 });

@@ -1,4 +1,4 @@
-"""An in-memory DynamoDB client for the watches table (the calls ``WatchStore`` makes)."""
+"""An in-memory DynamoDB client for the legacy watches table (the calls ``LegacyWatchStore`` makes)."""
 
 from __future__ import annotations
 
@@ -15,28 +15,20 @@ class _Conflict(Exception):
 
 
 class FakeDynamo:
-    """The three calls ``WatchStore`` makes, with its two condition expressions."""
+    """``scan`` on ``status`` and the conditional ``update_item`` that marks a watch migrated."""
 
     def __init__(self) -> None:
         self.items: dict[str, dict[str, Any]] = {}
-
-    def get_item(self, **req: Any) -> dict[str, Any]:
-        key = _DE.deserialize(req["Key"]["id"])
-        item = self.items.get(key)
-        return {"Item": copy.deepcopy(item)} if item else {}
 
     def scan(self, **req: Any) -> dict[str, Any]:
         want = _DE.deserialize(req["ExpressionAttributeValues"][":active"])
         return {"Items": [copy.deepcopy(i) for i in self.items.values() if _DE.deserialize(i["status"]) == want]}
 
-    def put_item(self, **req: Any) -> None:
-        key = _DE.deserialize(req["Item"]["id"])
+    def update_item(self, **req: Any) -> None:
+        key = _DE.deserialize(req["Key"]["id"])
+        values = req["ExpressionAttributeValues"]
         current = self.items.get(key)
-        cond = req.get("ConditionExpression")
-        if cond == "attribute_not_exists(id)" and current is not None:
+        if current is None or current["version"] != values[":version"] or current["status"] != values[":active"]:
             raise _Conflict()
-        if cond == "#version = :expected":
-            expected = _DE.deserialize(req["ExpressionAttributeValues"][":expected"])
-            if current is None or _DE.deserialize(current["version"]) != expected:
-                raise _Conflict()
-        self.items[key] = copy.deepcopy(req["Item"])
+        current["status"] = values[":migrated"]
+        current["migrated_to"] = values[":job"]

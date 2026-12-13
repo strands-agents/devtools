@@ -747,6 +747,9 @@ class DashboardStack(Stack):
                 "STRANDLY_SCHEDULES_GROUP": naming.jobs_schedule_group,
                 "STRANDLY_SCHEDULES_TARGET_ARN": invoker_arn,
                 "STRANDLY_SCHEDULES_ROLE_ARN": jobs_role_arn,
+                "STRANDLY_SCHEDULES_DLQ_ARN": (
+                    f"arn:{self.partition}:sqs:{self.region}:{self.account}:{naming.schedules_dlq}"
+                ),
                 "STRANDLY_RUNTIME_ARN": runtime_arn,
                 "STRANDLY_RUN_LEDGER_TABLE": ledger.table_name,
                 "COGNITO_ISSUER": f"https://cognito-idp.{self.region}.{self.url_suffix}/{user_pool.user_pool_id}",

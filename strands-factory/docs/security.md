@@ -16,11 +16,11 @@ Anyone who can put text in front of the agent can try to make it use any token, 
 | AWS | Call Bedrock models and read AgentCore Identity tokens across its account | An injected instruction can use every grant the agent holds |
 | GitHub | Write to the managed repositories, as the bot account | A bad push or a misleading comment in your repositories does the most damage |
 | Slack | Answer DMs, and tags in the optional home channel, in the thread that started the run | Everything it reads is stored with the session, and everything it posts is visible to that conversation |
-| Watches | Run its own check code every few minutes in Monty, outside any run, and wake the conversation that armed it | The check holds no credential itself: the host functions read managed repositories with the sandbox's git token, or public HTTPS. A wake-up replays the arming run's context (person, Slack thread, memory scope) but cannot change schedules |
+| Check jobs | Run its own check code on a schedule in Monty, outside any run, and wake the conversation that armed it as the requester who armed it | The check holds no credential itself: the host functions read managed repositories with the sandbox's git token, or public HTTPS. A wake-up replays the arming run's context (person, Slack thread, memory scope) but cannot change agent jobs |
 
-Check code runs in a separate `monty` worker process with an empty environment, and reaches outside it only through the host functions. The watcher Lambda that hosts that worker loads the config secret, like the other ingress Lambdas, and its role can drive the agent through `InvokeAgentRuntime`: escaping Monty means getting that role. The follow-up that contains this is a separate check-runner Lambda with logging-only permissions that receives the sandbox token in its event. Write access to the watches table amounts to resuming any session with the trigger context stored for it, so only the agent runtime and the watcher hold it.
+Check code runs in the check-runner Lambda, in a separate `monty` worker process with an empty environment, and reaches outside it only through the host functions. That Lambda's role may only write its logs: the scheduled invoker reads the job, sends the runner just the check, its state, the sandbox git token and the managed owners, and keeps the record, the schedules, the config secret and the runtime to itself. Escaping Monty therefore gets the sandbox git token for the rest of that invocation, and nothing that can drive the agent. Write access to the schedules table amounts to resuming any conversation with the trigger context a check job stores for it, so only the agent runtime, the invoker and the schedules API hold it.
 
-A wake-up replays the person, role and other trigger context stored when the watch was armed, for up to 14 days, without checking them again against the people directory or the allow-lists.
+A wake-up replays the person, role and other trigger context stored when the check job was armed, for up to 14 days, without checking them again against the people directory or the allow-lists.
 | Sandbox | Run every command the model writes, with open internet egress and, while `sandbox_bedrock_grants` is on, Bedrock access | Builds need `git`, `pip`, and `npm`; agent tests need a model |
 | Portal and CLI | Let any signed-in user read and post into every session and change every schedule | Signed-in users are not isolated from each other ([Portal and CLI users](#portal-and-cli-users)) |
 
@@ -134,7 +134,7 @@ When someone leaves or loses access:
 1. **Disable their directory row.** Run `strands-factory people add <id> --disabled ...` or `strands-factory people remove <id>`.
 2. **Revoke their other grants.** Remove them from the Slack secret's `allowed_users`, `STRANDLY_MENTION_ALLOWED_AUTHORS`, and the allowed GitHub orgs, and disable their Cognito user with `aws cognito-idp admin-disable-user`.
 3. **Review their jobs.** Scheduled jobs keep running after the person who created them leaves. On the portal's Schedules page, pause or delete the ones they created or changed that you no longer want.
-4. **Stop their watches.** A watch keeps waking its conversation, as the person who armed it, until it ends (at most 14 days). Set `status` to `cancelled` on their conversations' items in the watches table.
+4. **Cancel their check jobs.** A check job keeps waking its conversation, as the person who armed it, until it ends (at most 14 days). On the Schedules page, check jobs are marked and show who they act as; delete theirs.
 
 ## Shut it off
 

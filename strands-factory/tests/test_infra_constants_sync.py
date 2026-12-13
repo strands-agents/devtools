@@ -167,9 +167,7 @@ def test_monitoring_stack_metric_names_match_ops_metrics():
         "_LEDGER_WRITE_FAILED": metrics.LEDGER_WRITE_FAILED,
         "_TOOL_ERRORS": metrics.TOOL_ERRORS,
         "_POLL_SUCCESS": metrics.POLL_SUCCESS,
-        "_WATCH_TICKS": metrics.WATCH_TICKS,
-        "_WATCH_TICK_FAILED": metrics.WATCH_TICK_FAILED,
-        "_WATCH_ERRORS": metrics.WATCH_ERRORS,
+        "_CHECK_ERRORS": metrics.CHECK_ERRORS,
         "_DISPATCH_FAILED": metrics.DISPATCH_FAILED,
         "_STUCK_RUNS": metrics.STUCK_RUNS,
         "_SESSION_WRITE_FAILED": metrics.SESSION_WRITE_FAILED,
@@ -432,6 +430,14 @@ def test_common_invoke_read_timeout_mirrors_the_runtime_client():
 
     found = _module_constants(_COMMON)
     assert found.get("INVOKE_AGENT_READ_TIMEOUT_S") == runtime_client.INVOKE_READ_TIMEOUT_S
+
+
+def test_check_runner_timeout_mirrors_the_invoker():
+    """The invoker waits on the check runner a little past the runner's own timeout."""
+    from strandly.ops.schedules import checks
+
+    found = _module_constants(_COMMON)
+    assert found.get("CHECK_RUNNER_TIMEOUT_S") == checks.RUNNER_TIMEOUT_SECONDS
 
 
 def test_reconcile_tick_name_mirrors_the_timer_and_is_not_a_job_id():

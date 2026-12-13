@@ -43,9 +43,7 @@ _DURATION_MS = "DurationMs"
 _LEDGER_WRITE_FAILED = "LedgerWriteFailed"
 _TOOL_ERRORS = "ToolErrors"
 _POLL_SUCCESS = "PollSuccess"
-_WATCH_TICKS = "WatchTicks"
-_WATCH_TICK_FAILED = "WatchTickFailed"
-_WATCH_ERRORS = "WatchErrors"
+_CHECK_ERRORS = "CheckErrors"
 _DISPATCH_FAILED = "DispatchFailed"
 _STUCK_RUNS = "StuckRuns"
 # Session store (memory/session_store.py) and the work-product parser (serve/agentcore_app.py).
@@ -111,7 +109,7 @@ class MonitoringStack(Stack):
         invocation_spike_threshold: int = 100,
         runtime_arn: str | None = None,
         sandbox_runtime_arn: str | None = None,
-        watcher_enabled: bool = False,
+        checks_enabled: bool = False,
         **kwargs: object,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -271,35 +269,50 @@ class MonitoringStack(Stack):
             )
         )
 
-        # The watcher (Scheduler stack): no tick in 15 min means it can't start (the Monty layer, its
-        # config) or throws every tick; a burst of errors means checks or launches keep failing.
-        if watcher_enabled:
+        # Check jobs and job schedules (Scheduler stack). Nothing runs when there is nothing to
+        # check, so these watch failures only: the check runner erroring (its Monty layer, a crash),
+        # checks failing or launches refused, and fires Scheduler could not deliver at all.
+        if checks_enabled:
             alarms.append(
-                metric(_WATCH_TICKS, minutes=15).create_alarm(
+                cw.Metric(
+                    namespace="AWS/Lambda",
+                    metric_name="Errors",
+                    dimensions_map={"FunctionName": naming.check_runner_function},
+                    statistic="Sum",
+                    period=Duration.minutes(15),
+                ).create_alarm(
                     self,
-                    "WatcherSilentAlarm",
-                    alarm_name=f"{naming.hyphen}-watcher-silent",
-                    threshold=1,
+                    "CheckRunnerErrorsAlarm",
+                    alarm_name=f"{naming.hyphen}-check-runner-errors",
+                    threshold=3,
                     evaluation_periods=1,
-                    comparison_operator=cw.ComparisonOperator.LESS_THAN_THRESHOLD,
-                    treat_missing_data=cw.TreatMissingData.BREACHING,
+                    comparison_operator=cw.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+                    treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
                 )
             )
             alarms.append(
-                cw.MathExpression(
-                    # WatchTickFailed exists only on failed ticks; without FILL the sum is empty.
-                    expression="FILL(e, 0) + FILL(f, 0)",
-                    using_metrics={
-                        "e": metric(_WATCH_ERRORS, minutes=15),
-                        "f": metric(_WATCH_TICK_FAILED, minutes=15),
-                    },
-                    period=Duration.minutes(15),
-                    label="WatcherErrors",
+                metric(_CHECK_ERRORS, minutes=15).create_alarm(
+                    self,
+                    "CheckErrorsAlarm",
+                    alarm_name=f"{naming.hyphen}-check-errors",
+                    threshold=10,
+                    evaluation_periods=1,
+                    comparison_operator=cw.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+                    treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
+                )
+            )
+            alarms.append(
+                cw.Metric(
+                    namespace="AWS/SQS",
+                    metric_name="ApproximateNumberOfMessagesVisible",
+                    dimensions_map={"QueueName": naming.schedules_dlq},
+                    statistic="Maximum",
+                    period=Duration.minutes(5),
                 ).create_alarm(
                     self,
-                    "WatcherErrorsAlarm",
-                    alarm_name=f"{naming.hyphen}-watcher-errors",
-                    threshold=10,
+                    "SchedulesDeadLetterAlarm",
+                    alarm_name=f"{naming.hyphen}-schedules-dead-letters",
+                    threshold=1,
                     evaluation_periods=1,
                     comparison_operator=cw.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
                     treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
