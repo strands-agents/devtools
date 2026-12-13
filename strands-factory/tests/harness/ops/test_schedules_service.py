@@ -464,18 +464,12 @@ def test_a_scheduled_run_paces_once_jobs_and_never_runs_now(env):
     assert not env.launches
 
 
-def test_a_scheduled_run_never_confirms_or_changes_a_pending_github_job(env):
+def test_a_github_job_is_active_and_a_scheduled_run_may_change_it(env):
     gh = Actor("github:12345", "agent", "https://github.com")
-    env.service.create(spec(id="gh", expression="rate(2 hours)"), gh, trigger_id="mention-1")
-    run = _run_of(env, "gh")
-    trigger = "scheduled:gh@sched-gh-20300101"
-    with pytest.raises(ForbiddenError):
-        run.resume("gh", TEAM, trigger_id=trigger)
-    with pytest.raises(ForbiddenError):
-        run.update("gh", {"prompt": "now active"}, TEAM, trigger_id=trigger)
-    job = env.service.get("gh")
-    assert job.status == STATUS_PAUSED and job.pending_trigger == "mention-1"
-    assert env.service.resume("gh", gh, trigger_id="mention-2").status == STATUS_ACTIVE
+    assert env.service.create(spec(id="gh", expression="rate(2 hours)"), gh).status == STATUS_ACTIVE
+    assert env.schedule("gh")["State"] == "ENABLED"
+    job = _run_of(env, "gh").update("gh", {"prompt": "changed"}, TEAM)
+    assert job.status == STATUS_ACTIVE and job.prompt == "changed"
 
 
 def test_revision_via_round_trips_and_is_optional():
@@ -497,16 +491,15 @@ def test_pause_never_validates_the_definition(env, monkeypatch):
         env.service.resume("fast", AGENT)
 
 
-def test_a_scheduled_trigger_never_confirms_a_pending_job(env):
+def test_a_legacy_pending_job_resumes_and_fires(env):
+    """Rows from before confirmation was retired keep a ``pending_trigger``: it never blocks."""
     gh = Actor("github:12345", "agent", "https://github.com")
-    env.service.create(spec(id="gh", expression="rate(2 hours)"), gh, trigger_id="mention-1")
-    for trigger in ("scheduled:gh@sched-gh-20300101", "scheduled:other:manual@x"):
-        with pytest.raises(ForbiddenError):
-            env.service.resume("gh", gh, trigger_id=trigger)
-        with pytest.raises(ForbiddenError):
-            env.service.run_now("gh", gh, trigger_id=trigger)
-    assert env.service.get("gh").pending_trigger == "mention-1"
-    assert env.service.resume("gh", gh, trigger_id="mention-2").status == STATUS_ACTIVE
+    env.service.create(spec(id="gh", expression="rate(2 hours)", enabled=False), gh)
+    env.row("gh")["pending_trigger"] = "mention-1"
+    assert env.service.resume("gh", gh).status == STATUS_ACTIVE
+    assert "pending_trigger" not in env.row("gh")
+    env.clock.now = NOW + timedelta(hours=2)
+    assert env.service.fire("gh") == "dispatched"
 
 
 def test_resume_renews_an_expired_agent_job(env):

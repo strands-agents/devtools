@@ -22,6 +22,7 @@ from strandly.ops.schedules.model import (
 
 # Fields an edit may set; runtime state is left alone.
 _EDIT_FIELDS = (*DEFINITION_FIELDS, "enabled", "updated_by", "updated_at", "version", "sync_state")
+# ``pending_trigger`` is a retired field: listing it here drops it from a legacy item on any edit.
 _OPTIONAL_EDIT_FIELDS = ("skill", "notify", "starts_at", "expires_at", "pending_trigger")
 # The item every write that makes a job active advances in its transaction, conditional on the value
 # read before counting active jobs, so two concurrent activations cannot both pass the team's cap.

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" class="schedules-lifecycle" viewBox="0 0 720 584" width="720" height="584" role="img" aria-labelledby="schedules-lifecycle-title schedules-lifecycle-desc">
   <title id="schedules-lifecycle-title">How a Strands Factory schedule runs</title>
-  <desc id="schedules-lifecycle-desc">A verified requester asks for a job in Slack, GitHub, or portal chat. The agent's schedule tool saves the job in the schedules table, the source of truth, and creates one EventBridge schedule for it. Jobs created from GitHub start paused until a new mention confirms them. When the schedule fires, the scheduled invoker re-reads the job, skips it if it is paused or deleted, and invokes a new agent run in the job's session, which posts its results back to the Slack thread or GitHub issue it came from.</desc>
+  <desc id="schedules-lifecycle-desc">A verified requester asks for a job in Slack, GitHub, or portal chat. The agent's schedule tool saves the job in the schedules table, the source of truth, and creates one EventBridge schedule for it. When the schedule fires, the scheduled invoker re-reads the job, skips it if it is paused or deleted, and invokes a new agent run in the job's session, which posts its results back to the Slack thread or GitHub issue it came from.</desc>
   <!-- Type: pipeline in two phases (top to bottom). Story: the table, not the timer, decides whether a job runs; each fire is a new run that continues the job's session. -->
   <!-- Standalone styles scoped to this diagram's class: light by default, dark under prefers-color-scheme. Plain selectors (not :where) so non-browser renderers such as librsvg and resvg apply them too. -->
   <style>
@@ -73,8 +73,6 @@
   <rect class="dg-zone" x="16" y="240" width="688" height="328" rx="8"/>
   <text class="dg-eyebrow" x="32" y="36">1 · CREATE</text>
   <text class="dg-eyebrow" x="32" y="260">2 · FIRE</text>
-  <text class="dg-note" x="304" y="72">Jobs created from GitHub start paused</text>
-  <text class="dg-note" x="304" y="88">until a new mention confirms them.</text>
   <text class="dg-note" x="568" y="332">Paused or deleted</text>
   <text class="dg-note" x="568" y="348">jobs don't run.</text>
 

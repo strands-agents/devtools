@@ -367,16 +367,17 @@ def test_pause_resume_delete(env):
     assert env.call(SLACK, action="get", job_id=jid) == ("error", f"no job {jid!r}")
 
 
-def test_run_now_launches_once_per_gap(env):
-    env.call(SLACK, action="create", name="x", prompt="p", when="rate(1 day)")
+@pytest.mark.parametrize("event", [SLACK, GITHUB])
+def test_run_now_launches_once_per_gap(env, event):
+    env.call(event, action="create", name="x", prompt="p", when="rate(1 day)")
     jid = env.only_job().id
-    status, text = env.call(SLACK, action="run_now", job_id=jid)
+    status, text = env.call(event, action="run_now", job_id=jid)
     assert status == "success" and "dispatched" in text
     assert env.launches == [(jid, f"scheduled:{jid}:manual")]
-    status, text = env.call(SLACK, action="run_now", job_id=jid)
+    status, text = env.call(event, action="run_now", job_id=jid)
     assert status == "error" and "less than 15 minutes" in text
     env.now += timedelta(minutes=16)
-    assert env.call(SLACK, action="run_now", job_id=jid)[0] == "success"
+    assert env.call(event, action="run_now", job_id=jid)[0] == "success"
 
 
 def test_unknown_action_and_missing_ids(env):
@@ -527,57 +528,71 @@ async def test_run_turn_hands_tools_the_turns_context(monkeypatch):
     assert seen and seen[0][RUN_CONTEXT_STATE_KEY] is ctx
 
 
-@pytest.mark.parametrize("action", ["resume", "run_now"])
-def test_github_confirmation_requires_a_distinct_requester_mention(env, action):
-    status, text = env.call(GITHUB, action="create", name="x", prompt="secret", when="rate(2 hours)")
-    assert status == "success" and "PENDING CONFIRMATION" in text
+def test_a_github_mention_create_is_active_and_fires(env):
+    status, text = env.call(GITHUB, action="create", name="x", prompt="p", when="rate(2 hours)")
+    assert status == "success" and "PENDING" not in text
     job = env.only_job()
-    assert job.status == "paused" and job.pending_trigger == "mention-1"
+    assert job.status == "active"
     assert job.origin == {"surface": "github", "requester_login": "octocat", "url": GITHUB["githubUrl"], "trigger_id": "mention-1"}
-    assert env.service.fire(job.id) == "pending-confirmation"
-    for event in (GITHUB, {**GITHUB, "triggerId": ""}, {**GITHUB, "githubUserId": "9999", "triggerId": "mention-2"}):
-        assert env.call(event, action=action, job_id=job.id)[0] == "error"
-        assert env.only_job().pending_trigger == "mention-1" and not env.launches
-    assert env.call({**GITHUB, "triggerId": "mention-2"}, action=action, job_id=job.id)[0] == "success"
-    assert env.only_job().pending_trigger is None
-    assert len(env.launches) == (1 if action == "run_now" else 0)
+    env.now = NOW + timedelta(hours=2)
+    assert env.service.fire(job.id) == "dispatched" and len(env.launches) == 1
 
 
 @pytest.mark.parametrize("changes", [
     {"prompt": "replacement"}, {"notify": "none"}, {"when": "rate(3 hours)"},
     {"timezone": "Europe/Istanbul"}, {"skill": "triage"}, {"session_mode": "single"},
 ])
-def test_sensitive_github_updates_rearm_confirmation(env, changes):
+def test_github_updates_resume_and_run_now_need_no_second_mention(env, changes):
     env.call(GITHUB, action="create", name="x", prompt="p", when="rate(2 hours)")
     job = env.only_job()
-    turn2 = {**GITHUB, "triggerId": "mention-2"}
-    env.call(turn2, action="resume", job_id=job.id)
-    assert env.call(turn2, action="update", job_id=job.id, **changes)[0] == "success"
-    assert env.only_job().pending_trigger == "mention-2" and env.only_job().status == "paused"
-    assert env.call(turn2, action="update", job_id=job.id, name="renamed")[0] == "success"
-    assert env.call(turn2, action="pause", job_id=job.id)[0] == "success"
-    assert env.call(turn2, action="run_now", job_id=job.id)[0] == "error"
-    assert env.only_job().pending_trigger == "mention-2"
+    assert env.call(GITHUB, action="update", job_id=job.id, **changes)[0] == "success"
+    assert env.only_job().status == "active"
+    assert env.call(GITHUB, action="pause", job_id=job.id)[0] == "success"
+    assert env.call(GITHUB, action="resume", job_id=job.id)[0] == "success"
+    assert env.only_job().status == "active"
+    assert env.call(GITHUB, action="run_now", job_id=job.id)[0] == "success" and len(env.launches) == 1
 
 
-def test_service_revert_and_launch_cannot_bypass_confirmation(env):
-    from strandly.ops.schedules.service import ForbiddenError
-
+def test_requester_writes_record_the_trigger_id(env):
     env.call(GITHUB, action="create", name="x", prompt="p", when="rate(2 hours)")
     job = env.only_job()
-    actor = job.created_by
-    with pytest.raises(ForbiddenError):
-        env.service.launch(job.id)
-    with pytest.raises(ForbiddenError):
-        env.service.resume(job.id, Actor("system:seed", "system"), trigger_id="other")
-    with pytest.raises(ForbiddenError):
-        env.service.revert(job.id, 1, actor)
-    reverted = env.service.revert(job.id, 1, actor, trigger_id="mention-1")
-    assert reverted.pending_trigger == "mention-1" and reverted.status == "paused"
-    env.service.delete(job.id, actor)
-    with pytest.raises(ForbiddenError):
-        env.service.revert(job.id, 1, actor, trigger_id="mention-2")
-    assert not env.launches
+    env.call({**GITHUB, "triggerId": "mention-2"}, action="update", job_id=job.id, prompt="q")
+    env.call({**GITHUB, "triggerId": "mention-3"}, action="delete", job_id=job.id)
+    delete, update, create = env.service.revisions(job.id)
+    assert update.action == "update" and update.via == {
+        "kind": "requester", "surface": "github", "requester_login": "octocat",
+        "url": GITHUB["githubUrl"], "trigger_id": "mention-2",
+    }
+    assert [r.via and r.via["trigger_id"] for r in (create, delete)] == ["mention-1", "mention-3"]
+
+
+def test_resume_of_an_active_job_applies_its_new_expiry(env):
+    env.call(SLACK, action="create", name="x", prompt="p", when="rate(2 hours)")
+    status, text = env.call(SLACK, action="resume", job_id=env.only_job().id, expires_at="2030-02-01T00:00:00Z")
+    assert status == "success" and "Expires 2030-02-01" in text
+    assert env.only_job().expires_at.startswith("2030-02-01")
+    latest = env.service.revisions(env.only_job().id)[0]
+    assert latest.action == "resume" and latest.via and latest.via["kind"] == "requester"
+    env.call(SLACK, action="resume", job_id=env.only_job().id, expires_at="2031-12-01T00:00:00Z")
+    assert env.only_job().expires_at.startswith("2030-04-01")  # the 90-day cap still applies
+    env.call(SLACK, action="create", name="once", prompt="p", when="2030-01-02T15:00", timezone="UTC")
+    once = next(j for j in env.service.list_jobs() if j.name == "once")
+    status, text = env.call(SLACK, action="resume", job_id=once.id, expires_at="2030-02-01T00:00:00Z")
+    assert status == "error" and "a once job cannot have" in text
+
+
+def test_a_legacy_pending_job_is_not_stuck(env):
+    """A row from before confirmation was retired: paused, with a stored ``pending_trigger``."""
+    env.call(GITHUB, action="create", name="x", prompt="p", when="rate(2 hours)")
+    job = env.only_job()
+    env.call(GITHUB, action="pause", job_id=job.id)
+    items = env.service.store._client.items
+    items[(job.id, "job")]["pending_trigger"] = "mention-1"
+    assert env.call(GITHUB, action="run_now", job_id=job.id)[0] == "success" and len(env.launches) == 1
+    assert env.call(GITHUB, action="resume", job_id=job.id)[0] == "success"
+    assert env.only_job().status == "active" and "pending_trigger" not in items[(job.id, "job")]
+    env.now = NOW + timedelta(hours=2)
+    assert env.service.fire(job.id) == "dispatched"
 
 
 @pytest.mark.parametrize("event,notify", [
@@ -626,19 +641,16 @@ def test_unverified_portal_identities_are_read_only(env):
     assert env.only_job().status == "active"
 
 
-def test_once_timezone_only_update_clears_old_fire_window_and_requires_confirmation(env):
+def test_once_timezone_only_update_clears_old_fire_window(env):
     env.call(GITHUB, action="create", name="x", prompt="p", when="2030-01-02T15:00", timezone="UTC")
     job = env.only_job()
-    turn2 = {**GITHUB, "triggerId": "mention-2"}
-    env.call(turn2, action="resume", job_id=job.id)
     from strandly.ops.schedules.model import LastRun
     assert env.service.store.claim(job.id, window="old-window", last_run=LastRun("2030-01-01T12:00:00Z", "dispatched", "sched-x"))
     assert env.only_job().fire_window == "old-window"
-    assert env.call(turn2, action="update", job_id=job.id, timezone="Europe/Istanbul")[0] == "success"
+    assert env.call(GITHUB, action="update", job_id=job.id, timezone="Europe/Istanbul")[0] == "success"
     updated = env.only_job()
     assert updated.expression == job.expression and updated.timezone == "Europe/Istanbul"
-    assert updated.pending_trigger == "mention-2" and updated.fire_window is None
-    assert env.service.fire(job.id, scheduled_time="2030-01-02T15:00:00Z") == "pending-confirmation"
+    assert updated.status == "active" and updated.fire_window is None
 
 
 def test_scheduled_slack_tool_never_posts_to_its_stored_dm(monkeypatch):
@@ -706,28 +718,6 @@ def test_github_identity_fails_closed_without_numeric_subject_and_exact_issuer(e
     assert requester_of(_ctx(event)).actor is None
     assert env.call(event, action="create", name="x", prompt="p", when="rate(1 day)")[0] == "error"
     assert not env.service.list_jobs()
-
-
-def test_only_the_requesting_github_account_confirms_its_pending_job(env):
-    env.call(GITHUB, action="create", name="x", prompt="SECRET", when="rate(1 day)")
-    job = env.only_job()
-    assert job.created_by == Actor("github:12345", "agent", "https://github.com")
-    reassigned = {**GITHUB, "githubUserId": "99999", "triggerId": "mention-2"}
-    assert env.call(reassigned, action="resume", job_id=job.id)[0] == "error"
-    assert env.only_job().pending_trigger == "mention-1"
-    renamed = {**GITHUB, "triggerSource": "github:@renamed", "triggerId": "mention-2"}
-    assert env.call(renamed, action="resume", job_id=job.id)[0] == "success"
-    assert env.only_job().pending_trigger is None and env.only_job().created_by == job.created_by
-    assert env.only_job().origin == job.origin
-
-
-def test_legacy_login_job_stays_pending_for_the_current_login_holder(env):
-    job = env.service.create(
-        JobSpec(name="legacy", expression="rate(1 day)", prompt="OLD-SECRET"),
-        Actor("github:octocat", "agent", "https://github.com"), trigger_id="legacy",
-    )
-    assert env.call(GITHUB, action="resume", job_id=job.id)[0] == "error"
-    assert env.only_job().pending_trigger == "legacy"
 
 
 def test_chat_manages_a_dashboard_job_and_keeps_its_creator_for_audit(env):
@@ -906,7 +896,7 @@ def test_an_opted_in_repository_creates_and_owns_its_job(env):
     assert status == "success", text
     job = env.only_job()
     assert job.created_by == Actor("github-actions:1000001", "agent", ACTIONS_ISSUER)
-    assert job.status == "active"  # no mention confirmation: the opt-in is the gate
+    assert job.status == "active"
     assert job.notify is not None and job.notify.url == ACTIONS["githubUrl"]
     assert job.origin and job.origin["repository"] == "strands-agents/harness-sdk"
     assert _actions_call(env, ("strands-agents/harness-sdk",), action="pause", job_id=job.id)[0] == "success"
@@ -966,7 +956,6 @@ def test_a_scheduled_run_acts_as_the_team(env, suffix):
     team = resolve_scheduled_run(bound, job)
     assert team.actor == TEAM
     assert team.notify == job.notify
-    assert team.trigger_id == f"scheduled:{job.id}{suffix}@{session}"
     status, text = _sched_call(env, job.id, suffix=suffix, action="get", job_id=job.id)
     assert status == "success" and "(this run belongs to it)" in text and "prompt: p" in text
 
@@ -1092,7 +1081,8 @@ def test_an_unresolvable_scheduled_job_is_read_only(env):
     assert [j.id for j in env.service.list_jobs()] == [job.id]
 
 
-def test_a_scheduled_run_keeps_the_teams_limits(env):
+@pytest.mark.parametrize(("first", "last"), [(PORTAL, SLACK), (GITHUB, GITHUB)])
+def test_a_scheduled_run_keeps_the_teams_limits(env, first, last):
     job = _slack_job(env)
     status, text = _sched_call(env, job.id, action="create", name="x", prompt="p", when="rate(30 minutes)")
     assert status == "error" and "more often than once an hour" in text
@@ -1103,31 +1093,20 @@ def test_a_scheduled_run_keeps_the_teams_limits(env):
     status, text = _sched_call(env, job.id, action="run_now", job_id=job.id)
     assert status == "error" and "may not run a job now" in text and env.launches == []
     env.service._max_active = 3
-    env.call(PORTAL, action="create", name="Portal", prompt="p", when="rate(2 hours)")
+    assert env.call(first, action="create", name="First", prompt="p", when="rate(2 hours)")[0] == "success"
     assert _sched_call(env, job.id, action="create", name="j", prompt="p", when="rate(2 hours)")[0] == "success"
     status, text = _sched_call(env, job.id, action="create", name="one-too-many", prompt="p", when="rate(2 hours)")
     assert status == "error" and "the team already has 3 active jobs" in text
-    status, text = env.call(SLACK, action="create", name="one-too-many", prompt="p", when="rate(2 hours)")
+    status, text = env.call(last, action="create", name="one-too-many", prompt="p", when="rate(2 hours)")
     assert status == "error" and "at most 3" in text
 
 
-def test_github_created_jobs_keep_their_confirmation_rules(env):
+def test_a_github_created_jobs_run_acts_as_the_team(env):
     env.call(GITHUB, action="create", name="Parent", prompt="p", when="rate(2 hours)")
     parent = env.only_job()
-    assert parent.status == "paused" and parent.pending_trigger == "mention-1"
-    # The job's own run cannot exist yet; no scheduled run of another job confirms it either.
-    other = _slack_job(env)
-    for verb in ("resume", "run_now"):
-        status, text = _sched_call(env, other.id, action=verb, job_id=parent.id)
-        assert status == "error"
-    status, text = _sched_call(env, other.id, action="update", job_id=parent.id, prompt="changed")
-    assert status == "error" and "Only the requester" in text
-    assert env.service.get(parent.id).pending_trigger == "mention-1"
-    env.call({**GITHUB, "triggerId": "mention-2"}, action="resume", job_id=parent.id)  # the human confirms
-    assert env.service.get(parent.id).status == "active" and not env.service.get(parent.id).pending_trigger
-    # Once confirmed, its run acts as the team: what it schedules is active and reports to the thread.
+    assert parent.status == "active"
     status, text = _sched_call(env, parent.id, action="create", name="Child", prompt="q", when="rate(3 hours)")
-    assert status == "success" and "PENDING CONFIRMATION" not in text
+    assert status == "success", text
     child = next(j for j in env.service.list_jobs() if j.name == "Child")
     assert child.created_by == TEAM and child.status == "active" and child.notify == parent.notify
     assert env.launches == []

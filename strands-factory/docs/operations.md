@@ -138,4 +138,4 @@ Set `alarm_email` to receive them by email; [Security model](security.md) lists 
 
 **A Slack DM gets no reaction.** Check that the Slack app's event URL points at the Slack stack, the signing secret matches, and the sender is in `allowed_users` or the people directory. Denials are logged by the Slack ingress Lambda.
 
-**A scheduled job did not run.** Open it in the portal. A job from a GitHub mention stays paused until confirmed; `once` jobs move to `completed` and recurring jobs to `expired`. A paused or deleted job never fires, even if its EventBridge schedule still exists; an hourly reconcile tick repairs drift between the two.
+**A scheduled job did not run.** Open it in the portal. `once` jobs move to `completed` and recurring jobs to `expired`. A paused or deleted job never fires, even if its EventBridge schedule still exists; an hourly reconcile tick repairs drift between the two.
