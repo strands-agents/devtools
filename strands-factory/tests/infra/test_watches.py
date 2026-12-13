@@ -181,6 +181,9 @@ def test_the_watcher_has_a_heartbeat_and_an_error_alarm(tmp_path: Path):
     errors = by_name["example-agent-preview-watcher-errors"]
     names = {m.get("MetricStat", {}).get("Metric", {}).get("MetricName") for m in errors["Metrics"]}
     assert {"WatchErrors", "WatchTickFailed"} <= names
+    (expr,) = [m["Expression"] for m in errors["Metrics"] if "Expression" in m]
+    assert expr == "FILL(e, 0) + FILL(f, 0)"  # WatchTickFailed is absent on healthy ticks
+    assert errors["TreatMissingData"] == "notBreaching"
 
 
 def test_no_watcher_alarms_without_a_watcher(tmp_path: Path):

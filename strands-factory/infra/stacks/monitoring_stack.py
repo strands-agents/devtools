@@ -287,7 +287,8 @@ class MonitoringStack(Stack):
             )
             alarms.append(
                 cw.MathExpression(
-                    expression="e + f",
+                    # WatchTickFailed exists only on failed ticks; without FILL the sum is empty.
+                    expression="FILL(e, 0) + FILL(f, 0)",
                     using_metrics={
                         "e": metric(_WATCH_ERRORS, minutes=15),
                         "f": metric(_WATCH_TICK_FAILED, minutes=15),

@@ -827,7 +827,7 @@ def test_github_answers_are_cached_by_etag(monkeypatch):
         return Resp()
 
     monkeypatch.setattr(host_module, "open_github", fake)
-    monkeypatch.setattr(host_module, "_ETAGS", host_module.OrderedDict())
+    monkeypatch.setattr(host_module, "_ETAGS", host_module._EtagCache())
     for _ in range(2):
         host = Host(github_token="t", managed_owners=["o"])
         assert asyncio.run(host.github_get("/repos/o/r/pulls/1")) == {"n": 1}
@@ -895,3 +895,36 @@ def test_check_errors_are_counted_in_the_tick(svc, clock):
     _arm(svc)
     clock.advance(seconds=60)
     assert _tick(svc, Script(CheckResult(error="boom")), Launcher()).errors == 1
+
+
+def test_the_etag_cache_is_bounded_in_entries_and_bytes(monkeypatch):
+    from strandly.ops.watches import host as host_module
+
+    monkeypatch.setattr(host_module, "_ETAG_ENTRIES", 3)
+    monkeypatch.setattr(host_module, "_ETAG_TOTAL_BYTES", 10)
+    cache = host_module._EtagCache()
+    for i in range(4):
+        cache.put(f"u{i}", "e", b"x")
+    assert cache.get("u0") is None and cache.get("u3") == ("e", b"x")
+    cache.put("big", "e", b"y" * 9)
+    assert cache._bytes <= 10 and cache.get("big") and cache.get("u1") is None
+    cache.put("big", "e", b"z")  # replacing an entry frees its old bytes
+    assert cache._bytes == sum(len(b) for _, b in cache._items.values())
+
+
+def test_the_etag_cache_is_safe_across_threads(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from strandly.ops.watches import host as host_module
+
+    monkeypatch.setattr(host_module, "_ETAG_ENTRIES", 5)
+    cache = host_module._EtagCache()
+
+    def churn(n: int) -> None:
+        for i in range(2000):
+            cache.put(f"u{(n * 7 + i) % 11}", "e", b"x")
+            cache.get(f"u{i % 11}")
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(churn, range(4)))
+    assert len(cache._items) <= 5 and cache._bytes == len(cache._items)

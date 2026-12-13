@@ -16,6 +16,7 @@ import asyncio
 import ipaddress
 import json
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -37,7 +38,37 @@ _PR_PAGES = 3
 #: GitHub GETs remembered by ETag (one warm Lambda container serves every tick).
 _ETAG_ENTRIES = 1000
 _ETAG_MAX_BYTES = 256 * 1024
-_ETAGS: OrderedDict[str, tuple[str, bytes]] = OrderedDict()
+_ETAG_TOTAL_BYTES = 32 * 1024 * 1024
+
+
+class _EtagCache:
+    """A thread-safe LRU of ``url -> (etag, body)``, bounded in entries and total bytes."""
+
+    def __init__(self) -> None:
+        self._items: OrderedDict[str, tuple[str, bytes]] = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+
+    def get(self, url: str) -> tuple[str, bytes] | None:
+        with self._lock:
+            item = self._items.get(url)
+            if item is not None:
+                self._items.move_to_end(url)
+            return item
+
+    def put(self, url: str, etag: str, body: bytes) -> None:
+        if len(body) > _ETAG_MAX_BYTES:
+            return
+        with self._lock:
+            old = self._items.pop(url, None)
+            self._bytes -= len(old[1]) if old else 0
+            self._items[url] = (etag, body)
+            self._bytes += len(body)
+            while len(self._items) > _ETAG_ENTRIES or self._bytes > _ETAG_TOTAL_BYTES:
+                self._bytes -= len(self._items.popitem(last=False)[1][1])
+
+
+_ETAGS = _EtagCache()
 
 
 class RateLimited(RuntimeError):
@@ -49,7 +80,10 @@ class RateLimited(RuntimeError):
 
 
 def _require_public(url: str) -> None:
-    """Refuse a URL whose host resolves to anything but public addresses."""
+    """Refuse a URL whose host resolves to anything but public addresses.
+
+    It resolves before urllib connects, so DNS rebinding can slip past it; what holds then is HTTPS
+    certificate verification and a Lambda outside any VPC, with no private network to reach."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme.lower() != "https" or not parts.hostname:
         raise ValueError("http_get fetches https:// URLs only")
@@ -168,16 +202,12 @@ class Host:
                 body, etag = _read(resp), resp.headers.get("ETag")
         except urllib.error.HTTPError as error:
             if error.code == 304 and cached:
-                _ETAGS.move_to_end(url)
                 return json.loads(cached[1] or b"null")
             if until := self._limit(error):
                 raise RateLimited(until) from None
             raise RuntimeError(f"GitHub answered {error.code} for {url}") from None
-        if etag and len(body) <= _ETAG_MAX_BYTES:
-            _ETAGS[url] = (etag, body)
-            _ETAGS.move_to_end(url)
-            while len(_ETAGS) > _ETAG_ENTRIES:
-                _ETAGS.popitem(last=False)
+        if etag:
+            _ETAGS.put(url, etag, body)
         return json.loads(body or b"null")
 
     def _limit(self, error: urllib.error.HTTPError) -> datetime | None:
