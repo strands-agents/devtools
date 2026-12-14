@@ -44,7 +44,10 @@ def test_the_runtime_grants_are_scoped(runtime: Template):
     by_sid = {st["Sid"]: st for st in _statements(runtime) if st.get("Sid", "").startswith(("Transcri", "Transcripts"))}
     assert set(by_sid) == {"TranscriptsWrite", "TranscribeStart", "TranscribeJobs", "TranscribeKey"}
     assert by_sid["TranscriptsWrite"]["Action"] == "s3:PutObject"
-    assert by_sid["TranscriptsWrite"]["Resource"] == f"arn:aws:s3:::{_BUCKET}/uploads/*/transcript.json"
+    assert by_sid["TranscriptsWrite"]["Resource"] == [
+        f"arn:aws:s3:::{_BUCKET}/uploads/*/transcript.json",
+        f"arn:aws:s3:::{_BUCKET}/uploads/*/.write_access_check_file.temp",  # Transcribe's pre-flight write
+    ]
     start = by_sid["TranscribeStart"]
     assert start["Action"] == "transcribe:StartTranscriptionJob"
     assert start["Condition"] == {
