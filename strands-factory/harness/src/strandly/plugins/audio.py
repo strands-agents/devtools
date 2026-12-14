@@ -5,8 +5,8 @@ Whether a model takes audio is its own fact: :func:`accepts_audio` reads the Str
 SDK knows nothing about counts as not taking audio, so it gets a transcript rather than a block it
 might drop. :class:`Transcriber` runs one Amazon Transcribe batch job per upload, named
 ``<prefix>-<uploadId>``, over the object in the session bucket; the transcript is written next to it,
-encrypted with the key that encrypts the upload. A repeated request finds the same job. Nothing here
-logs audio or transcript text.
+encrypted with the key that encrypts the upload. A repeated request (a retry after a cancel) finds
+the same job. Nothing here logs audio or transcript text.
 """
 
 from __future__ import annotations
@@ -41,12 +41,17 @@ def accepts_audio(model: Any, audio_format: str) -> bool:
         return False
     if not isinstance(accepted, tuple | list):
         return False
+    # The entries as ModelProxy matches them, so a block sent here is never then omitted there.
     wanted = {f"audio/{audio_format}", "audio/*"}
-    return any(str(entry).split(";")[0].strip().lower() in wanted for entry in accepted)
+    return any(str(entry).lower() in wanted for entry in accepted)
 
 
 class TranscriptionError(Exception):
     """A transcript that could not be made; the message is safe to show the model and the user."""
+
+
+class TranscriptionCancelled(Exception):
+    """A cancel stopped the wait; the job goes on, and a later call finds it by name."""
 
 
 def _aws_code(exc: BaseException) -> str:
@@ -96,19 +101,21 @@ class Transcriber:
         job = self._client().get_transcription_job(TranscriptionJobName=job_name)["TranscriptionJob"]
         return str(job.get("TranscriptionJobStatus") or ""), str(job.get("FailureReason") or "")
 
-    async def transcribe(self, session_id: str, upload: dict[str, Any], media_format: str,
+    async def transcribe(self, session_id: str, upload: dict[str, Any], media_format: str, kms_key: str | None,
                          cancelled: Callable[[], bool] = lambda: False) -> str:
-        """The transcript of one checked upload (``{uploadId, key}``), waiting for the job.
+        """The transcript of one checked upload (``{uploadId, name, key}``), waiting for the job.
+
+        ``kms_key`` is the ARN of the key that encrypts the upload; the transcript gets it too.
 
         Raises:
-            TranscriptionError: The job failed, timed out, was cancelled, or AWS refused a call.
+            TranscriptionError: The job failed or timed out, or AWS refused a call.
+            TranscriptionCancelled: ``cancelled()`` turned true while the job ran.
         """
         if upload["name"] == TRANSCRIPT_NAME:
             raise TranscriptionError(f"a file named {TRANSCRIPT_NAME} would be overwritten by its transcript")
         job_name = f"{self._job_prefix}-{upload['uploadId']}"
         output_key = transcript_key(session_id, upload["uploadId"])
         try:
-            kms_key = await self._bucket.kms_key(upload["key"])
             if not kms_key:
                 raise TranscriptionError("the upload is not encrypted with a KMS key")
             await asyncio.to_thread(self._start, job_name, upload["key"], media_format, output_key, kms_key)
@@ -121,18 +128,18 @@ class Transcriber:
                     logger.warning("transcription job %s ended %s", job_name, status)
                     raise TranscriptionError(f"Amazon Transcribe could not transcribe it ({reason or status})")
                 if cancelled():
-                    raise TranscriptionError("the turn was cancelled before the transcript was ready")
+                    raise TranscriptionCancelled(job_name)
                 if time.monotonic() > deadline:
                     raise TranscriptionError(f"Amazon Transcribe took longer than {TRANSCRIBE_TIMEOUT_SECONDS:.0f} s")
                 await asyncio.sleep(TRANSCRIBE_POLL_SECONDS)
             body = await self._bucket.read(output_key, _TRANSCRIPT_MAX_BYTES)
             results = json.loads(body).get("results") or {}
-        except TranscriptionError:
+            return " ".join(str(t.get("transcript") or "") for t in results.get("transcripts") or []).strip()
+        except (TranscriptionError, TranscriptionCancelled):
             raise
         except Exception as exc:  # noqa: BLE001 - reported to the model and the user, never fails the turn
             logger.warning("transcription job %s failed: %s", job_name, _aws_code(exc) or type(exc).__name__)
             raise TranscriptionError(f"Amazon Transcribe failed ({_aws_code(exc) or type(exc).__name__})") from exc
-        return " ".join(str(t.get("transcript") or "") for t in results.get("transcripts") or []).strip()
 
 
 def build_transcriber(config: Config, bucket: SessionBucket | None) -> Transcriber | None:

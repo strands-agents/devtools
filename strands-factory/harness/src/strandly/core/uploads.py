@@ -35,6 +35,14 @@ ATTACHMENT_URL_TTL_SECONDS = 900
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
 #: The message text the dashboard API sends for a message that has attachments and no text.
 ATTACHMENTS_ONLY_MESSAGE = "(The user sent only the attached files.)"
+#: Lines the runtime adds to a stored ask for an audio attachment, each followed by quoted JSON naming
+#: it: the audio follows (sent with this turn only), its Amazon Transcribe transcript follows, or why
+#: neither. A later turn keeps :data:`AUDIO_SENT_PREFIX` in place of the label and the audio.
+HEARD_PREFIX = "[Attached audio] "
+AUDIO_SENT_PREFIX = "[Attached audio, given to the model only with the message it came with] "
+TRANSCRIPT_PREFIX = "[Transcript of attached audio, by Amazon Transcribe] "
+NOT_HEARD_PREFIX = "[Attached audio not heard] "
+AUDIO_NOTE_PREFIXES = (HEARD_PREFIX, AUDIO_SENT_PREFIX, TRANSCRIPT_PREFIX, NOT_HEARD_PREFIX)
 #: The longest recording the portal makes (at 64 kbps, ~2.4 MB).
 MAX_RECORDING_SECONDS = 5 * 60
 #: The largest audio attachment the runtime gives the model, as audio or as a transcript. A larger
@@ -50,6 +58,7 @@ AUDIO_FORMATS = {
     "audio/mp4": "mp4",
     "audio/x-m4a": "m4a",
     "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
     "audio/wav": "wav",
     "audio/x-wav": "wav",
     "audio/flac": "flac",

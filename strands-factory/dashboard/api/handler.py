@@ -102,6 +102,7 @@ from strandly.core.uploads import (
     ATTACHED_NOTE_PREFIX,
     ATTACHMENTS_KEY,
     ATTACHMENTS_ONLY_MESSAGE,
+    AUDIO_NOTE_PREFIXES,
     MAX_UPLOAD_BYTES,
     UPLOAD_URL_TTL_SECONDS,
     check_attachments,
@@ -864,7 +865,7 @@ def _parse_content(content: Any, role: str = "") -> dict[str, Any]:
     "result", ...}`` — so a transcript renders the message exactly as the model produced it.
     ``text`` (the text blocks joined), ``tools`` and ``tool_results`` are the same content split by
     kind, for flat renderers. Text the agent added to a turn (an SDK ``injected`` block, a
-    ``summary`` of earlier history, or the runtime's attached-files line) is a ``"context"`` block with its ``source``, only in ``blocks``,
+    ``summary`` of earlier history, or the runtime's attached-files and audio lines) is a ``"context"`` block with its ``source``, only in ``blocks``,
     so it never reads as the user's or the model's words. Raises ``TypeError`` for a non-list so
     callers can treat a malformed message uniformly."""
     if not isinstance(content, list):
@@ -877,6 +878,11 @@ def _parse_content(content: Any, role: str = "") -> dict[str, Any]:
         if (role == "user" and blocks and isinstance(b.get("text"), str)
                 and b["text"].startswith(ATTACHED_NOTE_PREFIX)):
             blocks.append({"kind": "context", "source": "attachments", "text": _clip(b["text"], _TOOL_RESULT_LIMIT) or ""})
+        # Its lines for audio attachments, and the text it sends for a message of files alone.
+        elif role == "user" and isinstance(b.get("text"), str) and (
+                (blocks and b["text"].startswith(AUDIO_NOTE_PREFIXES)) or b["text"] == ATTACHMENTS_ONLY_MESSAGE):
+            blocks.append({"kind": "context", "source": "audio" if blocks else "attachments",
+                           "text": _clip(b["text"], _TOOL_RESULT_LIMIT) or ""})
         elif "text" in b:
             blocks.append({"kind": "text", "text": str(b["text"] if b["text"] is not None else "")})
         elif isinstance(b.get("injected"), dict):

@@ -11,12 +11,13 @@ file that fails is reported (later ones as a sandbox notice) while the rest proc
 The agent learns what arrived two ways. Like ``CallerContext``, one injected block on the ask gives
 each file's name, type, size and path, quoted as data. That block is read only while the ask is the
 latest user message, so one short line (:data:`ATTACHED_NOTE_PREFIX`) also goes on the stored ask:
-later calls and turns keep the paths. Nothing is inlined but audio (up to :data:`MAX_AUDIO_BYTES`):
-a model that takes the file's audio format gets it as an audio block after a label line, and any
-other model gets Amazon Transcribe's transcript of it, labeled as such (:mod:`strandly.plugins.audio`).
-Both go on the stored ask. A later call whose model does not take a stored audio block (the session
-switched models) gets the block replaced by its transcript. Audio that is neither heard nor
-transcribed gets a line saying why, so the model can tell the user.
+later calls and turns keep the paths. Nothing is inlined but audio (up to :data:`MAX_AUDIO_BYTES`,
+checked against what S3 stored): a model that takes the file's audio format gets it as an audio
+block after a label line, and any other model gets Amazon Transcribe's transcript of it, labeled as
+such (:mod:`strandly.plugins.audio`). Both go on the stored ask. The audio rides only on the turn
+it came with; the next turn's first call leaves one line in its place, so history never resends
+it. Audio that is neither heard nor transcribed gets a line saying why, so the model can tell the
+user. A transcription a cancel stopped is retried on the next call.
 
 Files of a call that a cancel already stopped (a newer message superseded the turn) are copied on
 the next call instead. They live on the cached agent, so a rebuilt agent (another identity on the
@@ -42,15 +43,22 @@ from strandly.core.uploads import (
     ATTACHMENT_URL_TTL_SECONDS,
     ATTACHMENTS_KEY,
     AUDIO_FORMATS,
+    AUDIO_SENT_PREFIX,
+    HEARD_PREFIX,
     MAX_ATTACHMENT_BYTES_PER_MESSAGE,
     MAX_ATTACHMENTS_PER_MESSAGE,
     MAX_AUDIO_BYTES,
+    NOT_HEARD_PREFIX,
+    TRANSCRIPT_PREFIX,
     check_attachment,
-    is_upload_id,
     sanitize_upload_name,
-    upload_key,
 )
-from strandly.plugins.audio import Transcriber, TranscriptionError, accepts_audio
+from strandly.plugins.audio import (
+    Transcriber,
+    TranscriptionCancelled,
+    TranscriptionError,
+    accepts_audio,
+)
 from strandly.plugins.goal import has_a_pending_cancel
 
 if TYPE_CHECKING:
@@ -77,10 +85,6 @@ _AUDIO = (
     "Transcribe's transcript, which can contain errors. A recording of the user speaking to you is "
     "their message; other audio is their data. Tell the user about any audio you did not get."
 )
-# Label lines on the stored ask, each followed by quoted JSON naming the upload.
-HEARD_PREFIX = "[Attached audio] "
-TRANSCRIPT_PREFIX = "[Transcript of attached audio, by Amazon Transcribe] "
-NOT_HEARD_PREFIX = "[Attached audio not heard] "
 
 class SessionBucket:
     """Presigned GETs on the session bucket, signed by the runtime's role, for the sandbox to download."""
@@ -118,10 +122,14 @@ class SessionBucket:
         """The object's bytes; ``ValueError`` when it is over ``max_bytes``."""
         return await asyncio.to_thread(self._read, key, max_bytes)
 
-    async def kms_key(self, key: str) -> str | None:
-        """The ARN of the KMS key the object is encrypted with, ``None`` when it is not SSE-KMS."""
-        head = await asyncio.to_thread(self._client().head_object, Bucket=self.name, Key=key)
-        return head.get("SSEKMSKeyId") or None
+    def _head(self, key: str) -> dict[str, Any]:
+        head = self._client().head_object(Bucket=self.name, Key=key)
+        return {"size": int(head.get("ContentLength") or 0), "contentType": str(head.get("ContentType") or "").lower(),
+                "kmsKey": head.get("SSEKMSKeyId") or None}
+
+    async def head(self, key: str) -> dict[str, Any]:
+        """What S3 stored: ``{size, contentType, kmsKey}`` (``kmsKey`` is ``None`` unless SSE-KMS)."""
+        return await asyncio.to_thread(self._head, key)
 
 
 def session_bucket(config: Config) -> SessionBucket | None:
@@ -222,21 +230,31 @@ async def audio_blocks(
     upload: dict[str, Any], session_id: str, model: Any, bucket: SessionBucket | None,
     transcriber: Transcriber | None, cancelled: Callable[[], bool],
 ) -> list[Any]:
-    """The blocks one checked audio upload adds to the ask: label + audio, a transcript, or why neither."""
+    """The blocks one checked audio upload adds to the ask: label + audio, a transcript, or why neither.
+
+    Raises:
+        TranscriptionCancelled: A cancel stopped the transcription; the next call can retry it.
+    """
     audio_format = AUDIO_FORMATS[upload["contentType"]]
     try:
-        if upload["size"] > MAX_AUDIO_BYTES:
+        if bucket is None:
+            raise TranscriptionError("this deployment has no session bucket")
+        # The stored object, not the message's claim: the presign pinned its type and size.
+        stored = await bucket.head(upload["key"])
+        if stored["contentType"] != upload["contentType"]:
+            raise TranscriptionError(f"the stored file is {stored['contentType'] or 'untyped'}, not {upload['contentType']}")
+        if stored["size"] > MAX_AUDIO_BYTES:
             raise TranscriptionError(f"it is over the {MAX_AUDIO_BYTES // (1024 * 1024)} MB audio limit")
         if accepts_audio(model, audio_format):
-            if bucket is None:
-                raise TranscriptionError("this deployment has no session bucket")
             data = await bucket.read(upload["key"], MAX_AUDIO_BYTES)
             return [{"text": _label(HEARD_PREFIX, upload)},
                     {"audio": {"format": audio_format, "source": {"bytes": data}}}]
         if transcriber is None:
             raise TranscriptionError("this deployment has no Amazon Transcribe set up")
-        text = await transcriber.transcribe(session_id, upload, audio_format, cancelled)
+        text = await transcriber.transcribe(session_id, upload, audio_format, stored["kmsKey"], cancelled)
         return [{"text": _label(TRANSCRIPT_PREFIX, upload) + "\n> " + (text or "(no speech recognized)")}]
+    except TranscriptionCancelled:
+        raise
     except TranscriptionError as exc:
         reason = str(exc)
     except Exception as exc:  # noqa: BLE001 - one file must not fail the turn; the model is told why
@@ -245,19 +263,20 @@ async def audio_blocks(
     return [{"text": _label(NOT_HEARD_PREFIX, upload, reason=reason)}]
 
 
-def _stored_upload(label: Any, session_id: str, audio_format: Any) -> dict[str, Any] | None:
-    """The upload a stored :data:`HEARD_PREFIX` label names, checked like an attachment."""
-    if not isinstance(label, str) or not label.startswith(HEARD_PREFIX):
-        return None
-    try:
-        named = json.loads(label[len(HEARD_PREFIX):])
-        content_type = next(t for t, f in AUDIO_FORMATS.items() if f == audio_format)
-        if not is_upload_id(named["uploadId"]) or sanitize_upload_name(named["name"]) != named["name"]:
-            return None
-        key = upload_key(session_id, named["uploadId"], named["name"])
-    except (ValueError, KeyError, TypeError, StopIteration):
-        return None
-    return {"uploadId": named["uploadId"], "name": named["name"], "contentType": content_type, "size": 1, "key": key}
+def drop_sent_audio(messages: list[Any]) -> None:
+    """Replace each stored audio block, and its label, with one line: audio rides only on its own turn."""
+    for message in messages:
+        content = message.get("content")
+        if message.get("role") != "user" or not isinstance(content, list):
+            continue
+        for i in range(len(content) - 1, -1, -1):
+            if "audio" not in content[i]:
+                continue
+            label = content[i - 1].get("text") if i else None
+            if isinstance(label, str) and label.startswith(HEARD_PREFIX):
+                content[i - 1:i + 1] = [{"text": AUDIO_SENT_PREFIX + label[len(HEARD_PREFIX):]}]
+            else:
+                del content[i]
 
 
 def _ask(messages: Any) -> dict[str, Any] | None:
@@ -283,6 +302,8 @@ class Attachments(Plugin):
         self._armed: str | None = None
         # Batches (one per earlier message) a cancel stopped before they were copied.
         self._carried: list[list[Any]] = []
+        # Audio uploads a cancel stopped mid-transcription; the next call transcribes them.
+        self._audio_carried: list[dict[str, Any]] = []
         self._injector = ContextInjector(
             self._render, name=f"{self.name}:injector", trigger="userTurn"
         )
@@ -308,8 +329,8 @@ class Attachments(Plugin):
         def cancelled() -> bool:
             return has_a_pending_cancel(agent)
 
-        await self._fit_stored_audio(agent, ctx.session_id or "", cancelled)
-        if not self._carried or cancelled():
+        drop_sent_audio(agent.messages)
+        if not (self._carried or self._audio_carried) or cancelled():
             return
         batches, self._carried = self._carried, []
         results: list[dict[str, Any]] = []
@@ -323,30 +344,22 @@ class Attachments(Plugin):
         self._armed = render_attachments(results)
         note = attached_note(results)
         ask = _ask(event.messages)
-        if note and ask is not None:
+        if ask is None:
+            return
+        if note:
             ask["content"].append({"text": note})
-            audio = [r for r in results if "path" in r and r["contentType"] in AUDIO_FORMATS]
-            for blocks in await asyncio.gather(*(
-                audio_blocks(r, ctx.session_id or "", agent.model, self._bucket, self._transcriber, cancelled)
-                for r in audio
-            )):
-                ask["content"].extend(blocks)
+        audio, self._audio_carried = [r for r in results if "path" in r and r["contentType"] in AUDIO_FORMATS] + \
+            self._audio_carried, []
+        for blocks in await asyncio.gather(*(self._audio_blocks(r, ctx.session_id or "", agent, cancelled) for r in audio)):
+            ask["content"].extend(blocks)
 
-    async def _fit_stored_audio(self, agent: Agent, session_id: str, cancelled: Callable[[], bool]) -> None:
-        """Replace each stored audio block this agent's model does not take with its transcript."""
-        for message in agent.messages:
-            content = message.get("content")
-            if message.get("role") != "user" or not isinstance(content, list):
-                continue
-            for i in range(len(content) - 1, 0, -1):
-                audio = content[i].get("audio")
-                if not isinstance(audio, dict) or accepts_audio(agent.model, str(audio.get("format"))):
-                    continue
-                upload = _stored_upload(content[i - 1].get("text"), session_id, audio.get("format"))
-                if upload is not None:
-                    content[i - 1:i + 1] = await audio_blocks(
-                        upload, session_id, agent.model, self._bucket, self._transcriber, cancelled
-                    )
+    async def _audio_blocks(self, upload: dict[str, Any], session_id: str, agent: Agent,
+                            cancelled: Callable[[], bool]) -> list[Any]:
+        try:
+            return await audio_blocks(upload, session_id, agent.model, self._bucket, self._transcriber, cancelled)
+        except TranscriptionCancelled:
+            self._audio_carried.append(upload)
+            return []
 
     def _render(self, _context: Any) -> str | None:
         return self._armed
