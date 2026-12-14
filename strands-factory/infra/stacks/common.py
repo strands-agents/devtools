@@ -616,7 +616,8 @@ def transcription_statements(
     on transcripts only. ``StartTranscriptionJob`` has no resource type, so it is conditioned on
     the output location and a KMS key of this account; Transcribe needs DescribeKey, Encrypt and
     GenerateDataKey on that key, granted on the session key via Transcribe only.
-    ``GetTranscriptionJob`` is scoped to this deployment's job names.
+    ``GetTranscriptionJob`` and ``DeleteTranscriptionJob`` (a failed job is deleted so its upload
+    can be tried again) are scoped to this deployment's job names.
     """
     from aws_cdk import aws_iam as iam
 
@@ -638,8 +639,8 @@ def transcription_statements(
             },
         ),
         iam.PolicyStatement(
-            sid="TranscribeRead",
-            actions=["transcribe:GetTranscriptionJob"],
+            sid="TranscribeJobs",
+            actions=["transcribe:GetTranscriptionJob", "transcribe:DeleteTranscriptionJob"],
             resources=[f"arn:aws:transcribe:{region}:{account}:transcription-job/{naming.transcribe_job_prefix}-*"],
         ),
         iam.PolicyStatement(

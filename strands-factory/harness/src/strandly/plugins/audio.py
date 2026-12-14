@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from strandly.core.uploads import TRANSCRIPT_NAME, transcript_key
+from strandly.core.uploads import AUDIO_FORMATS, TRANSCRIPT_NAME, transcript_key
 
 if TYPE_CHECKING:
     from strandly.core.config import Config
@@ -44,6 +44,27 @@ def accepts_audio(model: Any, audio_format: str) -> bool:
     # The entries as ModelProxy matches them, so a block sent here is never then omitted there.
     wanted = {f"audio/{audio_format}", "audio/*"}
     return any(str(entry).lower() in wanted for entry in accepted)
+
+
+def rejects_input(exc: BaseException) -> bool:
+    """Whether a failed model call looks like the provider refusing its input, not a transient error."""
+    from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
+
+    if isinstance(exc, ModelThrottledException | ContextWindowOverflowException):
+        return False
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    return isinstance(exc, TypeError | ValueError) or status in (400, 415, 422) or _aws_code(exc) == "ValidationException"
+
+
+def transcribing_status(model: Any, attachments: Any) -> str | None:
+    """The status line for a turn whose attachments include audio ``model`` cannot hear, else ``None``."""
+    items = attachments if isinstance(attachments, list) else []
+    formats = [AUDIO_FORMATS.get(str(item.get("contentType") or "").lower()) for item in items if isinstance(item, dict)]
+    count = sum(1 for audio_format in formats if audio_format and not accepts_audio(model, audio_format))
+    if not count:
+        return None
+    return (f"Transcribing {count} audio attachment{'s' if count > 1 else ''} with Amazon Transcribe "
+            f"(up to {TRANSCRIBE_TIMEOUT_SECONDS / 60:.0f} minutes)…")
 
 
 class TranscriptionError(Exception):
@@ -83,19 +104,24 @@ class Transcriber:
             language = {"LanguageCode": self._languages[0]}
         elif self._languages:
             language["LanguageOptions"] = self._languages
+        request = {
+            "TranscriptionJobName": job_name,
+            "Media": {"MediaFileUri": f"s3://{self._bucket.name}/{key}"},
+            "MediaFormat": media_format,
+            "OutputBucketName": self._bucket.name,
+            "OutputKey": output_key,
+            "OutputEncryptionKMSKeyId": kms_key,
+            **language,
+        }
         try:
-            self._client().start_transcription_job(
-                TranscriptionJobName=job_name,
-                Media={"MediaFileUri": f"s3://{self._bucket.name}/{key}"},
-                MediaFormat=media_format,
-                OutputBucketName=self._bucket.name,
-                OutputKey=output_key,
-                OutputEncryptionKMSKeyId=kms_key,
-                **language,
-            )
+            self._client().start_transcription_job(**request)
         except Exception as exc:
             if _aws_code(exc) != "ConflictException":  # the job exists: an earlier request for this upload
                 raise
+            # A failed job keeps its name; delete it so this request tries again rather than failing forever.
+            if self._status(job_name)[0] == "FAILED":
+                self._client().delete_transcription_job(TranscriptionJobName=job_name)
+                self._client().start_transcription_job(**request)
 
     def _status(self, job_name: str) -> tuple[str, str]:
         job = self._client().get_transcription_job(TranscriptionJobName=job_name)["TranscriptionJob"]

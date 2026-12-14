@@ -17,7 +17,9 @@ block after a label line, and any other model gets Amazon Transcribe's transcrip
 such (:mod:`strandly.plugins.audio`). Both go on the stored ask. The audio rides only on the turn
 it came with; the next turn's first call leaves one line in its place, so history never resends
 it. Audio that is neither heard nor transcribed gets a line saying why, so the model can tell the
-user. A transcription a cancel stopped is retried on the same agent's next call.
+user. A transcription a cancel stopped is retried on the same agent's next call. A model call
+that fails because the provider refuses the audio (:func:`rejects_input`) is retried once with
+transcripts in place of the audio.
 
 Files of a call that a cancel already stopped (a newer message superseded the turn) are copied on
 the next call instead. They live on the cached agent, so a rebuilt agent (another identity on the
@@ -32,7 +34,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from strands.hooks import BeforeInvocationEvent
+from strands.hooks import AfterModelCallEvent, BeforeInvocationEvent
 from strands.plugins import Plugin, hook
 from strands.vended_plugins.context_injector import ContextInjector
 
@@ -58,6 +60,7 @@ from strandly.plugins.audio import (
     TranscriptionCancelled,
     TranscriptionError,
     accepts_audio,
+    rejects_input,
 )
 from strandly.plugins.goal import has_a_pending_cancel
 
@@ -70,6 +73,7 @@ logger = logging.getLogger(__name__)
 
 SANDBOX_UPLOADS_DIR = f"{SANDBOX_MOUNT_PATH}/uploads"
 _CONSUMED_MARK = "attachmentsConsumed"
+_FALLBACK_MARK = "attachmentsAudioFallback"
 
 _HEADER = "# Attached files"
 _PREAMBLE = (
@@ -249,7 +253,7 @@ async def audio_blocks(
             raise TranscriptionError(f"it is over the {MAX_AUDIO_BYTES // (1024 * 1024)} MB audio limit")
         if accepts_audio(model, audio_format):
             data = await bucket.read(upload["key"], MAX_AUDIO_BYTES)
-            return [{"text": _label(HEARD_PREFIX, upload)},
+            return [{"text": _label(HEARD_PREFIX, upload, type=upload["contentType"])},
                     {"audio": {"format": audio_format, "source": {"bytes": data}}}]
         if transcriber is None:
             raise TranscriptionError("this deployment has no Amazon Transcribe set up")
@@ -263,6 +267,17 @@ async def audio_blocks(
         logger.warning("audio attachment could not be read: %s", type(exc).__name__)
         reason = f"it could not be read ({type(exc).__name__})"
     return [{"text": _label(NOT_HEARD_PREFIX, upload, reason=reason)}]
+
+
+def _heard_upload(label: Any, session_id: str) -> dict[str, Any] | None:
+    """The upload a :data:`HEARD_PREFIX` label names, checked like an attachment of this session."""
+    if not isinstance(label, str) or not label.startswith(HEARD_PREFIX):
+        return None
+    try:
+        named = json.loads(label[len(HEARD_PREFIX):])
+        return check_attachment({**named, "size": 1, "contentType": named["type"]}, session_id) | {"size": 1}
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def drop_sent_audio(messages: list[Any]) -> None:
@@ -352,13 +367,40 @@ class Attachments(Plugin):
             ask["content"].append({"text": note})
         audio, self._audio_carried = [r for r in results if "path" in r and r["contentType"] in AUDIO_FORMATS] + \
             self._audio_carried, []
-        for blocks in await asyncio.gather(*(self._audio_blocks(r, ctx.session_id or "", agent, cancelled) for r in audio)):
+        for blocks in await asyncio.gather(*(self._audio_blocks(r, ctx.session_id or "", agent.model, cancelled) for r in audio)):
             ask["content"].extend(blocks)
 
-    async def _audio_blocks(self, upload: dict[str, Any], session_id: str, agent: Agent,
+    @hook  # type: ignore[call-overload]  # SDK hook() overloads don't model bound (self, event) methods
+    async def _on_model_error(self, event: AfterModelCallEvent) -> None:
+        """A provider that refuses the audio it was given: transcribe it instead and retry the call."""
+        if event.exception is None or event.retry or event.invocation_state.get(_FALLBACK_MARK):
+            return
+        ctx = event.invocation_state.get(RUN_CONTEXT_STATE_KEY)
+        if not isinstance(ctx, RuntimeContext) or not rejects_input(event.exception):
+            return
+        session_id, agent = ctx.session_id or "", event.agent
+        heard = [
+            (content, i, upload)
+            for message in agent.messages
+            if message.get("role") == "user" and isinstance(content := message.get("content"), list)
+            for i in range(1, len(content))
+            if "audio" in content[i] and (upload := _heard_upload(content[i - 1].get("text"), session_id))
+        ]
+        if not heard:
+            return
+        event.invocation_state[_FALLBACK_MARK] = True
+        logger.warning("the model call failed with audio (%s); retrying with transcripts",
+                       type(event.exception).__name__)
+        replaced = await asyncio.gather(*(self._audio_blocks(upload, session_id, None, lambda: has_a_pending_cancel(agent))
+                                          for _, _, upload in heard))
+        for (content, i, _), blocks in reversed(list(zip(heard, replaced, strict=True))):
+            content[i - 1:i + 1] = blocks
+        event.retry = True
+
+    async def _audio_blocks(self, upload: dict[str, Any], session_id: str, model: Any,
                             cancelled: Callable[[], bool]) -> list[Any]:
         try:
-            return await audio_blocks(upload, session_id, agent.model, self._bucket, self._transcriber, cancelled)
+            return await audio_blocks(upload, session_id, model, self._bucket, self._transcriber, cancelled)
         except TranscriptionCancelled:
             self._audio_carried.append({**upload, "earlier": True})
             return []

@@ -91,13 +91,18 @@ class FakeTranscribe:
         self.bucket = bucket
         self._on_poll = on_poll
         self.started: list[dict[str, Any]] = []
+        self.deleted: list[str] = []
         self._statuses = statuses or ["IN_PROGRESS", "COMPLETED"]
         self._start_error = start_error
 
     def start_transcription_job(self, **kwargs: Any) -> None:
         self.started.append(kwargs)
-        if self._start_error:
+        if self._start_error and not self.deleted:
             raise self._start_error
+
+    def delete_transcription_job(self, TranscriptionJobName: str) -> None:
+        self.deleted.append(TranscriptionJobName)
+        self._statuses = ["COMPLETED"]
 
     def get_transcription_job(self, TranscriptionJobName: str) -> dict[str, Any]:
         if self._on_poll:
@@ -261,7 +266,7 @@ async def test_audio_rides_only_on_its_own_turn(text_model):
     assert not any("audio" in b for m in seen[1] for b in m["content"])
     first = agent.messages[0]["content"]
     assert not any("audio" in b or b.get("text", "").startswith(HEARD_PREFIX) for b in first)
-    assert {"text": AUDIO_SENT_PREFIX + json.dumps({"name": "memo.webm", "uploadId": UID})} in first
+    assert {"text": AUDIO_SENT_PREFIX + json.dumps({"name": "memo.webm", "uploadId": UID, "type": "audio/webm"})} in first
     assert bucket.reads == [KEY]
 
 
@@ -336,3 +341,75 @@ async def test_session_bucket_reports_what_s3_stored_and_caps_reads():
     assert await bucket.read(KEY, len(AUDIO)) == AUDIO
     with pytest.raises(ValueError):
         await bucket.read(KEY, len(AUDIO) - 1)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_job_is_deleted_and_started_again():
+    bucket = FakeBucket()
+    transcribe = FakeTranscribe(bucket, statuses=["FAILED"], start_error=AwsError("ConflictException"))
+    assert await Transcriber(bucket, "p", [], transcribe=transcribe).transcribe(SID, _upload(), "webm", KMS) == SPOKEN
+    assert transcribe.deleted == [f"p-{UID}"] and len(transcribe.started) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_running_job_is_reused_not_deleted():
+    bucket = FakeBucket()
+    transcribe = FakeTranscribe(bucket, start_error=AwsError("ConflictException"))
+    assert await Transcriber(bucket, "p", [], transcribe=transcribe).transcribe(SID, _upload(), "webm", KMS) == SPOKEN
+    assert transcribe.deleted == [] and len(transcribe.started) == 1
+
+
+def _rejecting_model(text_model, exc: Exception, seen: list[list]):
+    """Claims audio/*, but its call fails while the messages carry an audio block (a provider that can't send it)."""
+    model = _with_audio(text_model("ok"), "audio/*")
+    original = model.stream
+
+    async def stream(*args, **kwargs):
+        messages = list(kwargs.get("messages", args[0] if args else []))
+        seen.append(messages)
+        if any("audio" in b for m in messages for b in m["content"]):
+            raise exc
+        async for ev in original(*args, **kwargs):
+            yield ev
+
+    model.stream = stream
+    return model
+
+
+class _Rejected(Exception):
+    status_code = 400
+
+
+@pytest.mark.parametrize("exc", [TypeError("content_type=<audio> | unsupported type"), _Rejected("bad audio")])
+@pytest.mark.asyncio
+async def test_a_provider_that_refuses_the_audio_gets_the_transcript_on_a_retry(text_model, exc):
+    seen: list[list] = []
+    bucket = FakeBucket()
+    transcribe = FakeTranscribe(bucket)
+    agent = _agent(_rejecting_model(text_model, exc, seen), bucket, transcribe)
+    await _turn(agent, [_upload()])
+    assert len(seen) == 2 and agent.messages[-1]["role"] == "assistant"
+    content = agent.messages[0]["content"]
+    assert not any("audio" in b or b.get("text", "").startswith(HEARD_PREFIX) for b in content)
+    assert any(b.get("text", "").startswith(TRANSCRIPT_PREFIX) and SPOKEN in b["text"] for b in content)
+    assert len(transcribe.started) == 1
+
+
+@pytest.mark.asyncio
+async def test_without_transcribe_the_retry_says_why_and_the_turn_still_runs(text_model):
+    seen: list[list] = []
+    agent = _agent(_rejecting_model(text_model, TypeError("unsupported"), seen), FakeBucket(), None)
+    await _turn(agent, [_upload()])
+    assert agent.messages[-1]["role"] == "assistant"
+    assert any(b.get("text", "").startswith(NOT_HEARD_PREFIX) for b in agent.messages[0]["content"])
+
+
+@pytest.mark.asyncio
+async def test_a_transient_error_is_not_treated_as_refused_audio(text_model):
+    from strands.types.exceptions import ModelThrottledException
+
+    from strandly.plugins.audio import rejects_input
+
+    assert not rejects_input(ModelThrottledException("slow down"))
+    assert not rejects_input(ConnectionError("reset"))
+    assert rejects_input(AwsError("ValidationException")) and rejects_input(TypeError("x"))

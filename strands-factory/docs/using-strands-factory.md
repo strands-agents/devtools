@@ -100,7 +100,8 @@ To record a voice message, select the microphone button next to the paperclip an
 Any audio file you attach goes the same way, from the portal or through the API. The agent's model decides how it gets the audio:
 
 - When the model accepts the file's audio format, it gets the audio itself. The Strands model info (`accepted_mime_types`) lists which models do: Amazon Nova 2 Lite on Bedrock now, and GPT-6.3 Astra once [strands-agents/harness-sdk#7067](https://github.com/strands-agents/harness-sdk/pull/7067) ships.
-- Every other model, including one the Strands model info doesn't know, gets a transcript. The agent runtime sends the file to Amazon Transcribe and gives the model the text, labeled as a transcript of the attached audio. A transcript can contain recognition errors, and the turn waits up to 3 minutes for it.
+- Every other model, including one the Strands model info doesn't know, gets a transcript. The agent runtime sends the file to Amazon Transcribe and gives the model the text, labeled as a transcript of the attached audio. A transcript can contain recognition errors. The turn waits up to 3 minutes for it, and the line above the message box says it is transcribing.
+- When a model's model info claims audio but its provider refuses the audio block, the runtime transcribes the file and retries the call with the transcript, so the turn still runs.
 
 The model gets each recording up to 5 MB, in WebM, Ogg, MP4, M4A, MP3, WAV, or FLAC. A larger file, a failed transcription, or a deployment without Amazon Transcribe still copies the file into the sandbox, and the model gets a line saying why it can't hear the audio, so it can tell you. The audio goes to the model only with the message it came with; later turns keep the model's answer, and the transcript when there is one, but not the audio. When you send a new message while a transcript is pending, the new turn picks up the transcript.
 

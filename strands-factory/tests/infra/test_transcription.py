@@ -42,7 +42,7 @@ def runtime() -> Template:
 
 def test_the_runtime_grants_are_scoped(runtime: Template):
     by_sid = {st["Sid"]: st for st in _statements(runtime) if st.get("Sid", "").startswith(("Transcri", "Transcripts"))}
-    assert set(by_sid) == {"TranscriptsWrite", "TranscribeStart", "TranscribeRead", "TranscribeKey"}
+    assert set(by_sid) == {"TranscriptsWrite", "TranscribeStart", "TranscribeJobs", "TranscribeKey"}
     assert by_sid["TranscriptsWrite"]["Action"] == "s3:PutObject"
     assert by_sid["TranscriptsWrite"]["Resource"] == f"arn:aws:s3:::{_BUCKET}/uploads/*/transcript.json"
     start = by_sid["TranscribeStart"]
@@ -52,7 +52,8 @@ def test_the_runtime_grants_are_scoped(runtime: Template):
         "StringLike": {"transcribe:OutputKey": "uploads/*/transcript.json"},
         "ArnLike": {"transcribe:OutputEncryptionKMSKeyId": "arn:aws:kms:us-west-2:111111111111:key/*"},
     }
-    assert by_sid["TranscribeRead"]["Resource"] == (
+    assert by_sid["TranscribeJobs"]["Action"] == ["transcribe:GetTranscriptionJob", "transcribe:DeleteTranscriptionJob"]
+    assert by_sid["TranscribeJobs"]["Resource"] == (
         "arn:aws:transcribe:us-west-2:111111111111:transcription-job/example-agent-preview-audio-*"
     )
     key = by_sid["TranscribeKey"]
