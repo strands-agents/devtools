@@ -2524,6 +2524,7 @@ async def test_sigterm_marks_an_in_flight_run_failed_and_still_shuts_down(monkey
             fails.append((a, kw))
 
     monkeypatch.setattr(ac, "RunLedger", FakeLedger)
+    monkeypatch.setattr(ac.lifetime, "_terminating", False)  # the handler sets it for good
     release = asyncio.Event()
 
     def fake_run_turn(config, user_input, ctx, **_):
@@ -2744,3 +2745,31 @@ def test_a_poll_stays_json_after_the_agent_reads_an_attached_image(monkeypatch, 
     assert poll["status"] == "completed"
     result = next(e for e in poll["events"] if e["kind"] == "tool_result")
     assert result["data"]["content"] == [{"text": "[image]"}]
+@pytest.mark.asyncio
+async def test_a_run_that_ends_on_its_own_deletes_its_lifetime_continuation(monkeypatch):
+    pytest.importorskip("bedrock_agentcore")
+    import strandly.serve.agentcore_app as ac
+    from strandly.core.events import HarnessEvent
+
+    monkeypatch.delenv("GITHUB_CONTEXT", raising=False)
+    deleted: list[str] = []
+
+    async def armed_at_once(config, ctx, armed):
+        armed.append(f"chk-{ctx.session_id}")
+
+    monkeypatch.setattr(ac.lifetime, "watch", armed_at_once)
+    monkeypatch.setattr(ac.lifetime, "disarm", lambda config, job_id: deleted.append(job_id))
+
+    def fake_run_turn(config, user_input, ctx, **_):
+        async def gen():
+            await asyncio.sleep(0)
+            yield HarnessEvent(kind="done", data={"usage": {}, "stop_reason": "end_turn"})
+
+        return gen()
+
+    monkeypatch.setattr(ac, "run_turn", fake_run_turn)
+    app = ac.build_app(Config(values={}))
+    res = await app.handlers["main"]({"prompt": "task", "sessionId": "s-lifetime"})
+    await _wait_for(lambda: deleted, what="the continuation's deletion")
+    poll = await app.handlers["main"]({"action": "poll", "taskId": res["taskId"]})
+    assert poll["status"] == "completed" and deleted == ["chk-s-lifetime"]

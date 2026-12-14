@@ -133,6 +133,8 @@ Set `alarm_email` to receive them by email; [Security model](security.md) lists 
 
 **The agent says its background processes stopped.** The instance was stopped after an idle hour and restarted. Files are intact; processes are not. Restart them.
 
+**A run failed with `RuntimeTerminated` and a `lifetime-continuation` check job woke its conversation.** The run reached the agent session's 8-hour limit and continued on a new microVM. A run with no person behind it (scheduled or message-started) does not continue; have it push work in progress and arm its own follow-up instead.
+
 **The agent reports the workspace is full.** The prune already removed caches. Ask the agent to delete clones or artifacts it no longer needs, or start a new session for unrelated work.
 
 **`SandboxTtlUpsertFailed` is non-zero.** A sandbox's deletion schedule could not be written. The run continues, but that sandbox may outlive its TTL and keep billing. Check the scheduler role in the Sandbox stack, then delete stale sessions with `DeleteCapacityProviderSession`.

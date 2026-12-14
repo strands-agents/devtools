@@ -724,19 +724,7 @@ def make_schedule_tool(
         parent_id = str(event.get(WATCH_ID_KEY) or "")
         try:
             svc = service()
-            actor, origin = requester.actor, requester.provenance
-            if parent_id:
-                parent = svc.get(job_id_for(parent_id))
-                if not parent.check or parent.check.session_id != (ctx.session_id or ""):
-                    return _result("error", "a wake-up can only re-arm a check job of its own conversation")
-                actor, origin = parent.created_by, parent.origin
-            elif actor is None or requester.origin in ("message", "scheduled") or actor.actor == TEAM_ACTOR_ID:
-                # A check job wakes its conversation as a person, never as the team.
-                return _result("error", NO_CHECK_REQUESTER)
-            elif requester.origin == "github-actions" and not actions_schedules_allowed(
-                requester, actions_schedule_repositories
-            ):
-                return _result("error", "check jobs are not open to GitHub Actions runs from this repository.")
+            actor, origin, _ = check_actor(ctx, requester, svc, actions_schedule_repositories)
             minutes = _check_minutes(when)
             state = json.loads(check_state) if check_state.strip() else {}
             if not isinstance(state, dict):
@@ -905,6 +893,7 @@ __all__ = [
     "SCHEDULE_TOOL_NAME",
     "Requester",
     "actions_schedules_allowed",
+    "check_actor",
     "expression_for",
     "make_schedule_tool",
     "requester_of",
@@ -912,6 +901,31 @@ __all__ = [
     "schedule_settings",
     "service_from_settings",
 ]
+
+
+def check_actor(
+    ctx: RuntimeContext, requester: Requester, svc: ScheduleService, actions_repositories: tuple[str, ...]
+) -> tuple[Actor, Mapping[str, str] | None, Job | None]:
+    """Who a check job armed in this run acts as, its provenance, and the check job whose wake-up
+    this run is (``None`` when a person started it).
+
+    Raises:
+        ValueError: If this run may not arm a check job.
+    """
+    event = ctx.event if isinstance(ctx.event, dict) else {}
+    parent_id = str(event.get(WATCH_ID_KEY) or "")
+    if parent_id:
+        parent = svc.get(job_id_for(parent_id))
+        if not parent.check or parent.check.session_id != (ctx.session_id or ""):
+            raise ValueError("a wake-up can only re-arm a check job of its own conversation")
+        return parent.created_by, parent.origin, parent
+    actor = requester.actor
+    if actor is None or requester.origin in ("message", "scheduled") or actor.actor == TEAM_ACTOR_ID:
+        # A check job wakes its conversation as a person, never as the team.
+        raise ValueError(NO_CHECK_REQUESTER)
+    if requester.origin == "github-actions" and not actions_schedules_allowed(requester, actions_repositories):
+        raise ValueError("check jobs are not open to GitHub Actions runs from this repository.")
+    return actor, requester.provenance, None
 
 
 NO_CHECK_REQUESTER = (

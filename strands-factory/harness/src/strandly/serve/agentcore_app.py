@@ -63,7 +63,7 @@ from strandly.ops.work_product import (
     WorkProductStore,
 )
 from strandly.otel_guard import cap_cloudwatch_log_batches
-from strandly.serve import run_receipts
+from strandly.serve import lifetime, run_receipts
 from strandly.serve.cache import session_key
 from strandly.serve.instance_init import InstanceInit, ReseedRandomnessMiddleware
 from strandly.serve.turn import cancel_session_background_tasks, run_turn
@@ -123,6 +123,7 @@ def _install_sigterm_handler() -> None:
         return
 
     def on_sigterm(signum: int, frame: Any) -> None:
+        lifetime.mark_terminating()
         _fail_in_flight_runs()
         if callable(previous):
             previous(signum, frame)
@@ -1025,6 +1026,8 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         # always record it.
         tool_errors = 0
         receipt_watch: asyncio.Task[None] | None = None
+        continuation: list[str] = []
+        lifetime_watch = asyncio.create_task(lifetime.watch(config, _ctx(payload), continuation))
         try:
             if payload.get("resultId"):
                 await run_receipts.write(config, payload, {"status": "running"})
@@ -1225,6 +1228,13 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
                 )
             await _terminal_reaction(payload, REACTION_FAILED)
         finally:
+            lifetime_watch.cancel()
+            await asyncio.wait([lifetime_watch])
+            for job_id in continuation:
+                try:
+                    await asyncio.to_thread(lifetime.disarm, config, job_id)
+                except Exception:  # noqa: BLE001 — a stray continuation is told to stop if done
+                    logger.exception("lifetime: could not delete continuation %s", job_id)
             if receipt_watch is not None:
                 receipt_watch.cancel()
                 try:
@@ -1342,6 +1352,7 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
 
     @app.entrypoint
     async def invoke(payload: dict[str, Any]) -> Any:
+        lifetime.mark_invoked()
         await instance.ensure_ready()  # per-instance state, post-snapshot (no-op once wired)
         if payload.get("action") == "poll" and payload.get("capabilities") == "runReceipts":
             return {"runReceipts": 1}
