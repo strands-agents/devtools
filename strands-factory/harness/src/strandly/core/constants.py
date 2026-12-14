@@ -82,9 +82,9 @@ SUBAGENT_SCOPABLE_TOOLS = frozenset(
     }
 )
 # Names a scope may legally CONTAIN but that the harness does not gate: they come from plugins /
-# the memory manager, which are wired independently of the tool list. Accepted (not an error) so
-# that copying a SKILL.md's `allowed-tools:` line into a role doesn't break the call; they have no
-# effect. (`subagent` is scopable above but inert for a subagent: it is withheld beyond depth 0.)
+# the memory manager, which are wired independently of the tool list, or (`web_search`) are in
+# UNSCOPED_BUILTIN_TOOLS below. Accepted (not an error) so that copying a SKILL.md's
+# `allowed-tools:` line into a role doesn't break the call; they have no effect. (`subagent` is scopable above but inert for a subagent: it is withheld beyond depth 0.)
 # Retired names, still accepted so an older role or skill that lists them keeps working; they grant
 # nothing: `think`, `todo_write`, and the memory write tools `add_memory` / `add_personal_memory`
 # (long-term memory is written only by extraction).
