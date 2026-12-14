@@ -1,0 +1,50 @@
+# pr-review-extractor
+
+Turns past PR reviews by trusted maintainers into an **AgentCore Memory** of review rules, so a review agent can pull the ones relevant to a new PR with plain filtered retrieval.
+
+```mermaid
+flowchart LR
+    A["GitHub PR history"] --> B["Trust + Stage 1 filters"]
+    B --> C["Strands Decider v2<br/>(SageMaker)"]
+    C --> D["Admission gate"]
+    D --> E["Events: PR × module,<br/>oldest first, in waves"]
+    E --> F[("AgentCore Memory<br/>standards · preferences")]
+    F --> G["Review agent<br/>filtered retrieval"]
+```
+
+1. **Trust + Stage 1:** keep trusted humans (senior / high-volume / team); drop bots, LGTMs, commands and AI-ghostwritten text. In bot-opened threads the bot comment is context only.
+2. **Strands Decider:** scores each thread and keeps durable, hand-written engineering judgment (in bot threads, only human pushback).
+3. **Admission gate:** per-tier quality bar, boosted when the comment led to a code change.
+4. **Events:** one per PR × module, sent oldest first in waves of 50 so AgentCore consolidation can merge duplicates across PRs.
+
+## What's in memory
+
+| Namespace | Holds |
+| :--- | :--- |
+| `/review-knowledge/repo:<owner>/<repo>/standards/` | `[RULE]` invariants, API contracts, bug pitfalls |
+| `/review-knowledge/repo:<owner>/<repo>/preferences/` | `[PREFER]` style/process tastes, `[WAIVER]` things not to flag |
+
+Filter keys: `module` (absent = general rule), `review_tag` (e.g. `api-bar-raiser`), `sdk_language`, `enforcement`, `trust_tier`, `review_area`.
+
+## Querying from a review agent
+
+Per touched module, query `standards` with `module = <m>`; once more with `module NOT_EXISTS` for general rules; add `review_tag = api-bar-raiser` for API changes; check drafts against `preferences` with `enforcement = review_waiver`. Take the top 5 per query with **no `min_score` floor** (scores barely separate useful from noise).
+
+## Usage
+
+```bash
+uv sync --extra dev --extra sagemaker
+C=configs/harness-sdk.yaml
+
+uv run pr-review-extractor scrape -c $C                      # GITHUB_TOKEN or `gh auth token`
+uv run pr-review-extractor score  -c $C --decider-endpoint <ENDPOINT>   # or --ephemeral-decider --sagemaker-role-arn <ARN>
+uv run pr-review-extractor setup-memory -c $C   # role: memory.memory_execution_role_arn; --dry-run to preview
+#   ...or add the strategies to an existing memory: --attach-to <MEMORY_ID>
+uv run pr-review-extractor ingest -c $C --memory-id <MEMORY_ID>
+#   rebuild in place (same memory ID; deletes only this repo's records + events): --replace
+uv run pr-review-extractor dedup  -c $C --memory-id <MEMORY_ID> --apply
+uv run pr-review-extractor query "cancellation in tool callbacks" -c $C --memory-id <MEMORY_ID> \
+  --path strands-ts/src/tools/tool-caller.ts
+```
+
+Also: `iam-policy` (execution-role template), `decider-cleanup` (delete a leftover endpoint). Tests: `uv run pytest && uv run ruff check .`

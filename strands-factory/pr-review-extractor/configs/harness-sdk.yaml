@@ -1,0 +1,66 @@
+# Config for extracting historical PR review knowledge from strands-agents/harness-SDK
+repo: strands-agents/harness-SDK
+
+scrape:
+  # Optional ISO date cutoff; scrapes all historical MERGED/CLOSED PRs by default
+  since: null
+
+trust:
+  # Discrete buckets: senior (1.00) / high_volume (0.78) / team (0.65)
+  senior_engineers:
+    - clareliguori    # Clare Liguori
+    - ferdingler      # Fernando Dingler
+    - zastrowm        # Mackenzie Zastrow
+    - unshure         # Nick Clegg
+    - pgrayy          # Patrick Gray
+    - arronbailiss    # Arron Bailiss
+    - mkmeral         # Murat Kaan Meral
+  exclude_users:
+    - strandly-the-agent
+    - strands-agent
+    - agent-of-mkmeral
+    - arielnabavian     # Automated [arielnabavian-ai] / ops-week AI review account
+  extra_bot_patterns:
+    - "^strands-.*bot$"
+
+decider:
+  # Strands Decider v2 on SageMaker. Pass --decider-endpoint <name> to reuse a running endpoint;
+  # otherwise an ephemeral one is deployed and deleted after the run. --no-decider = heuristics only.
+  enabled: true
+  region: us-east-1
+
+memory:
+  memory_name: strands_harness_sdk_pr_reviews
+  region: us-east-1
+  strategy_mode: custom
+  memory_execution_role_arn: null
+  repo_languages:
+    - python
+    - typescript
+    - rust
+  # Deterministic `module` key: strip these layout roots, then take the first directory.
+  # Python + TS trees and the mid-history src/ -> strands-py/ move map to one package name.
+  module_path_roots:
+    - "strands-py/src/strands/"
+    - "strands-py/tests/strands/"
+    - "strands-py/tests_integ/"
+    - "strands-py/tests/"
+    - "src/strands/"
+    - "tests/strands/"
+    - "tests_integ/"
+    - "tests/"
+    - "strands-ts/src/"
+    - "strands-ts/test/"
+    - "strands-ts/tests/"
+    - "harness-py/src/"
+    - "site/src/content/docs/"
+    - "site/src/"
+  priority_labels:
+    api-bar-raiser:
+      - "api/needs-review"
+      - "api/review-complete"
+      - "breaking change"
+  domain_context: >
+    Pull request code reviews for strands-agents/harness-SDK covering SDK API ergonomics,
+    agent/tool lifecycle invariants, async/streaming correctness, error handling, typing,
+    backwards compatibility, and test rigor.
