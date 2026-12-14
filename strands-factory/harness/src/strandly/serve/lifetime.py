@@ -6,7 +6,8 @@ still going :data:`ARM_BEFORE_SECONDS` before the limit arms a check job for its
 whose check fires shortly after the limit. A wake-up is refused while the session is busy, so it
 reaches the next instance, which resumes from the session snapshot (saved after every message).
 A run that ends on its own deletes its job, so only a run the limit actually cut off continues.
-A continuation's own continuation counts down the job's wake-ups (:data:`MAX_CONTINUATIONS`).
+Like any check job armed from a wake-up, a continuation is bounded by the job that woke its run,
+so a chain gets at most :data:`MAX_CONTINUATIONS` and never outlives the first job.
 """
 
 from __future__ import annotations
@@ -18,10 +19,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from strandly.core.constants import AGENT_MAX_LIFETIME_SECONDS
+from strandly.ops.schedules.model import LIFETIME_CHECK_NAME, parse_iso
 
 logger = logging.getLogger(__name__)
 
-LIFETIME_CHECK_NAME = "lifetime-continuation"
 #: How long before the limit a run still going arms its continuation.
 ARM_BEFORE_SECONDS = 15 * 60
 #: How long after the limit the check fires: the old instance is gone by then.
@@ -53,19 +54,11 @@ def deadline() -> float | None:
     return None if _first_invoke is None else _first_invoke + AGENT_MAX_LIFETIME_SECONDS
 
 
-def continuation_code(fire_at: datetime, number: int) -> str:
-    """The check: wait until ``fire_at``, then wake the conversation once."""
-    summary = (
-        "The previous run in this conversation was still working when the agent runtime reached "
-        f"its {AGENT_MAX_LIFETIME_SECONDS // 3600}-hour session limit, so it was cut off. This is "
-        f"automatic continuation {number} of at most {MAX_CONTINUATIONS}. Continue where the "
-        "conversation left off. The last tool call's result may be missing, and a long sandbox "
-        "command may have kept running or finished, so check the sandbox, the branch and the "
-        "GitHub thread before repeating anything; never repeat a comment, push or other write "
-        "that already landed. If the work was already done, end the turn without posting."
-    )
+def continuation_code(fire_at: datetime) -> str:
+    """The check: wait until ``fire_at``, then wake the conversation once (its prompt is
+    ``LIFETIME_WAKE_PROMPT``)."""
     at = fire_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return f"None if now() < {at!r} else {{'fire': True, 'done': True, 'summary': {summary!r}}}"
+    return f"None if now() < {at!r} else {{'fire': True, 'done': True, 'summary': 'session limit'}}"
 
 
 def arm(config: Any, ctx: Any, *, now: datetime | None = None) -> str | None:
@@ -94,27 +87,29 @@ def arm(config: Any, ctx: Any, *, now: datetime | None = None) -> str | None:
     except (ValueError, LookupError) as e:
         logger.info("lifetime: no continuation for session %s: %s", ctx.session_id, e)
         return None
-    # Only a continuation's own job bounds the chain: another check job's wake-up starts a new one.
-    chained = parent if parent is not None and parent.name == LIFETIME_CHECK_NAME else None
-    left = chained.check.max_fires - chained.check.fires if chained and chained.check else MAX_CONTINUATIONS
-    if left < 1:
-        logger.info("lifetime: session %s used all %d continuations", ctx.session_id, MAX_CONTINUATIONS)
-        return None
-    number = MAX_CONTINUATIONS - left + 1
     fire_at = datetime.fromtimestamp(end + FIRE_AFTER_SECONDS, timezone.utc)
+    number = 1
+    if parent is not None and parent.check is not None:
+        left = min(MAX_CONTINUATIONS, parent.check.max_fires - parent.check.fires)
+        if left < 1 or parse_iso(str(parent.expires_at)) <= fire_at:
+            logger.warning("lifetime: session %s has no continuation left", ctx.session_id)
+            return None
+        if parent.name == LIFETIME_CHECK_NAME:
+            number = int(parent.check.state.get("continuation", 0)) + 1
     request = CheckRequest(
         name=LIFETIME_CHECK_NAME,
-        code=continuation_code(fire_at, number),
+        code=continuation_code(fire_at),
         session_id=ctx.session_id,
         context=resume_context(ctx.event),
         every_minutes=CHECK_EVERY_MINUTES,
         expires_at=now + CHAIN_LIFETIME,
-        max_fires=MAX_CONTINUATIONS,
+        max_fires=MAX_CONTINUATIONS - number + 1,
+        state={"continuation": number, "of": MAX_CONTINUATIONS},
     )
     try:
-        job = svc.create_check(request, actor, origin=origin, parent_id=chained.id if chained else "")
+        job = svc.create_check(request, actor, origin=origin, parent_id=parent.id if parent else "")
     except ValueError as e:  # the service's ValidationError: the chain is spent, too many checks
-        logger.info("lifetime: no continuation for session %s: %s", ctx.session_id, e)
+        logger.warning("lifetime: no continuation for session %s: %s", ctx.session_id, e)
         return None
     logger.warning("lifetime: armed %s to continue session %s at %s", job.id, ctx.session_id, fire_at)
     return job.id
@@ -139,7 +134,7 @@ async def watch(config: Any, ctx: Any, armed: list[str]) -> None:
     await asyncio.sleep(max(0.0, end - ARM_BEFORE_SECONDS - time.time()))
     arming = asyncio.ensure_future(asyncio.to_thread(arm, config, ctx))
     try:
-        await asyncio.shield(arming)
+        await asyncio.wait([arming])
     except asyncio.CancelledError:
         # The run ended while arming: finish, so its ``finally`` can delete what was armed.
         await asyncio.wait([arming])

@@ -2549,6 +2549,7 @@ async def test_sigterm_marks_an_in_flight_run_failed_and_still_shuts_down(monkey
         assert kw["session_id"] == "s-sigterm" and kw["prompt"] == "task"
         assert kw["only_if_running"] is True  # never overwrites a run that just finished
         assert shutdowns == [signal.SIGTERM]  # uvicorn's own handler still runs
+        assert ac.lifetime._terminating  # the run's continuation, if any, outlives it
         signal.raise_signal(signal.SIGTERM)
         assert len(fails) == 1  # once per run
         release.set()

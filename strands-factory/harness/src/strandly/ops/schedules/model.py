@@ -69,6 +69,19 @@ CHECK_UNDELIVERED = "undelivered"
 #: A check job's schedule keeps firing this long past its expiry, only to deliver a wake-up the
 #: session was too busy to take (or the one ``expired`` wake-up); Scheduler then deletes it.
 CHECK_DELIVERY_GRACE = timedelta(days=1)
+#: The check job the harness arms to continue a run cut off by the session's maximum lifetime
+#: (``strandly.serve.lifetime``); its wake-up gets its own prompt.
+LIFETIME_CHECK_NAME = "lifetime-continuation"
+LIFETIME_WAKE_PROMPT = (
+    "CONTINUATION {number} of at most {limit}: the previous run in this conversation was still "
+    "working when the agent runtime reached its session time limit, so it was cut off. No person "
+    "sent this; the harness did, for the requester. If a person wrote here after the cut-off, "
+    "follow that instead. Otherwise continue where the conversation left off. The last tool call's "
+    "result may be missing and a long sandbox command may have kept running or finished, so check "
+    "the sandbox, the branch and the GitHub thread before repeating anything, and never repeat a "
+    "comment, push or other write that already landed. If the work was already done, end the turn "
+    "without posting."
+)
 
 # Fields a revision snapshots (the job's definition, not its runtime state).
 DEFINITION_FIELDS = (
@@ -238,6 +251,9 @@ class CheckSpec:
     def wake_prompt(self, job_id: str, name: str, expires_at: str | None) -> str:
         """The prompt of the wake-up in ``pending``; the summary is fenced by a random boundary."""
         pending = self.pending or {}
+        if name == LIFETIME_CHECK_NAME and pending.get("reason", "fired") == "fired":
+            number = int(self.state.get("continuation", 1))
+            return LIFETIME_WAKE_PROMPT.format(number=number, limit=self.state.get("of", number))
         fence = f"CHECK-OUTPUT-{secrets.token_hex(8)}"
         lines = [
             f"WAKE-UP from check job `{name}` ({job_id}): {pending.get('reason', 'fired')}.",

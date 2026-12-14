@@ -1,6 +1,6 @@
 """The lifetime continuation: a run the agent session's 8-hour limit cuts off arms a check job
-that wakes its conversation on the next microVM, at most twice in a row, and a run that ends on
-its own deletes it."""
+that wakes its conversation on the next microVM, bounded like any check job armed from a wake-up,
+and a run that ends on its own deletes it."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from strandly.core.context import (
 )
 from strandly.ops.schedules import dispatch
 from strandly.ops.schedules.dispatch import RunOutcome
+from strandly.ops.schedules.model import iso
 from strandly.ops.schedules.service import ScheduleService
 from strandly.ops.schedules.store import JobStore
 from strandly.ops.schedules.timer import JobTimer, TimerSettings
@@ -82,11 +83,19 @@ def _check(code: str, at: datetime) -> Any:
 
 def test_the_check_waits_until_after_the_limit_then_wakes_once():
     fire_at = NOW + timedelta(minutes=12)
-    code = lifetime.continuation_code(fire_at, 1)
+    code = lifetime.continuation_code(fire_at)
     assert _check(code, fire_at - timedelta(seconds=1)).fire is False
     woke = _check(code, fire_at)
     assert woke.fire and woke.done and woke.error is None
-    assert "continuation 1 of at most 2" in woke.summary and "never repeat" in woke.summary
+
+
+def test_the_wake_up_is_the_harness_continuation_prompt(env):
+    job = env.service.get(lifetime.arm(FakeConfig(), _ctx(), now=NOW))
+    prompt = job.check.with_changes(pending={"reason": "fired", "summary": "x"}).wake_prompt(
+        job.id, job.name, job.expires_at
+    )
+    assert prompt.startswith("CONTINUATION 1 of at most 2:") and "never repeat" in prompt
+    assert "follow that instead" in prompt and "you armed" not in prompt and "x" not in prompt.split()
 
 
 def test_a_person_run_near_the_limit_arms_a_continuation_after_it(env):
@@ -95,6 +104,7 @@ def test_a_person_run_near_the_limit_arms_a_continuation_after_it(env):
     assert job.name == lifetime.LIFETIME_CHECK_NAME and job.expression == "rate(2 minutes)"
     assert job.created_by.actor == "slack:U1" and job.check.session_id == SID
     assert job.check.context == SLACK and job.check.max_fires == lifetime.MAX_CONTINUATIONS
+    assert job.check.state == {"continuation": 1, "of": 2}
     fire_at = datetime.fromtimestamp(STARTED + AGENT_MAX_LIFETIME_SECONDS + 120, UTC)
     assert _check(job.check.code, fire_at - timedelta(seconds=1)).fire is False
     assert _check(job.check.code, fire_at).fire
@@ -128,7 +138,7 @@ def test_continuations_chain_at_most_twice(env):
     second = lifetime.arm(FakeConfig(), _fire_and_wake(env, first), now=NOW)
     job = env.service.get(second)
     assert job.check.max_fires == 1 and job.created_by.actor == "slack:U1"
-    assert "continuation 2 of at most 2" in _check(job.check.code, NOW + timedelta(days=1)).summary
+    assert job.check.state == {"continuation": 2, "of": 2}
     assert lifetime.arm(FakeConfig(), _fire_and_wake(env, second), now=NOW) is None
 
 
@@ -140,17 +150,26 @@ def _fire_and_wake(env: Env, job_id: str) -> RuntimeContext:
     return _ctx(**{WATCH_ID_KEY: job_id, "triggerId": f"watch:{job_id}:1"})
 
 
-def test_another_check_jobs_wake_up_starts_a_new_chain_as_its_requester(env):
+def test_another_check_jobs_wake_up_bounds_the_continuation_as_its_parent(env):
     from strandly.ops.schedules.checks import CheckRequest
     from strandly.ops.schedules.model import Actor
 
     alice = Actor("slack:U1", "agent", "slack")
-    ci = env.service.create_check(
-        CheckRequest(name="PR 7", code="None", session_id=SID, context=SLACK, max_fires=1), alice
-    )
-    job_id = lifetime.arm(FakeConfig(), _fire_and_wake(env, ci.id), now=NOW)
-    job = env.service.get(job_id)
-    assert job.check.max_fires == lifetime.MAX_CONTINUATIONS and job.created_by == alice
+
+    def ci(max_fires: int, parent: str = "", minutes: int = 48 * 60) -> str:
+        request = CheckRequest(name="PR 7", code="None", session_id=SID, context=SLACK, max_fires=max_fires,
+                               expires_at=NOW + timedelta(minutes=minutes))
+        return env.service.create_check(request, alice, parent_id=parent).id
+
+    roomy = lifetime.arm(FakeConfig(), _fire_and_wake(env, ci(5)), now=NOW)
+    job = env.service.get(roomy)
+    assert job.check.max_fires == 2 and job.created_by == alice and job.expires_at <= iso(NOW + timedelta(hours=48))
+    assert lifetime.arm(FakeConfig(), _fire_and_wake(env, ci(1)), now=NOW) is None  # spent
+    assert lifetime.arm(FakeConfig(), _fire_and_wake(env, ci(5, minutes=5)), now=NOW) is None  # expires first
+    # A continuation's run arming a CI check cannot restart the chain through it.
+    first = lifetime.arm(FakeConfig(), _ctx(), now=NOW)
+    _fire_and_wake(env, first)
+    assert lifetime.arm(FakeConfig(), _fire_and_wake(env, ci(5, parent=first)), now=NOW) is None
 
 
 def test_disarm_deletes_the_job_unless_the_process_is_shutting_down(env):
