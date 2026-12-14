@@ -156,6 +156,9 @@ SESSION_STORE_PREFIXES = ("session", "context")
 SESSION_UPLOADS_PREFIX = "uploads"
 # Amazon Transcribe's transcript of an audio upload, next to it. Mirrors strandly.core.uploads.TRANSCRIPT_NAME.
 TRANSCRIPT_NAME = "transcript.json"
+# Amazon Transcribe checks it may write the output location before a job starts: it puts this object
+# next to the output key with the caller's credentials, and refuses the job when that write fails.
+TRANSCRIBE_WRITE_CHECK_NAME = ".write_access_check_file.temp"
 # Idle expiration of a session's SNAPSHOT (``session/<surface>-…``, rewritten on every message, so
 # S3's age-since-last-write is the session's idle time), in days, by session-id surface; "*" is the
 # default (GitHub ``gh-…`` threads get revisited weeks later). Surfaces are the id builders' prefixes
@@ -613,7 +616,8 @@ def transcription_statements(
     Transcribe reads the upload and writes ``uploads/<session>/<upload>/transcript.json`` with the
     caller's credentials: the runtime already reads ``uploads/`` and uses the session key via S3
     (:func:`session_upload_statements`, :func:`session_store_statements`), so this adds PutObject
-    on transcripts only. ``StartTranscriptionJob`` has no resource type, so it is conditioned on
+    on transcripts and on :data:`TRANSCRIBE_WRITE_CHECK_NAME`, which Transcribe writes first to check
+    it may write there. An upload name can't start with ``.``, so no upload has either name's key. ``StartTranscriptionJob`` has no resource type, so it is conditioned on
     the output location and a KMS key of this account; Transcribe needs DescribeKey, Encrypt and
     GenerateDataKey on that key, granted on the session key via Transcribe only.
     ``GetTranscriptionJob`` and ``DeleteTranscriptionJob`` (a failed job is deleted so its upload
@@ -626,7 +630,12 @@ def transcription_statements(
         iam.PolicyStatement(
             sid="TranscriptsWrite",
             actions=["s3:PutObject"],
-            resources=[f"arn:aws:s3:::{bucket}/{transcripts}"],
+            # The transcript, and the object Transcribe's pre-flight write check puts next to it
+            # (without it, StartTranscriptionJob fails with "you don't have write permission").
+            resources=[
+                f"arn:aws:s3:::{bucket}/{transcripts}",
+                f"arn:aws:s3:::{bucket}/{SESSION_UPLOADS_PREFIX}/*/{TRANSCRIBE_WRITE_CHECK_NAME}",
+            ],
         ),
         iam.PolicyStatement(
             sid="TranscribeStart",

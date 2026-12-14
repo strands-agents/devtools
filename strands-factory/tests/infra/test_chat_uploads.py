@@ -113,7 +113,8 @@ def test_the_runtime_may_only_read_uploads_and_write_their_transcripts():
     assert uploads == [{"Action": "s3:GetObject", "Effect": "Allow", "Sid": "SessionUploadsRead",
                         "Resource": f"arn:aws:s3:::{_BUCKET}/uploads/*"},
                        {"Action": "s3:PutObject", "Effect": "Allow", "Sid": "TranscriptsWrite",
-                        "Resource": f"arn:aws:s3:::{_BUCKET}/uploads/*/transcript.json"}]
+                        "Resource": [f"arn:aws:s3:::{_BUCKET}/uploads/*/transcript.json",
+                                     f"arn:aws:s3:::{_BUCKET}/uploads/*/.write_access_check_file.temp"]}]
 
 
 def test_the_runtime_may_use_the_session_key_via_s3_and_transcribe_only():
