@@ -63,7 +63,7 @@ from strandly.ops.work_product import (
     WorkProductStore,
 )
 from strandly.otel_guard import cap_cloudwatch_log_batches
-from strandly.serve import run_receipts
+from strandly.serve import lifetime, run_receipts
 from strandly.serve.cache import session_key
 from strandly.serve.instance_init import InstanceInit, ReseedRandomnessMiddleware
 from strandly.serve.turn import cancel_session_background_tasks, run_turn
@@ -123,6 +123,7 @@ def _install_sigterm_handler() -> None:
         return
 
     def on_sigterm(signum: int, frame: Any) -> None:
+        lifetime.mark_terminating()
         _fail_in_flight_runs()
         if callable(previous):
             previous(signum, frame)
@@ -1025,6 +1026,10 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         # always record it.
         tool_errors = 0
         receipt_watch: asyncio.Task[None] | None = None
+        continuation: list[str] = []
+        lifetime_watch = asyncio.create_task(lifetime.watch(config, _ctx(payload), continuation))
+        if lifetime.claim_first_run():
+            await _disarm_session(payload, stopped=False)
         try:
             if payload.get("resultId"):
                 await run_receipts.write(config, payload, {"status": "running"})
@@ -1225,6 +1230,14 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
                 )
             await _terminal_reaction(payload, REACTION_FAILED)
         finally:
+            lifetime_watch.cancel()
+            await asyncio.wait([lifetime_watch])
+            for job_id in continuation:
+                try:
+                    await asyncio.to_thread(lifetime.disarm, config, job_id)
+                except Exception:  # noqa: BLE001 — a stray continuation is told to stop if done
+                    logger.exception("lifetime: could not delete continuation %s", job_id)
+                    metrics.emit({metrics.LIFETIME_CONTINUATION_FAILURES: 1}, surface=metrics.SURFACE_AGENTCORE)
             if receipt_watch is not None:
                 receipt_watch.cancel()
                 try:
@@ -1315,6 +1328,12 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         task.add_done_callback(background.discard)
         return task_id
 
+    async def _disarm_session(payload: dict[str, Any], *, stopped: bool) -> None:
+        try:
+            await asyncio.to_thread(lifetime.disarm_session, config, _ctx(payload), stopped=stopped)
+        except Exception:  # noqa: BLE001 — the continuation tells the agent to follow newer messages
+            logger.exception("lifetime: could not delete the session's waiting continuation")
+
     async def _cancel_session(payload: dict[str, Any]) -> dict[str, Any]:
         """``{"action": "cancel"}`` (Stop) — stop the session's run in flight, starting nothing.
 
@@ -1325,6 +1344,9 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         key = session_key(_ctx(payload))
         if not key:
             return {"status": "error", "error": "cancel requires a 'sessionId'"}
+        # A Stop after the limit cut a run off reaches a new instance: the run is gone, its
+        # continuation is not.
+        await _disarm_session(payload, stopped=True)
         run = active.get(key)
         if run is None:
             cancelled = await cancel_session_background_tasks(key)
@@ -1342,6 +1364,7 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
 
     @app.entrypoint
     async def invoke(payload: dict[str, Any]) -> Any:
+        lifetime.mark_invoked()
         await instance.ensure_ready()  # per-instance state, post-snapshot (no-op once wired)
         if payload.get("action") == "poll" and payload.get("capabilities") == "runReceipts":
             return {"runReceipts": 1}

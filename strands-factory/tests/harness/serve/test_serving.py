@@ -2524,6 +2524,7 @@ async def test_sigterm_marks_an_in_flight_run_failed_and_still_shuts_down(monkey
             fails.append((a, kw))
 
     monkeypatch.setattr(ac, "RunLedger", FakeLedger)
+    monkeypatch.setattr(ac.lifetime, "_terminating", False)  # the handler sets it for good
     release = asyncio.Event()
 
     def fake_run_turn(config, user_input, ctx, **_):
@@ -2548,11 +2549,12 @@ async def test_sigterm_marks_an_in_flight_run_failed_and_still_shuts_down(monkey
         assert kw["session_id"] == "s-sigterm" and kw["prompt"] == "task"
         assert kw["only_if_running"] is True  # never overwrites a run that just finished
         assert shutdowns == [signal.SIGTERM]  # uvicorn's own handler still runs
+        assert ac.lifetime._terminating  # the run's continuation, if any, outlives it
         signal.raise_signal(signal.SIGTERM)
         assert len(fails) == 1  # once per run
         release.set()
-        await _drain_background()
-        assert len(finishes) == 1 and ac._IN_FLIGHT_RUNS == {}
+        await _wait_for(lambda: len(finishes) == 1, what="the run's finish")
+        assert ac._IN_FLIGHT_RUNS == {}
     finally:
         release.set()
         signal.signal(signal.SIGTERM, original)
@@ -2744,3 +2746,62 @@ def test_a_poll_stays_json_after_the_agent_reads_an_attached_image(monkeypatch, 
     assert poll["status"] == "completed"
     result = next(e for e in poll["events"] if e["kind"] == "tool_result")
     assert result["data"]["content"] == [{"text": "[image]"}]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["completed", "failed", "stopped", "superseded"])
+async def test_a_run_that_ends_on_its_own_deletes_its_lifetime_continuation(monkeypatch, ending):
+    pytest.importorskip("bedrock_agentcore")
+    import strandly.serve.agentcore_app as ac
+    from strandly.core.events import HarnessEvent
+
+    monkeypatch.delenv("GITHUB_CONTEXT", raising=False)
+    deleted: list[str] = []
+    swept: list[bool] = []
+
+    async def armed_at_once(config, ctx, armed):
+        armed.append(f"chk-{ctx.event['prompt']}")
+
+    monkeypatch.setattr(ac.lifetime, "watch", armed_at_once)
+    monkeypatch.setattr(ac.lifetime, "disarm", lambda config, job_id: deleted.append(job_id))
+    monkeypatch.setattr(ac.lifetime, "disarm_session", lambda config, ctx, stopped: swept.append(stopped))
+    monkeypatch.setattr(ac.lifetime, "_first_run_claimed", False)
+
+    def fake_run_turn(config, user_input, ctx, *, cancel_signal=None, **_):
+        async def gen():
+            await asyncio.sleep(0)  # the watch starts: a run that ends before it arms nothing
+            if ending == "failed":
+                raise RuntimeError("boom")
+            if user_input == "first" and ending in ("stopped", "superseded"):
+                while not cancel_signal.is_set():  # a threading.Event
+                    await asyncio.sleep(0.01)
+                yield HarnessEvent(kind="done", data={"usage": {}, "stop_reason": "cancelled"})
+                return
+            yield HarnessEvent(kind="done", data={"usage": {}, "stop_reason": "end_turn"})
+
+        return gen()
+
+    monkeypatch.setattr(ac, "run_turn", fake_run_turn)
+    invoke = ac.build_app(Config(values={})).handlers["main"]
+    await invoke({"prompt": "first", "sessionId": "s-lifetime"})
+    await _drain_background()
+    if ending == "stopped":
+        assert (await invoke({"action": "cancel", "sessionId": "s-lifetime"}))["status"] == "cancelled"
+    if ending == "superseded":
+        await invoke({"prompt": "second", "sessionId": "s-lifetime"})
+    want = ["chk-first", "chk-second"] if ending == "superseded" else ["chk-first"]
+    await _wait_for(lambda: sorted(deleted) == want, what=f"deleting {want}, got {deleted}")
+    # The instance's first run, and a Stop, clear a continuation an earlier instance left.
+    assert swept == ([False, True] if ending == "stopped" else [False])
+
+
+@pytest.mark.asyncio
+async def test_a_stop_with_no_run_left_deletes_the_sessions_continuation(monkeypatch):
+    pytest.importorskip("bedrock_agentcore")
+    import strandly.serve.agentcore_app as ac
+
+    swept: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        ac.lifetime, "disarm_session", lambda config, ctx, stopped: swept.append((ctx.session_id, stopped))
+    )
+    invoke = ac.build_app(Config(values={})).handlers["main"]
+    assert (await invoke({"action": "cancel", "sessionId": "s-cut-off"}))["status"] == "idle"
+    assert swept == [("s-cut-off", True)]

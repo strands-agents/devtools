@@ -36,6 +36,7 @@ from strandly.ops.schedules.model import (
     CHECK_ID_PREFIX,
     CHECK_UNDELIVERED,
     KIND_RECURRING,
+    LIFETIME_CHECK_NAME,
     STATUS_ACTIVE,
     SURFACE_SYSTEM,
     SYNC_PENDING,
@@ -238,7 +239,8 @@ def fire_check(
         return _delivered(job, check, store, drop_schedule, count, now, maybe=True)
     if check.pending is None:
         expires = parse_iso(str(job.expires_at))
-        if now >= expires + CHECK_DELIVERY_GRACE:
+        # A lifetime continuation that never fired is stale: it ends quietly, waking nobody.
+        if now >= expires + CHECK_DELIVERY_GRACE or (now >= expires and job.name == LIFETIME_CHECK_NAME):
             return _finish(job, check, CHECK_EXPIRED, store, drop_schedule, now)
         if now >= expires:
             last = (check.last_check or {}).get("detail") or "no check ran"

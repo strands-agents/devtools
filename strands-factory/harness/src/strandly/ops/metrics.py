@@ -92,6 +92,10 @@ REAPED_RUNS = "ReapedRuns"  # orphaned running rows the stuck-run reaper closed 
 # The sandbox sessions' sliding TTL (sandbox/ttl.py): one EventBridge Scheduler upsert per used
 # session per hour (throttled per process). A failed upsert never fails the wake, so the failure counter is
 # the only signal that a session (= a retained 40 GiB EBS volume) may outlive its TTL.
+# Lifetime continuations (serve/lifetime.py): armed, and ones that could not be armed (a check
+# cap, a service failure) or deleted after their run ended (it may wake a finished run).
+LIFETIME_CONTINUATIONS = "LifetimeContinuations"
+LIFETIME_CONTINUATION_FAILURES = "LifetimeContinuationFailures"
 SANDBOX_TTL_UPSERTS = "SandboxTtlUpserts"
 SANDBOX_TTL_UPSERT_FAILED = "SandboxTtlUpsertFailed"
 # The TTL is off on a runtime sandbox: 1-2 of its 3 deploy values set (or none). Once per process
