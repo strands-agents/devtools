@@ -5,8 +5,9 @@ role, so an ingress authorizes and introduces a caller in one lookup. A row may 
 portal user (its Cognito ``sub``), which is how the dashboard API knows who a signed-in caller is.
 The agent runtime has no grant on the table; the ingress Lambdas read it and operators write it.
 Authorization is fail-closed: no table, an error, a malformed row or an ambiguous identity all mean
-"unknown", and the directory only ever adds to the legacy secret allow-lists. Lookups are cached per
-container for a short TTL, hits and misses but never errors. See docs/deploy.md.
+"unknown". It is the access list: Slack admits only enabled rows (plus allow-listed channels), and
+GitHub also admits allowed-org members. Lookups are cached per container for a short TTL, hits and
+misses but never errors. See docs/deploy.md.
 """
 
 from __future__ import annotations
@@ -161,7 +162,7 @@ class PeopleDirectory:
 
     ``client`` is a low-level boto3 DynamoDB client (injected, so tests stay AWS-free); ``table``
     is the table name or ``None``. With either missing the directory is **disabled**: every lookup
-    is ``None`` and nothing is queried — the ingress then falls back to its legacy secret list.
+    is ``None`` and nothing is queried, so nobody is admitted through it.
     """
 
     def __init__(self, client: Any | None, table: str | None) -> None:
@@ -210,8 +211,9 @@ class PeopleDirectory:
     def introduces(self, person: Person | None) -> Person | None:
         """``person`` if the prompt may vouch for them, else ``None``.
 
-        A disabled row is the operator saying "this person is no longer one of us": even when a
-        legacy secret list still lets them in, the agent must not be told they are a maintainer.
+        A disabled row is the operator saying "this person is no longer one of us": even when
+        another grant (e.g. GitHub org membership) still lets them in, the agent must not be told they
+        are a maintainer.
         """
         return person if self.authorizes(person) else None
 

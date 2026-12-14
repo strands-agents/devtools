@@ -41,8 +41,8 @@ _MIRRORED = {
     "WORK_PRODUCT_STATUS_GSI": constants.WORK_PRODUCT_STATUS_GSI_NAME,
     "WORK_PRODUCT_SESSION_GSI": constants.WORK_PRODUCT_SESSION_GSI_NAME,
     # The people directory's sparse GSIs: ops/people.py queries them by these names, the CDK
-    # DataStack creates them — a drift here silently makes every lookup a miss, i.e. locks everyone
-    # who isn't in the legacy secret list out.
+    # DataStack creates them — a drift here silently makes every lookup a miss, i.e. locks out
+    # everyone but allowed-org members and allow-listed-channel members.
     "PEOPLE_GITHUB_GSI": constants.PEOPLE_GITHUB_GSI_NAME,
     "PEOPLE_SLACK_GSI": constants.PEOPLE_SLACK_GSI_NAME,
     "PEOPLE_COGNITO_GSI": constants.PEOPLE_COGNITO_GSI_NAME,

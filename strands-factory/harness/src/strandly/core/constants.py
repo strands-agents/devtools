@@ -164,8 +164,8 @@ TRANSCRIPT_MAX_MESSAGES = 2_000
 RUNTIME_SESSION_ID_MIN_LEN = 33
 
 # Default GitHub orgs whose members may INVOKE strandly via an @mention (the org-membership invoke
-# gate, in addition to the static STRANDLY_MENTION_ALLOWED_AUTHORS list). Overridable per deployment
-# via STRANDLY_MENTION_ALLOWED_ORGS. NOTE: this is intentionally DISTINCT from STRANDS_ORG_OWNERS —
+# gate, in addition to the people directory). Overridable per deployment via
+# STRANDLY_MENTION_ALLOWED_ORGS. NOTE: this is intentionally DISTINCT from STRANDS_ORG_OWNERS —
 # these are orgs you can be a *member of* (who may invoke), not owners you may *write to*.
 STRANDS_ORGS: tuple[str, ...] = ()
 

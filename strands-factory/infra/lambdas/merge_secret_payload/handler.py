@@ -2,7 +2,7 @@
 
 Backs ``BackendStack``'s ``MergeSecretPayload`` custom resource. Never replaces the secret's
 current value — reads it, overlays the CDK-derived keys on top, writes it back. Any key a human
-added directly (``STRANDLY_GITHUB_TOKEN``, ``STRANDLY_MENTION_ALLOWED_AUTHORS``, …) is therefore
+added directly (``STRANDLY_GITHUB_TOKEN``, ``STRANDLY_NOTIFICATIONS_TOKEN``, …) is therefore
 never at risk from a Backend stack deploy, no matter how many times it redeploys.
 """
 

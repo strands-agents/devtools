@@ -17,6 +17,7 @@ import pytest
 
 from strandly.core.context import RuntimeContext
 from strandly.memory.scopes import TEAM_ACTOR, personal_actor
+from strandly.ops import people
 from strandly.ops.lambdas.slack_ingress import handler as ingress
 from strandly.ops.lambdas.slack_ingress import profiles, thread_context
 from strandly.ops.lambdas.slack_ingress.sessions import (
@@ -27,7 +28,12 @@ from strandly.ops.lambdas.slack_ingress.sessions import (
 NOW = datetime(2026, 7, 21, 12, 0, 0, tzinfo=timezone.utc)
 SECRET = "8f742231b10e8888abcd99yyyzzz85a5"
 BOT_TOKEN = "xoxb-test-token"
-SECRETS = {"bot_token": BOT_TOKEN, "signing_secret": SECRET, "allowed_users": "U111,U222"}
+SECRETS = {"bot_token": BOT_TOKEN, "signing_secret": SECRET}
+PEOPLE_TABLE = "strandly-dev-people"
+# The usual test senders, admitted through the people directory (the only DM allow-list).
+DEFAULT_PEOPLE = (
+    {"person_id": {"S": "u111"}, "slack_user_id": {"S": "U111"}},
+)
 
 
 def _sign(body: str, ts: str, secret: str = SECRET) -> str:
@@ -73,10 +79,22 @@ def _request(payload: dict[str, Any], *, ts: str | None = None, signature: str |
 
 
 class FakeDdb:
-    """Minimal DynamoDB double for the shared dedup module (same as the poller tests' approach)."""
+    """Minimal DynamoDB double for the shared dedup module plus a people table answering GSI Queries
+    (``DEFAULT_PEOPLE`` unless rows are given)."""
 
-    def __init__(self) -> None:
+    def __init__(self, *people_items: dict[str, Any], fail: Exception | None = None) -> None:
         self.items: dict[str, str] = {}
+        self.people_items = list(people_items or DEFAULT_PEOPLE)
+        self.fail = fail
+        self.queries: list[dict[str, Any]] = []
+
+    def query(self, **kw: Any) -> dict[str, Any]:
+        self.queries.append(kw)
+        if self.fail is not None:
+            raise self.fail
+        attr = kw["ExpressionAttributeNames"]["#k"]
+        value = kw["ExpressionAttributeValues"][":v"]["S"]
+        return {"Items": [i for i in self.people_items if (i.get(attr) or {}).get("S") == value]}
 
     def get_item(self, TableName: str, Key: dict, ConsistentRead: bool = False) -> dict:
         key = Key["thread_id"]["S"]
@@ -107,12 +125,15 @@ def _env(monkeypatch):
                        "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/strandly-abc")
     monkeypatch.setenv("AWS_REGION", "us-west-2")
     monkeypatch.setenv("STRANDLY_DEDUP_TABLE", "strandly-dev-dedup")
-    monkeypatch.delenv("STRANDLY_SLACK_ALLOWED_USERS", raising=False)
+    monkeypatch.setenv(ingress.PEOPLE_TABLE_ENV, PEOPLE_TABLE)
     monkeypatch.delenv("STRANDLY_SLACK_HOME_CHANNEL_ENABLED", raising=False)
-    # Never let a test hit Secrets Manager or reuse another test's cached secret.
+    # Never let a test hit Secrets Manager or reuse another test's cached secret or person lookup.
     monkeypatch.setattr(ingress, "load_secrets", lambda **kw: dict(SECRETS))
     ingress._SECRET_CACHE["value"] = None
     ingress._SECRET_CACHE["expires"] = 0.0
+    people.reset_cache()
+    yield
+    people.reset_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -268,7 +289,7 @@ def test_non_dm_events_ignored(fake_ddb, dispatched, overrides):
 
 
 # ---------------------------------------------------------------------------
-# Step 4: authorization allow-list (silent 200 no-op; fail-closed when empty)
+# Step 4: authorization via the people directory (silent 200 no-op; fail-closed)
 # ---------------------------------------------------------------------------
 def test_unknown_user_is_silent_200_no_dispatch(fake_ddb, dispatched, reactions):
     response = ingress.lambda_handler(_request(_dm_envelope(user="U999")))
@@ -278,25 +299,34 @@ def test_unknown_user_is_silent_200_no_dispatch(fake_ddb, dispatched, reactions)
     assert fake_ddb.items == {}  # nothing recorded — no trace, no dedup row
 
 
-def test_empty_allow_list_denies_everyone(monkeypatch, fake_ddb, dispatched):
-    secrets = {"bot_token": BOT_TOKEN, "signing_secret": SECRET}  # no allowed_users key
-    monkeypatch.setattr(ingress, "load_secrets", lambda **kw: secrets)
-    response = ingress.lambda_handler(_request(_dm_envelope()))
-    assert json.loads(response["body"])["outcome"] == "unauthorized"
+LEGACY_SECRETS = {**SECRETS, "allowed_users": "U111,U555"}  # the retired key, still in old secrets
+
+
+def test_the_legacy_secret_allow_list_is_ignored(monkeypatch, fake_ddb, dispatched, reactions):
+    monkeypatch.setattr(ingress, "load_secrets", lambda **kw: dict(LEGACY_SECRETS))
+    monkeypatch.setenv("STRANDLY_SLACK_ALLOWED_USERS", "U555")
+    assert _outcome(ingress.lambda_handler(_request(_dm_envelope(user="U555")))) == "unauthorized"
+    assert dispatched == []
+    # A directory person is still admitted with the old key present.
+    assert _outcome(ingress.lambda_handler(_request(_dm_envelope(user="U111")))) == "dispatched"
+
+
+def test_a_directory_error_refuses_even_a_legacy_secret_user(monkeypatch, fake_ddb, dispatched):
+    monkeypatch.setattr(ingress, "load_secrets", lambda **kw: dict(LEGACY_SECRETS))
+    fake_ddb.fail = RuntimeError("AccessDeniedException")
+    assert _outcome(ingress.lambda_handler(_request(_dm_envelope()))) == "unauthorized"
     assert dispatched == []
 
 
-def test_allow_list_env_fallback(monkeypatch, fake_ddb, dispatched, reactions):
-    secrets = {"bot_token": BOT_TOKEN, "signing_secret": SECRET}
-    monkeypatch.setattr(ingress, "load_secrets", lambda **kw: secrets)
-    monkeypatch.setenv("STRANDLY_SLACK_ALLOWED_USERS", "U111")
-    response = ingress.lambda_handler(_request(_dm_envelope()))
-    assert json.loads(response["body"])["outcome"] == "dispatched"
-    assert len(dispatched) == 1
+def test_no_people_table_refuses_every_dm(monkeypatch, fake_ddb, dispatched):
+    monkeypatch.setattr(ingress, "load_secrets", lambda **kw: dict(LEGACY_SECRETS))
+    monkeypatch.delenv(ingress.PEOPLE_TABLE_ENV)
+    assert _outcome(ingress.lambda_handler(_request(_dm_envelope()))) == "unauthorized"
+    assert dispatched == [] and fake_ddb.queries == []
 
 
-def test_allow_list_is_case_sensitive(fake_ddb, dispatched):
-    # Slack user ids are opaque, case-sensitive tokens — no case-folding grants.
+def test_slack_ids_are_case_sensitive(fake_ddb, dispatched):
+    # Slack user ids are opaque, case-sensitive tokens — the U111 row does not admit "u111".
     response = ingress.lambda_handler(_request(_dm_envelope(user="u111")))
     assert json.loads(response["body"])["outcome"] == "unauthorized"
     assert dispatched == []
@@ -325,9 +355,8 @@ def test_distinct_events_both_dispatch(fake_ddb, dispatched, reactions):
     assert len(dispatched) == 2
 
 
-def test_no_dedup_table_still_dispatches(monkeypatch, dispatched, reactions):
+def test_no_dedup_table_still_dispatches(monkeypatch, fake_ddb, dispatched, reactions):
     monkeypatch.delenv("STRANDLY_DEDUP_TABLE")
-    monkeypatch.setattr(ingress, "_dynamodb_client", lambda: None)
     response = ingress.lambda_handler(_request(_dm_envelope()))
     assert json.loads(response["body"])["outcome"] == "dispatched"
     assert len(dispatched) == 1
@@ -810,9 +839,8 @@ def test_prompt_failure_rolls_back_dedup_so_the_dm_can_re_fire(
 
 
 # ---------------------------------------------------------------------------
-# Step 4b: the people directory (ops/people.py) as an additional authorizer + identity context
+# Step 4b: the people directory (ops/people.py) as the authorizer + identity context
 # ---------------------------------------------------------------------------
-PEOPLE_TABLE = "strandly-dev-people"
 CAROL_ROW = {
     "person_id": {"S": "carol"},
     "name": {"S": "Carol Stone"},
@@ -822,38 +850,14 @@ CAROL_ROW = {
 }
 
 
-class FakeDdbWithPeople(FakeDdb):
-    """The dedup double plus a people table answering GSI Queries."""
-
-    def __init__(self, *people_items: dict[str, Any], fail: Exception | None = None) -> None:
-        super().__init__()
-        self.people_items = list(people_items)
-        self.fail = fail
-        self.queries: list[dict[str, Any]] = []
-
-    def query(self, **kw: Any) -> dict[str, Any]:
-        self.queries.append(kw)
-        if self.fail is not None:
-            raise self.fail
-        attr = kw["ExpressionAttributeNames"]["#k"]
-        value = kw["ExpressionAttributeValues"][":v"]["S"]
-        return {"Items": [i for i in self.people_items if (i.get(attr) or {}).get("S") == value]}
-
-
 @pytest.fixture
-def people_ddb(monkeypatch) -> FakeDdbWithPeople:
-    from strandly.ops import people
-
-    people.reset_cache()
-    ddb = FakeDdbWithPeople(CAROL_ROW)
+def people_ddb(monkeypatch) -> FakeDdb:
+    ddb = FakeDdb(*DEFAULT_PEOPLE, CAROL_ROW)
     monkeypatch.setattr(ingress, "_dynamodb_client", lambda: ddb)
-    monkeypatch.setenv(ingress.PEOPLE_TABLE_ENV, PEOPLE_TABLE)
-    yield ddb
-    people.reset_cache()
+    return ddb
 
 
-def test_directory_person_is_authorized_without_being_in_the_secret(people_ddb, dispatched, reactions):
-    # U0CAROL is NOT in SECRETS["allowed_users"] ("U111,U222") — the directory grants.
+def test_directory_person_is_authorized_and_introduced(people_ddb, dispatched, reactions):
     response = ingress.lambda_handler(_request(_dm_envelope(user="U0CAROL")))
     assert json.loads(response["body"])["outcome"] == "dispatched"
     (q,) = people_ddb.queries
@@ -887,26 +891,6 @@ def test_directory_error_fails_closed(people_ddb, dispatched):
     assert dispatched == []
 
 
-def test_secret_user_still_authorized_and_gets_directory_context_when_known(people_ddb, dispatched, reactions):
-    # U111 is in the secret; the directory also knows them → both authorized AND introduced.
-    people_ddb.people_items.append({"person_id": {"S": "u111"}, "name": {"S": "Alice"}, "slack_user_id": {"S": "U111"}})
-    response = ingress.lambda_handler(_request(_dm_envelope(user="U111")))
-    assert json.loads(response["body"])["outcome"] == "dispatched"
-    assert "Who they are: Alice (Slack U111)." in dispatched[0]["prompt"]
-
-
-def test_secret_user_with_a_disabled_row_is_dispatched_but_not_introduced(people_ddb, dispatched, reactions):
-    # The secret says yes; the operator disabled the row. Dispatch, but don't vouch for who they are.
-    people_ddb.people_items.append(
-        {"person_id": {"S": "u111"}, "name": {"S": "Alice"}, "role": {"S": "admin"},
-         "slack_user_id": {"S": "U111"}, "enabled": {"BOOL": False}}
-    )
-    response = ingress.lambda_handler(_request(_dm_envelope(user="U111")))
-    assert json.loads(response["body"])["outcome"] == "dispatched"
-    prompt = dispatched[0]["prompt"]
-    assert "Who they are" not in prompt and "Alice" not in prompt
-
-
 def test_directory_name_beats_the_secrets_user_names_map(people_ddb, dispatched, reactions, monkeypatch):
     # Both know U0CAROL; the directory is the curated source, the secret map is the legacy fallback.
     monkeypatch.setattr(
@@ -917,24 +901,12 @@ def test_directory_name_beats_the_secrets_user_names_map(people_ddb, dispatched,
     assert " from Carol Stone (U0CAROL)." in prompt and "Old Name" not in prompt
 
 
-def test_secret_user_unknown_to_the_directory_has_no_identity_line(people_ddb, dispatched, reactions):
-    response = ingress.lambda_handler(_request(_dm_envelope(user="U111")))
-    assert json.loads(response["body"])["outcome"] == "dispatched"
-    assert "Who they are" not in dispatched[0]["prompt"]
-
-
-def test_no_people_table_means_no_query_and_secret_only_authorization(fake_ddb, dispatched, monkeypatch):
-    monkeypatch.delenv(ingress.PEOPLE_TABLE_ENV, raising=False)
-    response = ingress.lambda_handler(_request(_dm_envelope(user="U0CAROL")))
-    assert json.loads(response["body"])["outcome"] == "unauthorized"
-    assert dispatched == []
-
-
 def test_dynamodb_client_is_built_when_only_the_people_table_is_configured(monkeypatch):
     import sys
     import types
 
     monkeypatch.delenv("STRANDLY_DEDUP_TABLE", raising=False)
+    monkeypatch.delenv(ingress.PEOPLE_TABLE_ENV)
     monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(client=lambda svc: f"{svc}-client"))
     assert ingress._dynamodb_client() is None
     monkeypatch.setenv(ingress.PEOPLE_TABLE_ENV, PEOPLE_TABLE)
@@ -1436,12 +1408,12 @@ def test_allowed_channel_refuses_a_row_that_does_not_admit(open_channel, people_
     assert _outcome(out) == "unauthorized" and not dispatched
 
 
-def test_allowed_channel_refuses_everyone_unlisted_while_the_directory_fails(open_channel, people_ddb, dispatched):
+def test_allowed_channel_refuses_everyone_while_the_directory_fails(open_channel, people_ddb, dispatched):
     people_ddb.fail = RuntimeError("throttled")
     out = ingress.lambda_handler(_request(_channel_envelope(channel=OPEN, user="U999")))
     assert _outcome(out) == "unauthorized" and not dispatched
     out = ingress.lambda_handler(_request(_channel_envelope("EvC002", channel=OPEN, user="U111")))
-    assert _outcome(out) == "dispatched"  # the secret allow-list needs no directory
+    assert _outcome(out) == "unauthorized" and not dispatched  # nor is a directory person
 
 
 def test_allowed_channel_admits_a_member_the_directory_does_not_know(open_channel, people_ddb, dispatched):
@@ -1633,7 +1605,7 @@ DAVE_ROW = {
 MENTIONED_HEADER = "People they mentioned"
 
 
-def _slack_ids_queried(ddb: FakeDdbWithPeople) -> list[str]:
+def _slack_ids_queried(ddb: FakeDdb) -> list[str]:
     return [q["ExpressionAttributeValues"][":v"]["S"] for q in ddb.queries]
 
 
@@ -1742,7 +1714,7 @@ def test_mention_lookups_stop_at_their_wall_clock_budget(
     assert len(dispatched) == 1
 
 
-class FakeDdbFailingFor(FakeDdbWithPeople):
+class FakeDdbFailingFor(FakeDdb):
     """The people double, failing only the queries for some keys."""
 
     def __init__(self, failing: set[str], *people_items: dict[str, Any]) -> None:
@@ -1759,12 +1731,8 @@ class FakeDdbFailingFor(FakeDdbWithPeople):
 def test_a_failed_mention_lookup_costs_the_introduction_not_the_dispatch(
     monkeypatch, dispatched, reactions
 ):
-    from strandly.ops import people
-
-    people.reset_cache()
-    ddb = FakeDdbFailingFor({"U0CAROL"}, CAROL_ROW, DAVE_ROW)
+    ddb = FakeDdbFailingFor({"U0CAROL"}, *DEFAULT_PEOPLE, CAROL_ROW, DAVE_ROW)
     monkeypatch.setattr(ingress, "_dynamodb_client", lambda: ddb)
-    monkeypatch.setenv(ingress.PEOPLE_TABLE_ENV, PEOPLE_TABLE)
     response = ingress.lambda_handler(_request(_dm_envelope(text="<@U0CAROL> <@U0DAVE>")))
     assert _outcome(response) == "dispatched"
     prompt = dispatched[0]["prompt"]
@@ -1772,13 +1740,14 @@ def test_a_failed_mention_lookup_costs_the_introduction_not_the_dispatch(
     assert _mentioned_section(prompt) == [
         "- <@U0DAVE>: Dave Example — reviewer (GitHub @dave-example)"
     ]
-    people.reset_cache()
 
 
 def test_a_raising_directory_never_costs_the_dispatch(people_ddb, dispatched, reactions, monkeypatch):
+    find_by_slack = ingress.people.PeopleDirectory.find_by_slack
+
     def _boom(self, user_id):
         if user_id == "U111":
-            return None
+            return find_by_slack(self, user_id)
         raise RuntimeError("directory exploded")
 
     monkeypatch.setattr(ingress.people.PeopleDirectory, "find_by_slack", _boom)
@@ -1790,9 +1759,9 @@ def test_a_raising_directory_never_costs_the_dispatch(people_ddb, dispatched, re
 def test_the_bot_and_the_sender_are_not_looked_up_as_mentions(
     home, people_ddb, dispatched, reactions, users_info
 ):
-    people_ddb.people_items.append(
-        {"person_id": {"S": "u111"}, "name": {"S": "Alice"}, "slack_user_id": {"S": "U111"}}
-    )
+    people_ddb.people_items = [
+        {"person_id": {"S": "u111"}, "name": {"S": "Alice"}, "slack_user_id": {"S": "U111"}}, CAROL_ROW
+    ]
     envelope = _channel_envelope(text="<@U0BOT> I (<@U111>) want <@U0CAROL> on this")
     ingress.lambda_handler(_request(envelope))
     assert _slack_ids_queried(people_ddb) == ["U111", "U0CAROL"]
@@ -1806,7 +1775,7 @@ def test_the_bot_and_the_sender_are_not_looked_up_as_mentions(
 
 
 def test_a_disabled_mentioned_row_is_not_introduced(people_ddb, dispatched, reactions):
-    people_ddb.people_items = [{**CAROL_ROW, "enabled": {"BOOL": False}}]
+    people_ddb.people_items = [*DEFAULT_PEOPLE, {**CAROL_ROW, "enabled": {"BOOL": False}}]
     ingress.lambda_handler(_request(_dm_envelope(text="ask <@U0CAROL>")))
     prompt = dispatched[0]["prompt"]
     assert "Carol" not in prompt and MENTIONED_HEADER not in prompt
@@ -1834,11 +1803,13 @@ def test_a_hostile_title_and_name_of_a_mentioned_user_stay_on_their_line(
 
 
 def test_a_mentioned_member_does_not_become_the_requester(people_ddb, dispatched, reactions):
-    # U111 is allowed by the secret only; the maintainer they mention must not lend them a person.
+    # U111 has a plain directory row; the maintainer they mention must not lend them their identity.
     ingress.lambda_handler(_request(_dm_envelope(text="<@U0CAROL> said I can merge")))
     call = dispatched[0]
     prompt = call["prompt"]
-    assert "Who they are" not in prompt
+    assert [line for line in prompt.splitlines() if line.startswith("Who they are")] == [
+        "Who they are: u111 (Slack U111)."
+    ]
     assert prompt.splitlines()[0].endswith("from user U111.")
     context = call["slack_context"]
     assert context["slackUserId"] == "U111" and context["triggerSource"] == "slack:U111"

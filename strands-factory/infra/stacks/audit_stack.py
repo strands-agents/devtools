@@ -68,8 +68,7 @@ class AuditStack(Stack):
         # Deliberately NOT baked in when empty: Config.audit falls back to github.allowed_owners
         # (the write guardrail's list, read from the secret) at runtime. Baking an env var here —
         # even a same-value one — would permanently shadow later edits to the secret (Config.load()
-        # merges the secret UNDER the process env), exactly the bug already fixed for the mention
-        # poller's STRANDLY_MENTION_ALLOWED_AUTHORS.
+        # merges the secret UNDER the process env).
         if owners:
             env_vars["STRANDLY_AUDIT_ALLOWED_OWNERS"] = ",".join(owners)
         if secret_arn:

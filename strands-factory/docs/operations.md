@@ -143,6 +143,6 @@ Set `alarm_email` to receive them by email; [Security model](security.md) lists 
 
 **`schedules-dead-letters` fires.** Scheduler gave up delivering a fire to the invoker (throttled, or a permissions change). Each message in the queue names the job; the job missed that firing and resumes on its next one.
 
-**A Slack DM gets no reaction.** Check that the Slack app's event URL points at the Slack stack, the signing secret matches, and the sender is in `allowed_users` or the people directory. Denials are logged by the Slack ingress Lambda.
+**A Slack DM gets no reaction.** Check that the Slack app's event URL points at the Slack stack, the signing secret matches, and the sender has an enabled people directory row (or tagged the agent in an allow-listed channel). A directory read error also refuses the sender. Denials are logged by the Slack ingress Lambda.
 
 **A scheduled job did not run.** Open it in the portal. `once` jobs move to `completed` and recurring jobs to `expired`. A paused or deleted job never fires, even if its EventBridge schedule still exists; an hourly reconcile tick repairs drift between the two.

@@ -84,10 +84,6 @@ class SlackStack(Stack):
                 "or pass -c poller_asset=<dir>."
             )
 
-        # STRANDLY_SLACK_ALLOWED_USERS is deliberately NOT baked in here: the handler reads the
-        # allow-list from the Slack secret's ``allowed_users`` key first (env is only a fallback),
-        # so who may DM the agent is editable in the secret without a redeploy — same single-
-        # source-of-truth rationale as IngressStack's mention allow-list.
         env_vars = {
             "STRANDLY_RUNTIME_ARN": runtime_arn,
             "STRANDLY_SLACK_SECRETS_ARN": slack_secret_arn,

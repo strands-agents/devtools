@@ -35,7 +35,7 @@ The command name comes from the deployment's profile. The same CLI also serves A
 
 ### Deploy your own
 
-A deployment is a profile JSON file plus a set of AWS CDK stacks. Follow [Deploy your own](docs/deploy.md), which includes a complete example profile. A fresh deployment has no GitHub write access and nobody can invoke it until you list repositories and people in the profile.
+A deployment is a profile JSON file plus a set of AWS CDK stacks. Follow [Deploy your own](docs/deploy.md), which includes a complete example profile. A fresh deployment has no GitHub write access and nobody can invoke it until you list repositories in the profile and people in the people directory.
 
 ## Documentation
 

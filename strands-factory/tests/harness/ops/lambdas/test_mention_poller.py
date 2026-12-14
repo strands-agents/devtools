@@ -17,10 +17,35 @@ from strandly.ops.lambdas.mention_poller import handler as mentions
 NOW = datetime(2026, 6, 26, 12, 0, 0, tzinfo=timezone.utc)
 
 
+PEOPLE_TABLE = "strandly-dev-people"
+# The usual test authors, admitted through the people directory.
+DEFAULT_PEOPLE = tuple(
+    {"person_id": {"S": login}, "github_login": {"S": login}} for login in ("example-maintainer", "alice")
+)
+
+
+class _PeopleDdb:
+    """Fake DynamoDB with a people table (GSI Query; ``DEFAULT_PEOPLE`` unless rows are given) — the
+    dedup/mention-log paths stay unconfigured."""
+
+    def __init__(self, *people_items: dict[str, Any], fail: Exception | None = None) -> None:
+        self.people_items = list(people_items or DEFAULT_PEOPLE)
+        self.fail = fail
+        self.queries: list[dict[str, Any]] = []
+
+    def query(self, **kw: Any) -> dict[str, Any]:
+        self.queries.append(kw)
+        if self.fail is not None:
+            raise self.fail
+        attr = kw["ExpressionAttributeNames"]["#k"]
+        value = kw["ExpressionAttributeValues"][":v"]["S"]
+        return {"Items": [i for i in self.people_items if (i.get(attr) or {}).get("S") == value]}
+
+
 def _settings(**kw: Any) -> MentionPollerSettings:
     base = dict(
         handle="example-user",
-        allowed_authors=("example-maintainer", "alice"),
+        people_table=PEOPLE_TABLE,
         skip_repo="example-user/example-operator-repo",
         runtime_arn="arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/strandly-abc",
         region="us-west-2",
@@ -286,24 +311,6 @@ def test_select_mention_none_when_absent():
 
 
 # ---------------------------------------------------------------------------
-# Step 4: authorization allow-list
-# ---------------------------------------------------------------------------
-@pytest.mark.parametrize(
-    "author,expected",
-    [
-        ("example-maintainer", True),
-        ("example-maintainer", True),
-        ("alice", True),
-        ("eve", False),
-        ("", False),
-        (None, False),
-    ],
-)
-def test_is_authorized(author, expected):
-    assert _settings().is_authorized(author) is expected
-
-
-# ---------------------------------------------------------------------------
 # Step 4b: org-membership invoke gate (is_org_member) — all network monkeypatched
 # ---------------------------------------------------------------------------
 def test_is_org_member_true_on_204_first_org():
@@ -538,10 +545,11 @@ def test_is_stale_handles_naive_and_aware_without_error():
     assert mentions.is_stale("2026-06-26T11:00:00", "2026-06-26T10:00:00Z") is False
 
 
-class FakeDynamo:
+class FakeDynamo(_PeopleDdb):
     """Minimal in-memory DynamoDB stand-in supporting get_item/put_item, or raising on demand."""
 
     def __init__(self, raise_on_get: bool = False, raise_on_put: bool = False):
+        super().__init__()
         self.items: dict[str, dict[str, Any]] = {}
         self.raise_on_get = raise_on_get
         self.raise_on_put = raise_on_put
@@ -932,7 +940,7 @@ def test_process_dispatched_acks_on_the_mention_comment(monkeypatch, wired):
         _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
         settings=_settings(),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "dispatched"
@@ -952,7 +960,7 @@ def test_process_no_ack_when_dispatch_rejected(monkeypatch):
         _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
         settings=_settings(),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "dispatch-error"
@@ -1025,7 +1033,7 @@ def test_process_dispatches_fresh_authorized_mention(monkeypatch, wired):
         _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
         settings=_settings(),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "dispatched"
@@ -1070,7 +1078,7 @@ def test_trigger_id_is_the_items_own_endpoint_never_the_thread_level_fallback(mo
         _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
         settings=_settings(),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "dispatched"
@@ -1104,7 +1112,7 @@ def test_trigger_id_is_sent_for_an_item_that_has_its_own_reactions_endpoint(monk
         _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
         settings=_settings(),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "dispatched"
@@ -1124,7 +1132,7 @@ def test_process_skips_stale_mention_but_marks_read(monkeypatch, wired):
         _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
         settings=_settings(),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "stale"
@@ -1138,7 +1146,7 @@ def test_process_skips_unauthorized_author(monkeypatch, wired):
         _pr_notification(),
         settings=_settings(),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "unauthorized"
@@ -1147,7 +1155,7 @@ def test_process_skips_unauthorized_author(monkeypatch, wired):
 
 
 def test_process_authorizes_via_org_membership(monkeypatch, wired):
-    # Author NOT in the static allow-list but IS a member of an allowed org → dispatched.
+    # Author NOT in the people directory but IS a member of an allowed org → dispatched.
     seen: list[tuple[str, str, str]] = []
 
     def fake_membership(org, login, token):
@@ -1160,7 +1168,7 @@ def test_process_authorizes_via_org_membership(monkeypatch, wired):
         _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
         settings=_settings(allowed_orgs=("strands-agents", "strands-labs")),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "dispatched"
@@ -1170,38 +1178,19 @@ def test_process_authorizes_via_org_membership(monkeypatch, wired):
     assert seen and seen[0] == ("strands-agents", "carol", "tok")
 
 
-def test_process_unauthorized_when_not_static_and_not_member(monkeypatch, wired):
-    # Author NOT in static list and NOT an org member (404 everywhere) → unauthorized.
+def test_process_unauthorized_when_not_in_directory_and_not_member(monkeypatch, wired):
+    # Author NOT in the people directory and NOT an org member (404 everywhere) → unauthorized.
     monkeypatch.setattr(mentions, "_membership_request", lambda *a: 404)
     monkeypatch.setattr(mentions, "gather_subject", lambda *a, **k: _gather(author="eve"))
     outcome = mentions.process_notification(
         _pr_notification(),
         settings=_settings(allowed_orgs=("strands-agents",)),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "unauthorized"
     assert wired.dispatched == [] and wired.marked_read == ["thread-1"]
-
-
-def test_process_static_allowlist_authorizes_without_any_org_call(monkeypatch, wired):
-    # The static path is unchanged: an allow-listed author dispatches WITHOUT any org-membership call.
-    monkeypatch.setattr(
-        mentions,
-        "_membership_request",
-        lambda *a: pytest.fail("org check must not run for a static author"),
-    )
-    monkeypatch.setattr(mentions, "gather_subject", lambda *a, **k: _gather(author="example-maintainer"))
-    outcome = mentions.process_notification(
-        _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
-        settings=_settings(allowed_orgs=("strands-agents",)),
-        token="tok",
-        ddb_client=None,
-        now=NOW,
-    )
-    assert outcome == "dispatched"
-    assert wired.marked_read == ["thread-1"]
 
 
 def test_process_fail_closed_when_org_api_errors(monkeypatch, wired):
@@ -1215,7 +1204,7 @@ def test_process_fail_closed_when_org_api_errors(monkeypatch, wired):
         _pr_notification(),
         settings=_settings(allowed_orgs=("strands-agents",)),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "unauthorized"
@@ -1230,7 +1219,7 @@ def test_process_skips_own_repo_without_fetching(monkeypatch, wired):
         notif,
         settings=_settings(),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "skipped-own-repo"
@@ -1253,7 +1242,7 @@ def test_process_skips_unmanaged_repositories_without_fetching(monkeypatch, wire
     notif = _pr_notification()
     notif["repository"]["full_name"] = repo
     outcome = mentions.process_notification(
-        notif, settings=_settings(managed_owners=managed), token="tok", ddb_client=None, now=NOW
+        notif, settings=_settings(managed_owners=managed), token="tok", ddb_client=_PeopleDdb(), now=NOW
     )
     assert outcome == "skipped-unmanaged-repo"
     assert wired.dispatched == [] and wired.marked_read == ["thread-1"]
@@ -1268,7 +1257,7 @@ def test_process_dispatches_in_managed_repositories(monkeypatch, wired, repo, ma
     notif = _pr_notification(last_read_at="2026-06-26T10:00:00Z")
     notif["repository"]["full_name"] = repo
     outcome = mentions.process_notification(
-        notif, settings=_settings(managed_owners=managed), token="tok", ddb_client=None, now=NOW
+        notif, settings=_settings(managed_owners=managed), token="tok", ddb_client=_PeopleDdb(), now=NOW
     )
     assert outcome == "dispatched"
     assert wired.dispatched[0][0] == mentions.build_session_id(repo, True, 42)
@@ -1288,7 +1277,7 @@ def test_process_no_mention_author_skipped_for_security(monkeypatch, wired):
         _pr_notification(),
         settings=_settings(),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "no-mention"
@@ -1364,7 +1353,7 @@ def test_process_dispatch_rejected_without_table_still_fails_closed(monkeypatch)
         _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
         settings=_settings(),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     assert outcome == "dispatch-error"
@@ -1498,7 +1487,7 @@ def test_poll_once_dispatch_exception_then_success_redispatches(monkeypatch):
             "STRANDLY_RUNTIME_ARN": "arn:aws:bedrock-agentcore:us-west-2:1:runtime/x",
             "STRANDLY_MENTION_HANDLE": "example-user",
             "STRANDLY_ALLOWED_OWNERS": "ext",
-            "STRANDLY_MENTION_ALLOWED_AUTHORS": "example-maintainer",
+            "STRANDLY_PEOPLE_TABLE": PEOPLE_TABLE,
             "STRANDLY_DEDUP_TABLE": "T",
             "AWS_REGION": "us-west-2",
         }
@@ -1565,7 +1554,7 @@ def test_process_dispatches_followup_comment_not_shadowed_by_body(monkeypatch, w
         _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
         settings=_settings(),
         token="tok",
-        ddb_client=None,
+        ddb_client=_PeopleDdb(),
         now=NOW,
     )
     # The body (09:00) is not newer than last_read_at (10:00); newest-wins selects the 11:00
@@ -1601,7 +1590,7 @@ def test_poll_once_counts_outcomes(monkeypatch):
             "STRANDLY_RUNTIME_ARN": "arn:aws:bedrock-agentcore:us-west-2:1:runtime/x",
             "STRANDLY_MENTION_HANDLE": "example-user",
             "STRANDLY_ALLOWED_OWNERS": "ext",
-            "STRANDLY_MENTION_ALLOWED_AUTHORS": "example-maintainer",
+            "STRANDLY_PEOPLE_TABLE": PEOPLE_TABLE,
             "AWS_REGION": "us-west-2",
         }
     )
@@ -1613,6 +1602,7 @@ def test_poll_once_counts_outcomes(monkeypatch):
             {"id": "t2", "reason": "subscribed"},
         ],
     )
+    monkeypatch.setattr(mentions, "_dynamodb_client", lambda config: _PeopleDdb())
     monkeypatch.setattr(mentions, "gather_subject", lambda *a, **k: _gather())
     monkeypatch.setattr(mentions, "dispatch", lambda *a, **k: {"status": "accepted"})
     monkeypatch.setattr(mentions, "mark_read", lambda *a, **k: None)
@@ -1630,7 +1620,7 @@ def test_poll_once_one_bad_notification_does_not_sink_poll(monkeypatch):
             "STRANDLY_RUNTIME_ARN": "arn:aws:bedrock-agentcore:us-west-2:1:runtime/x",
             "STRANDLY_MENTION_HANDLE": "example-user",
             "STRANDLY_ALLOWED_OWNERS": "ext",
-            "STRANDLY_MENTION_ALLOWED_AUTHORS": "example-maintainer",
+            "STRANDLY_PEOPLE_TABLE": PEOPLE_TABLE,
             "AWS_REGION": "us-west-2",
         }
     )
@@ -1707,11 +1697,12 @@ def test_poll_once_emits_poll_metrics(monkeypatch, capsys):
             "STRANDLY_RUNTIME_ARN": "arn:aws:bedrock-agentcore:us-west-2:1:runtime/x",
             "STRANDLY_MENTION_HANDLE": "example-user",
             "STRANDLY_ALLOWED_OWNERS": "ext",
-            "STRANDLY_MENTION_ALLOWED_AUTHORS": "example-maintainer",
+            "STRANDLY_PEOPLE_TABLE": PEOPLE_TABLE,
             "AWS_REGION": "us-west-2",
         }
     )
     monkeypatch.setattr(mentions, "fetch_notifications", lambda token: [_pr_notification("t1")])
+    monkeypatch.setattr(mentions, "_dynamodb_client", lambda config: _PeopleDdb())
     monkeypatch.setattr(mentions, "gather_subject", lambda *a, **k: _gather())
     monkeypatch.setattr(mentions, "dispatch", lambda *a, **k: {"status": "accepted"})
     monkeypatch.setattr(mentions, "mark_read", lambda *a, **k: None)
@@ -2152,25 +2143,8 @@ def test_fetch_notifications_paginates_at_api_max_50(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Step 4c: the people directory (ops/people.py) as an additional authorizer + identity context
+# Step 4c: the people directory (ops/people.py) as an authorizer + identity context
 # ---------------------------------------------------------------------------
-class _PeopleDdb:
-    """Fake DynamoDB with a people table (GSI Query) — the dedup/mention-log paths stay unconfigured."""
-
-    def __init__(self, *items: dict[str, Any], fail: Exception | None = None) -> None:
-        self.items = list(items)
-        self.fail = fail
-        self.queries: list[dict[str, Any]] = []
-
-    def query(self, **kw: Any) -> dict[str, Any]:
-        self.queries.append(kw)
-        if self.fail is not None:
-            raise self.fail
-        attr = kw["ExpressionAttributeNames"]["#k"]
-        value = kw["ExpressionAttributeValues"][":v"]["S"]
-        return {"Items": [i for i in self.items if (i.get(attr) or {}).get("S") == value]}
-
-
 CAROL_ROW = {
     "person_id": {"S": "carol"},
     "name": {"S": "Carol Stone"},
@@ -2190,7 +2164,7 @@ def _clear_people_cache():
 
 
 def test_process_authorizes_via_people_directory_and_introduces_the_author(monkeypatch, wired):
-    # Author NOT in the static list, NOT an org member — but an enabled person in the directory.
+    # Author NOT an org member — but an enabled person in the directory.
     monkeypatch.setattr(mentions, "_membership_request", lambda *a: pytest.fail("org check must not run"))
     monkeypatch.setattr(mentions, "gather_subject", lambda *a, **k: _gather(author="carol"))
     ddb = _PeopleDdb(CAROL_ROW)
@@ -2226,8 +2200,9 @@ def test_process_disabled_person_is_unauthorized(monkeypatch, wired):
 
 
 def test_process_disabled_person_authorized_elsewhere_is_not_introduced(monkeypatch, wired):
-    # example-maintainer is in the static list but the operator DISABLED his directory row: still dispatched
-    # (the secret is an explicit allow) but the prompt must not vouch for who he is.
+    # example-maintainer is an org member but the operator DISABLED his directory row: still dispatched
+    # (org membership is its own grant) but the prompt must not vouch for who he is.
+    monkeypatch.setattr(mentions, "_membership_request", lambda *a: 204)
     monkeypatch.setattr(mentions, "gather_subject", lambda *a, **k: _gather(author="example-maintainer"))
     row = {
         "person_id": {"S": "example-maintainer"},
@@ -2238,7 +2213,7 @@ def test_process_disabled_person_authorized_elsewhere_is_not_introduced(monkeypa
     }
     outcome = mentions.process_notification(
         _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
-        settings=_settings(people_table="strandly-dev-people"),
+        settings=_settings(allowed_orgs=("strands-agents",), people_table="strandly-dev-people"),
         token="tok",
         ddb_client=_PeopleDdb(row),
         now=NOW,
@@ -2247,49 +2222,65 @@ def test_process_disabled_person_authorized_elsewhere_is_not_introduced(monkeypa
     assert "Who @" not in wired.dispatched[0][1]
 
 
-def test_process_directory_error_fails_closed_then_org_gate_decides(monkeypatch, wired):
+@pytest.mark.parametrize(("status", "expected"), [(404, "unauthorized"), (204, "dispatched")])
+def test_process_directory_error_fails_closed_then_org_gate_decides(monkeypatch, wired, status, expected):
     # DynamoDB down: the directory grants nothing (fail-closed) and the org gate is still consulted.
-    monkeypatch.setattr(mentions, "_membership_request", lambda *a: 404)
+    monkeypatch.setattr(mentions, "_membership_request", lambda *a: status)
     monkeypatch.setattr(mentions, "gather_subject", lambda *a, **k: _gather(author="carol"))
     outcome = mentions.process_notification(
-        _pr_notification(),
+        _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
         settings=_settings(allowed_orgs=("strands-agents",), people_table="strandly-dev-people"),
         token="tok",
         ddb_client=_PeopleDdb(CAROL_ROW, fail=RuntimeError("ProvisionedThroughputExceeded")),
         now=NOW,
     )
-    assert outcome == "unauthorized"
-    assert wired.dispatched == []
+    assert outcome == expected
+    assert len(wired.dispatched) == (expected == "dispatched")
 
 
-def test_process_static_author_still_gets_directory_context(monkeypatch, wired):
-    # example-maintainer is in the static list; the directory is consulted anyway so the prompt can say who he is.
-    monkeypatch.setattr(mentions, "gather_subject", lambda *a, **k: _gather(author="example-maintainer"))
-    row = {"person_id": {"S": "example-maintainer"}, "name": {"S": "Example Maintainer"}, "github_login": {"S": "example-maintainer"}}
-    outcome = mentions.process_notification(
-        _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
-        settings=_settings(people_table="strandly-dev-people"),
-        token="tok",
-        ddb_client=_PeopleDdb(row),
-        now=NOW,
-    )
-    assert outcome == "dispatched"
-    assert "Who @example-maintainer is: Example Maintainer (GitHub @example-maintainer)." in wired.dispatched[0][1]
-
-
-def test_process_without_people_table_never_queries(monkeypatch, wired):
-    monkeypatch.setattr(mentions, "gather_subject", lambda *a, **k: _gather(author="example-maintainer"))
+def test_process_without_people_table_never_queries_and_admits_only_org_members(monkeypatch, wired):
+    monkeypatch.setattr(mentions, "_membership_request", lambda org, login, token: 204 if login == "carol" else 404)
     ddb = _PeopleDdb(CAROL_ROW)
-    outcome = mentions.process_notification(
-        _pr_notification(last_read_at="2026-06-26T10:00:00Z"),
-        settings=_settings(),  # people_table=None
-        token="tok",
-        ddb_client=ddb,
-        now=NOW,
-    )
-    assert outcome == "dispatched"
+    for thread_id, author, outcome in (("thread-1", "example-maintainer", "unauthorized"), ("thread-2", "carol", "dispatched")):
+        monkeypatch.setattr(mentions, "gather_subject", lambda *a, author=author, **k: _gather(author=author))
+        assert mentions.process_notification(
+            _pr_notification(thread_id, last_read_at="2026-06-26T10:00:00Z"),
+            settings=_settings(allowed_orgs=("strands-agents",), people_table=None),
+            token="tok",
+            ddb_client=ddb,
+            now=NOW,
+        ) == outcome
     assert ddb.queries == []
     assert "Who @" not in wired.dispatched[0][1]
+
+
+def test_poll_once_ignores_the_legacy_mention_allow_list(monkeypatch):
+    # The retired key may linger in old config secrets: it must load and grant nothing.
+    cfg = Config(
+        values={
+            "STRANDLY_NOTIFICATIONS_TOKEN": "tok",
+            "STRANDLY_RUNTIME_ARN": "arn:aws:bedrock-agentcore:us-west-2:1:runtime/x",
+            "STRANDLY_MENTION_HANDLE": "example-user",
+            "STRANDLY_ALLOWED_OWNERS": "ext",
+            "STRANDLY_MENTION_ALLOWED_AUTHORS": "eve,example-maintainer,carol",
+            "STRANDLY_MENTION_ALLOWED_ORGS": "strands-agents",
+            "STRANDLY_PEOPLE_TABLE": PEOPLE_TABLE,
+            "AWS_REGION": "us-west-2",
+        }
+    )
+    authors = iter(("eve", "example-maintainer", "carol"))
+    monkeypatch.setattr(mentions, "fetch_notifications", lambda token: [_pr_notification(t) for t in ("t1", "t2", "t3")])
+    monkeypatch.setattr(mentions, "_dynamodb_client", lambda config: _PeopleDdb())
+    monkeypatch.setattr(mentions, "_membership_request", lambda org, login, token: 204 if login == "carol" else 404)
+    monkeypatch.setattr(mentions, "gather_subject", lambda *a, **k: _gather(author=next(authors)))
+    dispatched: list[str] = []
+    monkeypatch.setattr(mentions, "dispatch", lambda s, sid, prompt, *a, **k: dispatched.append(prompt) or {"status": "accepted"})
+    monkeypatch.setattr(mentions, "mark_read", lambda *a, **k: None)
+    monkeypatch.setattr(mentions, "add_ack_reaction", lambda *a, **k: None)
+    out = mentions.poll_once(cfg, now=NOW)
+    # eve: listed only in the legacy key → refused; example-maintainer: directory row; carol: org member.
+    assert out["counts"] == {"unauthorized": 1, "dispatched": 2}
+    assert not any("@eve" in p for p in dispatched)
 
 
 def test_build_prompt_without_person_is_unchanged():

@@ -82,7 +82,6 @@ AWS_REGION = "AWS_REGION"
 # runtime ARN to dispatch to are both present.
 NOTIFICATIONS_TOKEN = "STRANDLY_NOTIFICATIONS_TOKEN"  # PAT that can read cross-repo notifications
 MENTION_HANDLE = "STRANDLY_MENTION_HANDLE"  # the @handle the poller searches for, e.g. your-bot-handle
-MENTION_ALLOWED_AUTHORS = "STRANDLY_MENTION_ALLOWED_AUTHORS"  # comma-separated allow-list
 MENTION_ALLOWED_ORGS = "STRANDLY_MENTION_ALLOWED_ORGS"  # comma-separated orgs whose members may invoke
 MENTION_SKIP_REPO = "STRANDLY_MENTION_SKIP_REPO"  # own repo to skip (handled by direct events)
 DEDUP_TABLE = "STRANDLY_DEDUP_TABLE"  # DynamoDB table name for the durable dispatch backstop
@@ -90,7 +89,7 @@ MENTION_LOG_TABLE = "STRANDLY_MENTION_LOG_TABLE"  # DynamoDB table logging every
 # People directory (ops/people.py): the DynamoDB table of persons who may trigger the agent, with
 # their GitHub/Slack identities. Read by the ingress Lambdas ONLY — never folded into the runtime's
 # config secret and never granted to the runtime exec role (it is the allow-list, and must stay
-# outside the agent's reach). Unset ⇒ the ingresses fall back to the static secret lists alone.
+# outside the agent's reach). Unset ⇒ nobody is admitted through it (GitHub org members still are).
 PEOPLE_TABLE = "STRANDLY_PEOPLE_TABLE"
 RUNTIME_ARN = "STRANDLY_RUNTIME_ARN"  # deployed runtime ARN the poller dispatches to (fire-and-forget)
 
@@ -100,7 +99,6 @@ RUNTIME_ARN = "STRANDLY_RUNTIME_ARN"  # deployed runtime ARN the poller dispatch
 # signatures — it is deliberately NOT surfaced as a Config property, so it never reaches the agent.
 SLACK_BOT_TOKEN = "STRANDLY_SLACK_BOT_TOKEN"
 SLACK_SIGNING_SECRET = "STRANDLY_SLACK_SIGNING_SECRET"  # ingress-only, Lambda-side (not loaded here)
-SLACK_ALLOWED_USERS = "STRANDLY_SLACK_ALLOWED_USERS"  # comma-separated Slack user ids (DM allow-list)
 # The team's Slack home channel (a ``C…``/``G…`` id). Unset ⇒ every home-channel behaviour is off:
 # ``use_slack`` stays a Slack-triggered reply path and scheduled jobs get no default notify target.
 # The Slack-stack Lambdas read the same id from the Slack secret's ``home_channel`` key.
@@ -166,7 +164,6 @@ class MentionPollerSettings:
     """
 
     handle: str = ""
-    allowed_authors: tuple[str, ...] = ()
     allowed_orgs: tuple[str, ...] = ()
     skip_repo: str | None = None
     runtime_arn: str | None = None
@@ -178,34 +175,16 @@ class MentionPollerSettings:
     # enforces; the poller dispatches only for mentions in these repositories. Empty manages none.
     managed_owners: tuple[str, ...] = ()
 
-    def is_authorized(self, author: str | None) -> bool:
-        """True iff ``author`` is a known, non-empty login in the allow-list (case-insensitive).
-
-        An unknown/empty author is never authorized, so a
-        ``reason=mention`` whose author we couldn't identify is skipped for security.
-
-        NOTE: this covers only the *static* allow-list. The people directory (``people_table``,
-        ``ops.people``) and org-membership (``allowed_orgs``) are ADDITIONAL, I/O-backed grants
-        checked separately in ``ops.lambdas.mention_poller.handler`` so this method stays
-        pure/synchronous; they are deliberately not folded in here.
-        """
-        if not author:
-            return False
-        return author.lower() in {a.lower() for a in self.allowed_authors}
-
 
 @dataclass(frozen=True)
 class SlackSettings:
-    """Settings for the ``use_slack`` tool (and, informationally, the DM allow-list).
+    """Settings for the ``use_slack`` tool.
 
-    ``bot_token`` is what the tool authenticates with. ``allowed_users`` is the DM allow-list the
-    *ingress* enforces (``ops/lambdas/slack_ingress``) — carried here so the loaded config is the
-    one place both sides read it from; the tool itself only posts and does not gate on it. The
-    signing secret is deliberately absent: it is ingress-Lambda-only and never reaches the agent.
+    ``bot_token`` is what the tool authenticates with. The signing secret is deliberately absent: it
+    is ingress-Lambda-only and never reaches the agent.
     """
 
     bot_token: str = ""
-    allowed_users: tuple[str, ...] = ()
     home_channel: str | None = None
     home_channel_enabled: bool = False
     allowed_channels: frozenset[str] = frozenset()
@@ -382,12 +361,9 @@ class Config:
 
     @property
     def slack(self) -> SlackSettings:
-        """Slack settings for the ``use_slack`` tool (token + the DM allow-list)."""
-        raw_users = self.get(SLACK_ALLOWED_USERS) or ""
-        users = tuple(u.strip() for u in raw_users.split(",") if u.strip())
+        """Slack settings for the ``use_slack`` tool."""
         return SlackSettings(
             bot_token=self.get(SLACK_BOT_TOKEN) or "",
-            allowed_users=users,
             home_channel=self.slack_home_channel,
             home_channel_enabled=home_channel_enabled(self.get(SLACK_HOME_CHANNEL_ENABLED)),
             allowed_channels=slack_channel_ids(self.get(SLACK_ALLOWED_CHANNELS))
@@ -479,8 +455,6 @@ class Config:
     def mention_poller(self) -> MentionPollerSettings:
         from strandly.core.constants import STRANDS_ORGS
 
-        raw_authors = self.get(MENTION_ALLOWED_AUTHORS) or ""
-        authors = tuple(a.strip() for a in raw_authors.split(",") if a.strip())
         # Org-membership invoke gate: comma-separated orgs whose members may invoke, falling back to
         # the STRANDS_ORGS default pair whenever the env value is unset/empty/whitespace-only (a
         # stray comma can't silently disable the gate). To run with NO org gating, construct
@@ -490,7 +464,6 @@ class Config:
         orgs = parsed_orgs or STRANDS_ORGS
         return MentionPollerSettings(
             handle=(self.get(MENTION_HANDLE) or "").lstrip("@"),
-            allowed_authors=authors,
             allowed_orgs=orgs,
             skip_repo=self.get(MENTION_SKIP_REPO),
             runtime_arn=self.runtime_arn,

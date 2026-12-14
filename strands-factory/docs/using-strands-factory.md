@@ -62,8 +62,8 @@ Use the portal or the CLI for anything interactive. Use Slack for quick question
 | ACP | Your editor launches `<cli> acp` | Same as the portal |
 | MCP | Your MCP client launches `<cli> mcp` | Same as the portal |
 | MCP, direct | `<cli> mcp --agentcore` with AWS credentials | Callers with `InvokeAgentRuntime` on the runtime |
-| Slack | A direct message to the bot, or a tag in the home channel or an allow-listed channel | Slack users on the allow-list or in the people directory; in an allow-listed channel, every member |
-| GitHub | `@<handle>` in an issue, pull request, or comment | GitHub users on the allow-list, in the people directory, or in an allowed org |
+| Slack | A direct message to the bot, or a tag in the home channel or an allow-listed channel | Slack users in the people directory; in an allow-listed channel, every member |
+| GitHub | `@<handle>` in an issue, pull request, or comment | GitHub users in the people directory or in an allowed org |
 | GitHub Actions | The Strands Factory action in a workflow | Default-branch workflows in repositories the deployment allows |
 
 Ingresses check authorization before the agent sees a request, so the agent itself cannot widen who gets in. See [Architecture](architecture.md#trust-boundaries).
@@ -166,8 +166,8 @@ An operator can give the team one home channel ([Configure integrations](deploy.
 
 An operator can list channels whose members may all tag the agent ([Configure integrations](deploy.md#configure-integrations)). It is off by default.
 
-- Any member of the workspace who tags the agent in a listed channel gets the same agent a team member gets, with every tool, even without an allow-list entry or a people-directory row. A person whose directory row is disabled is still refused, as is anyone while the directory cannot be read, and a member of another workspace in a shared channel, or anyone Slack does not name a workspace for in a channel shared with another organization, unless they have individual access.
-- Someone without a directory row runs as their Slack id and Slack name, with no role, like an allow-listed user without a row. Nobody gets elevated rights from the channel.
+- Any member of the workspace who tags the agent in a listed channel gets the same agent a team member gets, with every tool, even without a people-directory row. A person whose directory row is disabled is still refused, as is anyone while the directory cannot be read, and a member of another workspace in a shared channel, or anyone Slack does not name a workspace for in a channel shared with another organization, unless they have individual access.
+- Someone without a directory row runs as their Slack id and Slack name, with no role. Nobody gets elevated rights from the channel.
 - It follows the home channel's rules: only tagged messages reach the agent, `//` messages and messages addressed to someone else are ignored, each thread is one session that anyone in it can continue, and threads feed team memory, never personal memory.
 - The agent replies only in the thread it was tagged in and reacts only in that channel. With a home channel on, it can also post notifications there, as from any channel. A scheduled job created there reports to the home channel, or stays in its session, never in the listed channel.
 - DMs still need individual access, and so does the home channel even if it is listed, whether or not the home channel is on.

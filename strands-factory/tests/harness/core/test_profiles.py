@@ -15,7 +15,7 @@ def profile_data(name="example-user", account="111111111111"):
     return {
         "identity": {
             "display_name": "Example agent", "github_login": name, "mention_handle": name,
-            "managed_repositories": [f"{name}/example"], "allowed_authors": ["example-maintainer"],
+            "managed_repositories": [f"{name}/example"],
         },
         "deployment": {
             "name": "example-runtime", "environment": "preview", "account": account,
@@ -28,7 +28,7 @@ def test_generic_install_is_not_authorized():
     config = Config({})
     assert config.github.allowed_owners == ()
     assert config.mention_poller.allowed_orgs == ()
-    assert not config.mention_poller.is_authorized("unknown")
+    assert config.mention_poller.people_table is None
     error, _ = validate_rest_path("/repos/example/repo/issues", "POST", allowed_owners=set())
     assert error
 
@@ -43,6 +43,16 @@ def test_identity_is_not_an_aws_account_or_org(tmp_path):
     config = Config({"STRANDLY_PROFILE": str(path)})
     assert config.github.allowed_owners == ("example-user/example",)
     assert config.mention_poller.handle == "example-user"
+
+
+def test_a_retired_allowed_authors_list_is_ignored(tmp_path):
+    data = profile_data()
+    data["identity"]["allowed_authors"] = ["example-maintainer"]
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(data))
+    profile = Profile.load(path)
+    assert not hasattr(profile.identity, "allowed_authors")
+    assert "STRANDLY_MENTION_ALLOWED_AUTHORS" not in profile.runtime_values()
 
 
 def test_explicit_empty_revokes_profile_authority(tmp_path):

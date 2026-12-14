@@ -4,7 +4,6 @@
     "github_login": "example-agent",
     "mention_handle": "example-agent",
     "managed_repositories": [],
-    "allowed_authors": [],
     "allowed_orgs": []
   },
   "deployment": {
