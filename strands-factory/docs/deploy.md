@@ -191,7 +191,7 @@ A home channel ([how it behaves](using-strands-factory.md#home-channel)) needs a
 
 With the switch on, the Slack ingress may read and the alarm notifier may write only the run-ledger rows whose key starts with `slack-thread#`. Those rows link each notification thread to its details and originating session.
 
-Allow-listed channels ([how they behave](using-strands-factory.md#allow-listed-channels)) let every member of a channel tag the agent without individual access. They are off by default and need no home channel. List each channel in both secrets: with only the Slack secret, the ingress admits members and the agent runs, but it cannot reply there. Listing the home channel changes nothing: it keeps individual access.
+Allow-listed channels ([how they behave](using-strands-factory.md#allow-listed-channels)) let every member of a channel tag the agent without individual access. They are off by default and need no home channel. List each channel in both secrets: with only the Slack secret, the ingress admits members and the agent runs, but it cannot reply there. Listing the home channel's id changes nothing, whether or not the home channel is on: it keeps individual access.
 
 | Setting | Where | Value |
 |---|---|---|

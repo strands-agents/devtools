@@ -257,7 +257,8 @@ class DirectMessage:
     ``origin`` is the thread link of the notification a home-channel reply answers (see
     ``strandly.ops.slack``); ``thread`` holds the thread's earlier messages (filled by
     :func:`thread_context.fetch`). ``allowed_channel`` marks a channel on the operator's allow-list
-    that is not the home channel; ``user_team`` is the sender's workspace when Slack names it.
+    that is not the home channel; ``user_team`` is the sender's workspace when Slack names it, and
+    ``ext_shared`` marks a channel shared with another organization (Slack Connect).
     """
 
     user_id: str
@@ -272,6 +273,7 @@ class DirectMessage:
     app_id: str = ""
     allowed_channel: bool = False
     user_team: str = ""
+    ext_shared: bool = False
     thread: thread_context.ThreadContext = thread_context.ThreadContext()
     origin: Mapping[str, str] | None = None
 
@@ -368,6 +370,7 @@ def parse_message(
         app_id=str(envelope.get("api_app_id") or ""),
         allowed_channel=channel_type in CHANNEL_TYPES and channel_id != home_channel,
         user_team=str(event.get("user_team") or event.get("team") or ""),
+        ext_shared=bool(envelope.get("is_ext_shared_channel")),
     )
 
 
@@ -658,8 +661,8 @@ def process_event(
     home = (slack_channel_id(secrets.get(HOME_CHANNEL_SECRET_KEY))
             if home_channel_enabled(os.environ.get(SLACK_HOME_CHANNEL_ENABLED)) and secrets.get("bot_token")
             else None)
-    # The home channel keeps individual access even when it is listed.
-    channels = allowed_channels(secrets) - {home}
+    # The home channel keeps individual access even when it is listed, enabled or not.
+    channels = allowed_channels(secrets) - {slack_channel_id(secrets.get(HOME_CHANNEL_SECRET_KEY))}
     dm = parse_message(envelope, home, channels)
     event_id = envelope.get("event_id") or ""
     if dm is None or not event_id:
@@ -675,7 +678,7 @@ def process_event(
     by_channel = (
         dm.in_channel
         and dm.channel_id in channels
-        and dm.user_team in ("", dm.team_id)
+        and dm.user_team in ((dm.team_id,) if dm.ext_shared else ("", dm.team_id))
         and (directory.authorizes(person) or (person is None and directory.slack_id_unclaimed(dm.user_id)))
     )
     if not by_channel and dm.user_id not in allowed_users(secrets) and not directory.authorizes(person):

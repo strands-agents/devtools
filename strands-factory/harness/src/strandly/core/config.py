@@ -397,7 +397,8 @@ class Config:
             allowed_users=users,
             home_channel=self.slack_home_channel,
             home_channel_enabled=home_channel_enabled(self.get(SLACK_HOME_CHANNEL_ENABLED)),
-            allowed_channels=slack_channel_ids(self.get(SLACK_ALLOWED_CHANNELS)),
+            allowed_channels=slack_channel_ids(self.get(SLACK_ALLOWED_CHANNELS))
+            - {slack_channel_id(self.get(SLACK_HOME_CHANNEL))},
         )
 
     @property

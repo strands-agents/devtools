@@ -164,11 +164,11 @@ An operator can give the team one home channel ([Configure integrations](deploy.
 
 An operator can list channels whose members may all tag the agent ([Configure integrations](deploy.md#configure-integrations)). It is off by default.
 
-- Any member of the workspace who tags the agent in a listed channel gets the same agent a team member gets, with every tool, even without an allow-list entry or a people-directory row. A person whose directory row is disabled is still refused, as is anyone while the directory cannot be read, and a member of another workspace in a shared channel, unless they have individual access.
+- Any member of the workspace who tags the agent in a listed channel gets the same agent a team member gets, with every tool, even without an allow-list entry or a people-directory row. A person whose directory row is disabled is still refused, as is anyone while the directory cannot be read, and a member of another workspace in a shared channel, or anyone Slack does not name a workspace for in a channel shared with another organization, unless they have individual access.
 - Someone without a directory row runs as their Slack id and Slack name, with no role, like an allow-listed user without a row. Nobody gets elevated rights from the channel.
 - It follows the home channel's rules: only tagged messages reach the agent, `//` messages and messages addressed to someone else are ignored, each thread is one session that anyone in it can continue, and threads feed team memory, never personal memory.
 - The agent replies only in the thread it was tagged in and reacts only in that channel. With a home channel on, it can also post notifications there, as from any channel. A scheduled job created there reports to the home channel, or stays in its session, never in the listed channel.
-- DMs still need individual access, and so does the home channel even if it is listed.
+- DMs still need individual access, and so does the home channel even if it is listed, whether or not the home channel is on.
 
 ## GitHub
 

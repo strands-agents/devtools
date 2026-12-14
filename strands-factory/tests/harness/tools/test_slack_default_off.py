@@ -262,3 +262,9 @@ def test_cached_allowed_channel_tool_refuses_a_scheduled_run_context(monkeypatch
     state = SimpleNamespace(invocation_state={RUN_CONTEXT_STATE_KEY: scheduled})
     result = tool(action="chat.postMessage", channel_id="C0OPEN", text="x", tool_context=state)
     assert result["status"] == "error" and calls == []
+
+
+@pytest.mark.parametrize("flag", ["true", "false"])
+def test_the_home_channel_id_is_never_an_allowed_channel(flag):
+    config = Config(values={TOKEN: "test", FLAG: flag, CHANNEL: "C0HOME", ALLOWED: "C0HOME,C0OPEN"})
+    assert config.slack.allowed_channels == frozenset({"C0OPEN"})

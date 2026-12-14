@@ -1466,6 +1466,31 @@ def test_allowed_channel_still_admits_listed_users_from_another_workspace(open_c
     assert _outcome(ingress.lambda_handler(_request(envelope))) == "dispatched"
 
 
+def test_listing_the_home_channel_id_keeps_individual_access_while_home_is_off(
+    monkeypatch, fake_ddb, dispatched
+):
+    monkeypatch.setattr(
+        ingress, "load_secrets", lambda **kw: {**SECRETS, "home_channel": OPEN, "allowed_channels": OPEN}
+    )
+    out = ingress.lambda_handler(_request(_channel_envelope(channel=OPEN, user="U999")))
+    assert _outcome(out) == "ignored" and not dispatched
+
+
+@pytest.mark.parametrize(("user_team", "outcome"), [(None, "unauthorized"), ("T0TEAM", "dispatched")])
+def test_a_slack_connect_channel_needs_the_senders_workspace(open_channel, fake_ddb, dispatched, user_team, outcome):
+    overrides = {"user_team": user_team} if user_team else {}
+    envelope = {**_channel_envelope(channel=OPEN, user="U999", **overrides), "is_ext_shared_channel": True}
+    assert _outcome(ingress.lambda_handler(_request(envelope))) == outcome
+
+
+def test_unauthorized_thread_reply_reads_no_history(open_channel, people_ddb, dispatched, users_info, monkeypatch):
+    _replies(users_info, HUMAN_ROOT, monkeypatch, replies=[_reply(1)])
+    people_ddb.people_items = [{**CAROL_ROW, "enabled": {"BOOL": False}}]
+    envelope = _channel_envelope(channel=OPEN, user="U0CAROL", ts="1784654500.000200", thread_ts=ROOT_TS)
+    assert _outcome(ingress.lambda_handler(_request(envelope))) == "unauthorized"
+    assert not dispatched and not [c for c in users_info["calls"] if c["method"] == "conversations.replies"]
+
+
 def test_allowed_channels_need_the_bot_token(monkeypatch, fake_ddb, dispatched):
     monkeypatch.setattr(
         ingress, "load_secrets", lambda **kw: {**SECRETS, "bot_token": "", "allowed_channels": OPEN}
