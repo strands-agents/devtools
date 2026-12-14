@@ -413,3 +413,12 @@ async def test_a_transient_error_is_not_treated_as_refused_audio(text_model):
     assert not rejects_input(ModelThrottledException("slow down"))
     assert not rejects_input(ConnectionError("reset"))
     assert rejects_input(AwsError("ValidationException")) and rejects_input(TypeError("x"))
+
+
+def test_no_status_without_a_model(text_model):
+    from strandly.plugins.audio import transcribing_status
+
+    audio = [{"contentType": "audio/webm"}]
+    assert transcribing_status(None, audio) is None
+    assert transcribing_status(text_model("ok"), audio) is not None
+    assert transcribing_status(text_model("ok"), [{"contentType": "text/plain"}]) is None

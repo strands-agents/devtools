@@ -131,7 +131,7 @@ async def run_turn(
     if key is None:
         # Sessionless: a fresh agent, never cached — nothing to clear.
         agent = await build_agent(config, ctx, model=model)
-        if status := transcribing_status(agent.model, attachments):
+        if status := transcribing_status(getattr(agent, "model", None), attachments):
             yield HarnessEvent(kind="status", text=status)
         try:
             async for ev in translate(
@@ -161,7 +161,7 @@ async def run_turn(
             lambda: _build_session_agent(config, ctx, model=model),
             session=key,
         )
-        if status := transcribing_status(agent.model, attachments):
+        if status := transcribing_status(getattr(agent, "model", None), attachments):
             yield HarnessEvent(kind="status", text=status)
         # The SDK waits for a running tool batch before it honours a cancel; a sandbox that can
         # (``RuntimeSandbox``) stops waiting on its commands once this turn's signal is set.

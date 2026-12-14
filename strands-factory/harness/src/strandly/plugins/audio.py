@@ -57,8 +57,11 @@ def rejects_input(exc: BaseException) -> bool:
 
 
 def transcribing_status(model: Any, attachments: Any) -> str | None:
-    """The status line for a turn whose attachments include audio ``model`` cannot hear, else ``None``."""
-    items = attachments if isinstance(attachments, list) else []
+    """The status line for a turn whose attachments include audio ``model`` cannot hear, else ``None``.
+
+    ``None`` for no model too (an agent stand-in without one): there is nothing to decide on.
+    """
+    items = attachments if isinstance(attachments, list) and model is not None else []
     formats = [AUDIO_FORMATS.get(str(item.get("contentType") or "").lower()) for item in items if isinstance(item, dict)]
     count = sum(1 for audio_format in formats if audio_format and not accepts_audio(model, audio_format))
     if not count:
