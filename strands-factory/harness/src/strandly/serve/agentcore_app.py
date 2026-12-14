@@ -1028,6 +1028,8 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         receipt_watch: asyncio.Task[None] | None = None
         continuation: list[str] = []
         lifetime_watch = asyncio.create_task(lifetime.watch(config, _ctx(payload), continuation))
+        if lifetime.claim_first_run():
+            await _disarm_session(payload, stopped=False)
         try:
             if payload.get("resultId"):
                 await run_receipts.write(config, payload, {"status": "running"})
@@ -1235,6 +1237,7 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
                     await asyncio.to_thread(lifetime.disarm, config, job_id)
                 except Exception:  # noqa: BLE001 — a stray continuation is told to stop if done
                     logger.exception("lifetime: could not delete continuation %s", job_id)
+                    metrics.emit({metrics.LIFETIME_CONTINUATION_FAILURES: 1}, surface=metrics.SURFACE_AGENTCORE)
             if receipt_watch is not None:
                 receipt_watch.cancel()
                 try:
@@ -1325,6 +1328,12 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         task.add_done_callback(background.discard)
         return task_id
 
+    async def _disarm_session(payload: dict[str, Any], *, stopped: bool) -> None:
+        try:
+            await asyncio.to_thread(lifetime.disarm_session, config, _ctx(payload), stopped=stopped)
+        except Exception:  # noqa: BLE001 — the continuation tells the agent to follow newer messages
+            logger.exception("lifetime: could not delete the session's waiting continuation")
+
     async def _cancel_session(payload: dict[str, Any]) -> dict[str, Any]:
         """``{"action": "cancel"}`` (Stop) — stop the session's run in flight, starting nothing.
 
@@ -1335,6 +1344,9 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         key = session_key(_ctx(payload))
         if not key:
             return {"status": "error", "error": "cancel requires a 'sessionId'"}
+        # A Stop after the limit cut a run off reaches a new instance: the run is gone, its
+        # continuation is not.
+        await _disarm_session(payload, stopped=True)
         run = active.get(key)
         if run is None:
             cancelled = await cancel_session_background_tasks(key)

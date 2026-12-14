@@ -123,8 +123,8 @@ def build_tools(
     actions_repositories: tuple[str, ...] = ()
     if spawn_depth == 0 and allowed_tools is None:
         from strandly.tools.schedule import (
-            ENV_ACTIONS_SCHEDULE_REPOSITORIES,
             ENV_DEFAULT_TIMEZONE,
+            actions_schedule_repositories,
             make_schedule_tool,
             schedule_settings,
             service_from_settings,
@@ -134,11 +134,7 @@ def build_tools(
         if settings is not None:
             from strandly.tools.sessions import remote_invoker
 
-            actions_repositories = tuple(
-                r.strip()
-                for r in (config.get(ENV_ACTIONS_SCHEDULE_REPOSITORIES) or "").split(",")
-                if r.strip()
-            )
+            actions_repositories = actions_schedule_repositories(config)
             invoker = partial(remote_invoker, settings)
             tools.append(
                 make_schedule_tool(

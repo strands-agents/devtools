@@ -40,11 +40,13 @@ SLACK = {TRIGGER_SOURCE_KEY: "slack:U1", SLACK_CHANNEL_KEY: "C1", SLACK_USER_KEY
 class Env:
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
+        self.now = NOW
+        clock = lambda: self.now  # noqa: E731
         self.service = ScheduleService(
             JobStore(FakeDynamoDB(), "strandly-test-schedules"),
-            JobTimer(FakeScheduler(clock=lambda: NOW),
-                     TimerSettings("jobs", "arn:fn:invoker", "arn:role:jobs", "arn:sqs:dlq"), clock=lambda: NOW),
-            clock=lambda: NOW,
+            JobTimer(FakeScheduler(clock=clock),
+                     TimerSettings("jobs", "arn:fn:invoker", "arn:role:jobs", "arn:sqs:dlq"), clock=clock),
+            clock=clock,
             config=object(),
             run_check=lambda job, config: None,
             send=self._send,
@@ -68,6 +70,7 @@ def env(monkeypatch) -> Env:
     monkeypatch.setattr(schedule, "schedule_settings", lambda config: object())
     monkeypatch.setattr(schedule, "service_from_settings", lambda settings: env.service)
     monkeypatch.setattr(lifetime, "_first_invoke", None)
+    monkeypatch.setattr(lifetime, "_first_invoke_monotonic", 0.0)
     monkeypatch.setattr(lifetime, "_terminating", False)
     lifetime.mark_invoked(STARTED)
     return env
@@ -87,6 +90,49 @@ def test_the_check_waits_until_after_the_limit_then_wakes_once():
     assert _check(code, fire_at - timedelta(seconds=1)).fire is False
     woke = _check(code, fire_at)
     assert woke.fire and woke.done and woke.error is None
+    assert _check(code, fire_at + lifetime.STALE_AFTER).fire
+
+
+def test_a_check_first_run_long_after_its_time_ends_quietly():
+    # The schedules kill switch held it: resuming an hours-old run now would surprise everyone.
+    fire_at = NOW + timedelta(minutes=12)
+    late = _check(lifetime.continuation_code(fire_at), fire_at + lifetime.STALE_AFTER + timedelta(seconds=1))
+    assert late.done and not late.fire and late.error is None
+
+
+def test_an_expired_continuation_ends_without_a_wake_up(env):
+    job_id = lifetime.arm(FakeConfig(), _ctx(), now=NOW)
+    expires = datetime.fromisoformat(str(env.service.get(job_id).expires_at).replace("Z", "+00:00"))
+    env.now = expires + timedelta(minutes=1)
+    env.service.fire(job_id)
+    job = env.service.store.get(job_id)
+    assert env.sent == [] and job.check.outcome == "expired" and job.check.pending is None
+
+
+def _other_session_job(env: Env) -> str:
+    from strandly.ops.schedules.checks import CheckRequest
+    from strandly.ops.schedules.model import Actor
+
+    request = CheckRequest(name="PR 7", code="None", session_id=SID, context=SLACK)
+    return env.service.create_check(request, Actor("slack:U1", "agent", "slack")).id
+
+
+@pytest.mark.parametrize(
+    ("ctx", "stopped", "deleted"),
+    [
+        (_ctx(), True, True),  # Stop after the cut-off: the run is gone, its continuation too
+        (_ctx(), False, True),  # the person wrote again
+        (_ctx(**{TRIGGER_SOURCE_KEY: "scheduled:job-1"}), True, True),
+        (_ctx(**{WATCH_ID_KEY: "chk-x"}), False, False),  # the continuation's own run
+        (_ctx(**{TRIGGER_SOURCE_KEY: "message:spawn-x"}), False, False),  # no person
+    ],
+)
+def test_a_waiting_continuation_is_deleted_by_a_stop_or_a_persons_new_run(env, ctx, stopped, deleted):
+    job_id = lifetime.arm(FakeConfig(), _ctx(), now=NOW)
+    other = _other_session_job(env)
+    assert lifetime.disarm_session(FakeConfig(), ctx, stopped=stopped) == ([job_id] if deleted else [])
+    assert (env.service.store.get(job_id) is None) is deleted
+    assert env.service.store.get(other) is not None  # only lifetime continuations
 
 
 def test_the_wake_up_is_the_harness_continuation_prompt(env):
@@ -196,7 +242,8 @@ async def test_watch_arms_at_the_arming_point_and_a_cancel_during_arming_still_r
         return "chk-lifetime-1"
 
     monkeypatch.setattr(lifetime, "arm", slow_arm)
-    monkeypatch.setattr(lifetime, "_first_invoke", time.time() - AGENT_MAX_LIFETIME_SECONDS + 600)
+    monkeypatch.setattr(lifetime, "_first_invoke", None)
+    lifetime.mark_invoked(time.time() - AGENT_MAX_LIFETIME_SECONDS + 600)
     armed: list[str] = []
     task = asyncio.create_task(lifetime.watch(FakeConfig(), _ctx(), armed))
     while not arming.is_set():  # 10 minutes left: past the arming point, no sleep

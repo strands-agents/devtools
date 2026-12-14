@@ -5,7 +5,8 @@ and no way to read that deadline, so the instance records its first invocation i
 still going :data:`ARM_BEFORE_SECONDS` before the limit arms a check job for its conversation
 whose check fires shortly after the limit. A wake-up is refused while the session is busy, so it
 reaches the next instance, which resumes from the session snapshot (saved after every message).
-A run that ends on its own deletes its job, so only a run the limit actually cut off continues.
+A run that ends on its own deletes its job, so only a run the limit actually cut off continues;
+a Stop, or a new message from a person, deletes a continuation still waiting for its session.
 Like any check job armed from a wake-up, a continuation is bounded by the job that woke its run,
 so a chain gets at most :data:`MAX_CONTINUATIONS` and never outlives the first job.
 """
@@ -19,7 +20,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from strandly.core.constants import AGENT_MAX_LIFETIME_SECONDS
-from strandly.ops.schedules.model import LIFETIME_CHECK_NAME, parse_iso
+from strandly.core.context import WATCH_ID_KEY
+from strandly.ops import metrics
+from strandly.ops.schedules.model import LIFETIME_CHECK_NAME, STATUS_ACTIVE, parse_iso
 
 logger = logging.getLogger(__name__)
 
@@ -31,22 +34,35 @@ CHECK_EVERY_MINUTES = 2
 MAX_CONTINUATIONS = 2
 #: How long the first job of a chain lives; a continuation's job cannot outlive it.
 CHAIN_LIFETIME = timedelta(days=1)
+#: A check that first runs this long after its fire time (the kill switch was on) ends quietly.
+STALE_AFTER = timedelta(minutes=30)
 
 _first_invoke: float | None = None
+_first_invoke_monotonic = 0.0
 _terminating = False
+_first_run_claimed = False
 
 
 def mark_invoked(now: float | None = None) -> None:
     """Record this instance's first invocation (the microVM is created for it)."""
-    global _first_invoke
+    global _first_invoke, _first_invoke_monotonic
     if _first_invoke is None:
         _first_invoke = time.time() if now is None else now
+        _first_invoke_monotonic = time.monotonic() - (time.time() - _first_invoke)
 
 
 def mark_terminating() -> None:
     """The process is shutting down: a run ending now did not end on its own."""
     global _terminating
     _terminating = True
+
+
+def claim_first_run() -> bool:
+    """True for this instance's first run only: the one run that can find a continuation left
+    by an earlier instance of its session."""
+    global _first_run_claimed
+    first, _first_run_claimed = not _first_run_claimed, True
+    return first
 
 
 def deadline() -> float | None:
@@ -57,8 +73,13 @@ def deadline() -> float | None:
 def continuation_code(fire_at: datetime) -> str:
     """The check: wait until ``fire_at``, then wake the conversation once (its prompt is
     ``LIFETIME_WAKE_PROMPT``)."""
-    at = fire_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return f"None if now() < {at!r} else {{'fire': True, 'done': True, 'summary': 'session limit'}}"
+    at, stale = (
+        t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") for t in (fire_at, fire_at + STALE_AFTER)
+    )
+    return (
+        f"None if now() < {at!r} else {{'done': True, 'summary': 'stale'}} if now() > {stale!r} "
+        "else {'fire': True, 'done': True, 'summary': 'session limit'}"
+    )
 
 
 def arm(config: Any, ctx: Any, *, now: datetime | None = None) -> str | None:
@@ -66,7 +87,7 @@ def arm(config: Any, ctx: Any, *, now: datetime | None = None) -> str | None:
     from strandly.ops.schedules.checks import CheckRequest
     from strandly.ops.watches.model import resume_context
     from strandly.tools.schedule import (
-        ENV_ACTIONS_SCHEDULE_REPOSITORIES,
+        actions_schedule_repositories,
         check_actor,
         requester_of,
         schedule_settings,
@@ -78,12 +99,9 @@ def arm(config: Any, ctx: Any, *, now: datetime | None = None) -> str | None:
     if end is None or settings is None or not ctx.session_id:
         return None
     now = now or datetime.now(timezone.utc)
-    repos = tuple(
-        r.strip() for r in (config.get(ENV_ACTIONS_SCHEDULE_REPOSITORIES) or "").split(",") if r.strip()
-    )
     svc = service_from_settings(settings)
     try:
-        actor, origin, parent = check_actor(ctx, requester_of(ctx), svc, repos)
+        actor, origin, parent = check_actor(ctx, requester_of(ctx), svc, actions_schedule_repositories(config))
     except (ValueError, LookupError) as e:
         logger.info("lifetime: no continuation for session %s: %s", ctx.session_id, e)
         return None
@@ -110,7 +128,9 @@ def arm(config: Any, ctx: Any, *, now: datetime | None = None) -> str | None:
         job = svc.create_check(request, actor, origin=origin, parent_id=parent.id if parent else "")
     except ValueError as e:  # the service's ValidationError: the chain is spent, too many checks
         logger.warning("lifetime: no continuation for session %s: %s", ctx.session_id, e)
+        metrics.emit({metrics.LIFETIME_CONTINUATION_FAILURES: 1}, surface=metrics.SURFACE_AGENTCORE)
         return None
+    metrics.emit({metrics.LIFETIME_CONTINUATIONS: 1}, surface=metrics.SURFACE_AGENTCORE)
     logger.warning("lifetime: armed %s to continue session %s at %s", job.id, ctx.session_id, fire_at)
     return job.id
 
@@ -126,12 +146,37 @@ def disarm(config: Any, job_id: str) -> None:
     svc.delete(job_id, svc.get(job_id).created_by)
 
 
+def disarm_session(config: Any, ctx: Any, *, stopped: bool = False) -> list[str]:
+    """Delete the continuations still waiting for ``ctx``'s session when it is ``stopped`` or a
+    person starts a new run there; the ids deleted."""
+    from strandly.tools.schedule import requester_of, schedule_settings, service_from_settings
+
+    settings = schedule_settings(config)
+    if settings is None or not ctx.session_id:
+        return []
+    if not stopped:
+        event = ctx.event if isinstance(ctx.event, dict) else {}
+        requester = requester_of(ctx)
+        if event.get(WATCH_ID_KEY) or not requester.can_write or requester.origin in ("message", "scheduled"):
+            return []
+    svc = service_from_settings(settings)
+    waiting = [
+        job for job in svc.store.list_jobs(consistent=True)
+        if job.name == LIFETIME_CHECK_NAME and job.status == STATUS_ACTIVE
+        and job.check is not None and job.check.session_id == ctx.session_id
+    ]
+    for job in waiting:
+        svc.delete(job.id, job.created_by)
+        logger.warning("lifetime: deleted %s: session %s moved on", job.id, ctx.session_id)
+    return [job.id for job in waiting]
+
+
 async def watch(config: Any, ctx: Any, armed: list[str]) -> None:
     """Sleep until the arming point of this instance's lifetime, then arm (into ``armed``)."""
-    end = deadline()
-    if end is None:
+    if _first_invoke is None:
         return
-    await asyncio.sleep(max(0.0, end - ARM_BEFORE_SECONDS - time.time()))
+    arm_at = _first_invoke_monotonic + AGENT_MAX_LIFETIME_SECONDS - ARM_BEFORE_SECONDS
+    await asyncio.sleep(max(0.0, arm_at - time.monotonic()))
     arming = asyncio.ensure_future(asyncio.to_thread(arm, config, ctx))
     try:
         await asyncio.wait([arming])
@@ -143,5 +188,6 @@ async def watch(config: Any, ctx: Any, armed: list[str]) -> None:
         if arming.done() and not arming.cancelled():
             if arming.exception() is not None:
                 logger.error("lifetime: could not arm a continuation: %r", arming.exception())
+                metrics.emit({metrics.LIFETIME_CONTINUATION_FAILURES: 1}, surface=metrics.SURFACE_AGENTCORE)
             elif job_id := arming.result():
                 armed.append(job_id)

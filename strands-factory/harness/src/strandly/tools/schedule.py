@@ -895,6 +895,7 @@ __all__ = [
     "may_act_as_team",
     "SCHEDULE_TOOL_NAME",
     "Requester",
+    "actions_schedule_repositories",
     "actions_schedules_allowed",
     "check_actor",
     "expression_for",
@@ -904,6 +905,11 @@ __all__ = [
     "schedule_settings",
     "service_from_settings",
 ]
+
+
+def actions_schedule_repositories(config: Config) -> tuple[str, ...]:
+    """The repositories whose GitHub Actions runs may write schedules (``ENV_ACTIONS_SCHEDULE_REPOSITORIES``)."""
+    return tuple(r.strip() for r in (config.get(ENV_ACTIONS_SCHEDULE_REPOSITORIES) or "").split(",") if r.strip())
 
 
 def check_actor(
