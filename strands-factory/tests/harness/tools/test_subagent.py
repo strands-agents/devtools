@@ -211,6 +211,10 @@ def test_a_scope_naming_tools_the_parent_lacks_is_an_error():
     assert prepare_input({"task": "x", "tools": ["read"]}, offered)["tools"] == ["read"]
 
 
+def test_a_scope_may_name_web_search_which_every_subagent_keeps():
+    assert prepare_input({"task": "x", "tools": ["read", "web_search"]}, OFFERED)["tools"] == ["read"]
+
+
 def test_a_scope_of_only_subagent_is_an_error():
     with pytest.raises(ValueError, match="no tools"):
         prepare_input({"task": "x", "tools": ["subagent", "skills"]}, OFFERED)

@@ -457,8 +457,8 @@ class Naming:
 
     @property
     def agent_runtime_exec_role(self) -> str:
-        """The agent runtime's execution role — a fixed name, so RuntimeIam / WebSearch attach to
-        it by ``-c exec_role_name``."""
+        """The agent runtime's execution role — a fixed name, so RuntimeIam attaches to it by
+        ``-c exec_role_name``."""
         return f"{self.hyphen}-agent-runtime-exec"
 
     def agent_runtime_name(self, generation: int = 1) -> str:

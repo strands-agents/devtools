@@ -24,6 +24,8 @@ You ask in plain language. The agent picks a packaged skill when one fits the re
 | `brief` | Summarize recent activity across your repositories |
 | `diagrams`, `e2e-test`, `test-simplify`, `github` | Draw diagrams, run end-to-end tests, simplify a test suite, and use GitHub |
 
+The agent searches the web with `web_search` (Amazon Bedrock AgentCore Web Search on Bedrock models, the provider's own search on OpenAI, Anthropic, and Gemini models) and reads pages with `web_fetch`. Search results carry no publication date, so name the period you mean ("this week", "November 2026") when recency matters.
+
 Skills live in `harness/src/strandly/skills/`. The set is curated in code; an operator can add skill packs through the profile ([Deploy your own](deploy.md#extend-it)).
 
 ### How code reviews test behavior

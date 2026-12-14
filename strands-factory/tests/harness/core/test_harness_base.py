@@ -16,6 +16,8 @@ from strandly.core.agent import build_agent
 from strandly.core.config import Config
 from strandly.core.context import RuntimeContext
 
+BEDROCK_MODEL = "bedrock/global.anthropic.claude-haiku-5-5"
+
 
 @pytest.mark.asyncio
 async def test_prompt_base_layer_is_the_harness_contract(fake_model, tmp_path):
@@ -100,15 +102,42 @@ async def test_harness_file_tools_route_through_agent_sandbox(fake_model, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_builtin_tools_are_the_harness_defaults_minus_web_search_and_subagent(fake_model, tmp_path):
+async def test_builtin_tools_are_the_harness_defaults_minus_subagent(tmp_path):
     # Opt-out, not an allowlist: whatever the harness adds to its defaults flows in.
     from strands_harness import defaults
 
-    agent = await build_agent(Config(values={}), RuntimeContext(cwd=str(tmp_path)), model=fake_model)
-    expected = set(defaults.DEFAULT_BUILTIN_TOOLS) - {"web_search", "subagent"}
+    agent = await build_agent(Config(values={}), RuntimeContext(cwd=str(tmp_path)), model=BEDROCK_MODEL)
+    expected = set(defaults.DEFAULT_BUILTIN_TOOLS) - {"subagent"}
     assert expected <= set(agent.tool_names)
+    assert {"shell", "read", "write", "edit", "web_fetch", "programmatic_tool_caller", "web_search"} <= expected
+
+
+@pytest.mark.asyncio
+async def test_web_search_is_the_agentcore_tool_on_bedrock(tmp_path):
+    agent = await build_agent(Config(values={}), RuntimeContext(cwd=str(tmp_path)), model=BEDROCK_MODEL)
+    assert "web_search" in agent.tool_names
+    assert agent.tool_registry.registry["web_search"].tool_spec["inputSchema"]["json"]["required"] == ["query"]
+
+
+@pytest.mark.asyncio
+async def test_web_search_survives_a_subagent_scope(tmp_path):
+    # Like the docs MCP, web_search is a read-only lookup every scoped role keeps.
+    agent = await build_agent(
+        Config(values={}),
+        RuntimeContext(cwd=str(tmp_path)),
+        model=BEDROCK_MODEL,
+        spawn_depth=1,
+        allowed_tools=frozenset({"read"}),
+    )
+    assert "web_search" in agent.tool_names
+    assert not {"shell", "write", "edit", "web_fetch"} & set(agent.tool_names)
+
+
+@pytest.mark.asyncio
+async def test_web_search_is_left_out_for_a_model_without_search(fake_model, tmp_path):
+    # Naming web_search for a model the harness has no search for would raise in create_harness.
+    agent = await build_agent(Config(values={}), RuntimeContext(cwd=str(tmp_path)), model=fake_model)
     assert "web_search" not in agent.tool_names
-    assert {"shell", "read", "write", "edit", "web_fetch", "programmatic_tool_caller"} <= expected
 
 
 @pytest.mark.asyncio

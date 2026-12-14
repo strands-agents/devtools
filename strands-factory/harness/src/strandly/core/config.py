@@ -26,13 +26,6 @@ GITHUB_TOKEN = "STRANDLY_GITHUB_TOKEN"
 # only (no Issues / Pull requests), so a credential read out of the sandbox cannot speak as the agent
 # on GitHub. See Config.sandbox_git_token and docs/deploy.md.
 SANDBOX_GIT_TOKEN = "STRANDLY_SANDBOX_GIT_TOKEN"
-SEARCH_MCP_URL = "STRANDLY_SEARCH_MCP_URL"
-SEARCH_MCP_TOKEN = "STRANDLY_SEARCH_MCP_TOKEN"
-# "bearer" (default, STRANDLY_SEARCH_MCP_TOKEN as an Authorization header) or "sigv4" (SigV4-sign
-# with the process's ambient AWS credentials — the AgentCore Gateway web-search connector's AWS_IAM
-# authorizer type; no token to manage). See core/sigv4_httpx.py.
-SEARCH_MCP_AUTH = "STRANDLY_SEARCH_MCP_AUTH"
-SEARCH_MCP_REGION = "STRANDLY_SEARCH_MCP_REGION"
 # The SANDBOX AgentCore Runtime — a *second*, deliberately powerless runtime that every shell
 # command and file operation runs in (see sandbox/runtime.py). Required: unset, the agent refuses
 # to build (sandbox/select.py). Never the agent's own runtime ARN: the
@@ -407,24 +400,6 @@ class Config:
         if not self.slack_enabled or not home_channel_enabled(self.get(SLACK_HOME_CHANNEL_ENABLED)):
             return None
         return slack_channel_id(self.get(SLACK_HOME_CHANNEL))
-
-    @property
-    def search_mcp_url(self) -> str | None:
-        return self.get(SEARCH_MCP_URL)
-
-    @property
-    def search_mcp_token(self) -> str | None:
-        return self.get(SEARCH_MCP_TOKEN)
-
-    @property
-    def search_mcp_sigv4(self) -> bool:
-        """True when the web-search MCP endpoint expects SigV4 auth instead of a bearer token."""
-        return (self.get(SEARCH_MCP_AUTH) or "").strip().lower() == "sigv4"
-
-    @property
-    def search_mcp_region(self) -> str | None:
-        """Region to sign SigV4 requests for (the Gateway's region, independent of the deployment's)."""
-        return self.get(SEARCH_MCP_REGION) or self.aws_region
 
     @property
     def sandbox_runtime_arn(self) -> str | None:

@@ -28,6 +28,8 @@ Both runtimes are Amazon Bedrock AgentCore Runtimes.
 
 The agent's `shell`, `read`, `write`, and `edit` tools call the sandbox with `InvokeAgentRuntimeCommand`. The agent decides; the sandbox executes. Model-generated commands never run where the agent's credentials are. See [Operations](operations.md#the-sandbox) for the sandbox's lifecycle and limits.
 
+`web_search` is the harness's built-in tool. On a Bedrock model the agent runtime calls Amazon Bedrock AgentCore `InvokeWebSearch` in the deployment's Region (a model with its own search, such as OpenAI or Anthropic, uses that instead); results are a title, URL, and short excerpt, without a publication date. Like the docs MCP tools, every subagent keeps it whatever its tool scope.
+
 ![Inside an agent run. The agent runtime, on an AgentCore microVM, runs the Strands harness agent loop with its plugins (environment, skills, goal check). The loop calls the model on Amazon Bedrock, delegates to subagents that share the same sandbox, and calls two kinds of tools. File and shell tools (shell, read, write, edit) send commands to the sandbox runtime, an EC2 instance with a persistent workspace at /mnt/workspace, which clones and pushes with git. Host tools (use_github, use_slack, schedule, MCP tools) run in the agent runtime and write to GitHub as the bot. The run saves its session snapshot to S3 and its transcript to AgentCore Memory. The sandbox holds no secrets or agent token, and calls Bedrock only while sandbox_bedrock_grants is on.](assets/diagrams/agent-runtime.svg)
 
 *The agent holds the credentials and decides; every command it runs crosses into the sandbox, which holds none of them.*

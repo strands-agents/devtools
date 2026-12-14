@@ -1,12 +1,12 @@
 """Strandly's tools on top of the harness built-ins, each gated on configuration.
 
-The harness provides ``shell``, ``read``, ``write``, ``edit``, ``web_fetch`` and
-``programmatic_tool_caller``. This module adds ``subagent`` (depth 0 only), ``use_github`` (a GitHub
-token), ``use_slack`` (a Slack token and a Slack-triggered run, or the enabled home channel),
-``schedule``, ``notify_team`` and ``set_session_title`` (depth 0, unscoped, when their backends are
+The harness provides ``shell``, ``read``, ``write``, ``edit``, ``web_fetch``,
+``programmatic_tool_caller`` and, where the model supports it, ``web_search``. This module adds
+``subagent`` (depth 0 only), ``use_github`` (a GitHub token), ``use_slack`` (a Slack token and a
+Slack-triggered run, or the enabled home channel), ``schedule``, ``notify_team`` and ``set_session_title`` (depth 0, unscoped, when their backends are
 configured), ``sessions`` (any depth with a run ledger; send/cancel at depth 0, unscoped, with the
 schedules service), and the MCP tool providers. ``allowed_tools`` narrows the set for a scoped subagent
-(``constants.SUBAGENT_SCOPABLE_TOOLS``); the read-only MCP lookups stay available.
+(``constants.SUBAGENT_SCOPABLE_TOOLS``); the read-only lookups (MCP, ``web_search``) stay available.
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ def build_tools(
             )
         )
 
-    # MCP tool sources (strands-agents docs always; web-search when configured).
+    # MCP tool sources (the strands-agents docs MCP).
     #
     # A subagent REUSES the parent's providers rather than building its own. Same rule as the
     # sandbox above, but the reason is harder: the SDK *starts* each client during Agent

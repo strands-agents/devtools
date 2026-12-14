@@ -85,7 +85,7 @@ Retention is set in code, not in the profile. Change `SESSION_RETENTION_DAYS`, `
 | The model in `STRANDLY_MODEL` | The prompt, the conversation, and tool output | Every model call |
 | Anthropic, OpenAI, or Google Vertex AI | Whatever sandbox test code sends them | Only with `sandbox_provider_federation` set ([Direct model providers](operations.md#direct-model-providers)) |
 | Amazon Transcribe in the deployment's Region | Portal voice recordings | When a portal user sends a voice message |
-| Web search | The search queries the agent writes | Only with `STRANDLY_SEARCH_MCP_URL` in the config secret. The WebSearch stack's gateway uses the AgentCore Web Search connector |
+| Amazon Bedrock AgentCore Web Search in the deployment's Region | The search queries the agent writes | When the model runs on Bedrock. The agent runtime calls `InvokeWebSearch` with its execution role; the sandbox has no grant. A model with its own search (OpenAI, Anthropic, Gemini) uses that provider's search instead |
 | strandsagents.com | Requests for Strands documentation pages and the integrations catalog | When the agent uses its `strands_` tools |
 | Any website | Pages `web_fetch` requests, and anything sandbox code sends | Always, through the sandbox's NAT gateway |
 | GitHub | Comments, reviews, issues, pull requests, and commits in the managed repositories | With `STRANDLY_GITHUB_TOKEN` set, and `STRANDLY_SANDBOX_GIT_TOKEN` for pushes from the sandbox |

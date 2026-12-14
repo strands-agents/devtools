@@ -45,7 +45,7 @@ subagent(
 
 # Ecosystem
 subagent(
-  task="Gather the Ecosystem section. window=<lookback>. Use the `web` search tool with NATURAL-LANGUAGE queries (NOT the `site:` operator, which this index handles poorly; a plain topic query returns the primary source as a top hit). Cover: AI model releases / provider announcements; framework/library updates relevant to a Python+TypeScript agent SDK team; MCP / agent-tooling news; security advisories in our deps. Run at least one query per preferred domain from Sources; when a result is on a preferred domain, prefer it, and prefer the primary source over secondary coverage. Keep only in-window items. <=6 bullets, a link + one-line 'why it matters to us' each. If the `web` tool is absent (gated on STRANDLY_SEARCH_MCP_URL), say so in one line.",
+  task="Gather the Ecosystem section. window=<lookback>. Use the `web_search` tool with NATURAL-LANGUAGE queries (NOT the `site:` operator, which this index handles poorly; a plain topic query returns the primary source as a top hit). Results carry no publication date, so put recency in the query (the month and year, 'this week', 'announced', 'released'). Cover: AI model releases / provider announcements; framework/library updates relevant to a Python+TypeScript agent SDK team; MCP / agent-tooling news; security advisories in our deps. Run at least one query per preferred domain from Sources; when a result is on a preferred domain, prefer it, and prefer the primary source over secondary coverage. Keep only items whose snippet or page shows an in-window date (`web_fetch` the page when the snippet has none); drop an item you cannot date. <=6 bullets, a link + one-line 'why it matters to us' each. If `web_search` is absent or reports it is unavailable, say so in one line.",
   instructions=<content of skills/brief/writer.md>,
   model="fast",
 )
@@ -66,7 +66,7 @@ subagent(
 - **<headline>**: <why it matters to us> ([source](link))
 ```
 
-Both sections always present; an empty one is a single honest line ("Nothing notable shipped in the window.", "Web search not configured; ecosystem section skipped.").
+Both sections always present; an empty one is a single honest line ("Nothing notable shipped in the window.", "Web search unavailable; ecosystem section skipped.").
 
 ## Writing style (applies to the brief file)
 
