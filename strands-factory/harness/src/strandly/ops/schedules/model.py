@@ -252,8 +252,9 @@ class CheckSpec:
         """The prompt of the wake-up in ``pending``; the summary is fenced by a random boundary."""
         pending = self.pending or {}
         if name == LIFETIME_CHECK_NAME and pending.get("reason", "fired") == "fired":
-            number = int(self.state.get("continuation", 1))
-            return LIFETIME_WAKE_PROMPT.format(number=number, limit=self.state.get("of", number))
+            number, limit = self.state.get("continuation"), self.state.get("of")
+            if isinstance(number, int) and isinstance(limit, int):
+                return LIFETIME_WAKE_PROMPT.format(number=number, limit=limit)
         fence = f"CHECK-OUTPUT-{secrets.token_hex(8)}"
         lines = [
             f"WAKE-UP from check job `{name}` ({job_id}): {pending.get('reason', 'fired')}.",

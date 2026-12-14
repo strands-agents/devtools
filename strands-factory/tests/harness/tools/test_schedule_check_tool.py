@@ -69,6 +69,11 @@ def test_a_check_that_fails_its_first_run_is_not_armed(env):
     assert status == "error" and "KeyError" in text and env.checks() == []
 
 
+def test_the_lifetime_continuation_name_is_reserved_for_the_harness(env):
+    status, text = env.call(SLACK, action="create", name="lifetime-continuation", check="None")
+    assert status == "error" and "reserved" in text and env.checks() == []
+
+
 def test_a_github_check_needs_the_sandbox_token(monkeypatch):
     monkeypatch.setattr(Host, "_github_sync", lambda self, url: {"state": "open"})
     code = "pr = await github_get('/repos/o/r/pulls/1')\nNone"

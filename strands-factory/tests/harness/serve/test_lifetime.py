@@ -164,6 +164,8 @@ def test_another_check_jobs_wake_up_bounds_the_continuation_as_its_parent(env):
     roomy = lifetime.arm(FakeConfig(), _fire_and_wake(env, ci(5)), now=NOW)
     job = env.service.get(roomy)
     assert job.check.max_fires == 2 and job.created_by == alice and job.expires_at <= iso(NOW + timedelta(hours=48))
+    nearly_spent = env.service.get(lifetime.arm(FakeConfig(), _fire_and_wake(env, ci(2)), now=NOW))
+    assert nearly_spent.check.max_fires == 1 and nearly_spent.check.state == {"continuation": 1, "of": 1}
     assert lifetime.arm(FakeConfig(), _fire_and_wake(env, ci(1)), now=NOW) is None  # spent
     assert lifetime.arm(FakeConfig(), _fire_and_wake(env, ci(5, minutes=5)), now=NOW) is None  # expires first
     # A continuation's run arming a CI check cannot restart the chain through it.

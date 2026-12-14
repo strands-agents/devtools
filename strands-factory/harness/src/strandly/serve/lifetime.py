@@ -88,14 +88,14 @@ def arm(config: Any, ctx: Any, *, now: datetime | None = None) -> str | None:
         logger.info("lifetime: no continuation for session %s: %s", ctx.session_id, e)
         return None
     fire_at = datetime.fromtimestamp(end + FIRE_AFTER_SECONDS, timezone.utc)
-    number = 1
+    number, left = 1, MAX_CONTINUATIONS
     if parent is not None and parent.check is not None:
-        left = min(MAX_CONTINUATIONS, parent.check.max_fires - parent.check.fires)
+        if parent.name == LIFETIME_CHECK_NAME:
+            number = int(parent.check.state.get("continuation", 0)) + 1
+        left = min(MAX_CONTINUATIONS - number + 1, parent.check.max_fires - parent.check.fires)
         if left < 1 or parse_iso(str(parent.expires_at)) <= fire_at:
             logger.warning("lifetime: session %s has no continuation left", ctx.session_id)
             return None
-        if parent.name == LIFETIME_CHECK_NAME:
-            number = int(parent.check.state.get("continuation", 0)) + 1
     request = CheckRequest(
         name=LIFETIME_CHECK_NAME,
         code=continuation_code(fire_at),
@@ -103,8 +103,8 @@ def arm(config: Any, ctx: Any, *, now: datetime | None = None) -> str | None:
         context=resume_context(ctx.event),
         every_minutes=CHECK_EVERY_MINUTES,
         expires_at=now + CHAIN_LIFETIME,
-        max_fires=MAX_CONTINUATIONS - number + 1,
-        state={"continuation": number, "of": MAX_CONTINUATIONS},
+        max_fires=left,
+        state={"continuation": number, "of": number + left - 1},
     )
     try:
         job = svc.create_check(request, actor, origin=origin, parent_id=parent.id if parent else "")

@@ -67,6 +67,7 @@ from strandly.ops.schedules.dispatch import is_slack_dm
 from strandly.ops.schedules.messages import MESSAGE_SOURCE_RE
 from strandly.ops.schedules.model import (
     KIND_ONCE,
+    LIFETIME_CHECK_NAME,
     SESSION_MODES,
     SURFACE_AGENT,
     TEAM_ACTOR_ID,
@@ -725,6 +726,8 @@ def make_schedule_tool(
         try:
             svc = service()
             actor, origin, _ = check_actor(ctx, requester, svc, actions_schedule_repositories)
+            if name.strip() == LIFETIME_CHECK_NAME:
+                return _result("error", f"the name {LIFETIME_CHECK_NAME!r} is reserved for the harness")
             minutes = _check_minutes(when)
             state = json.loads(check_state) if check_state.strip() else {}
             if not isinstance(state, dict):
