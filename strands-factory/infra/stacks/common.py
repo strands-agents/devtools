@@ -154,6 +154,8 @@ SESSION_STORE_PREFIXES = ("session", "context")
 # Chat attachments (``uploads/<session_id>/<upload_id>/<name>``): the dashboard API presigns the
 # browser's upload, the runtime reads it into the sandbox. Mirrors strandly.core.uploads.UPLOADS_PREFIX.
 SESSION_UPLOADS_PREFIX = "uploads"
+# Amazon Transcribe's transcript of an audio upload, next to it. Mirrors strandly.core.uploads.TRANSCRIPT_NAME.
+TRANSCRIPT_NAME = "transcript.json"
 # Idle expiration of a session's SNAPSHOT (``session/<surface>-…``, rewritten on every message, so
 # S3's age-since-last-write is the session's idle time), in days, by session-id surface; "*" is the
 # default (GitHub ``gh-…`` threads get revisited weeks later). Surfaces are the id builders' prefixes
@@ -370,8 +372,8 @@ class Naming:
 
     @property
     def transcribe_job_prefix(self) -> str:
-        """Amazon Transcribe job names of voice messages: ``<this>-<uploadId>`` (dashboard API)."""
-        return f"{self.hyphen}-voice"
+        """Amazon Transcribe job names for audio attachments: ``<this>-<uploadId>`` (the runtime)."""
+        return f"{self.hyphen}-audio"
 
     @property
     def poller_function(self) -> str:
@@ -603,47 +605,45 @@ def session_upload_statements(
     return statements
 
 
-def voice_transcription_statements(
-    bucket: str, naming: Naming, region: str, account: str, key_arn: str
+def transcription_statements(
+    bucket: str, naming: Naming, region: str, account: str
 ) -> list[iam.PolicyStatement]:
-    """IAM for the dashboard API's Amazon Transcribe jobs over voice uploads.
+    """IAM for the runtime's Amazon Transcribe jobs over audio attachments it cannot give the model.
 
-    Transcribe reads the recording and writes the transcript with the caller's credentials, so
-    this role needs GetObject under ``uploads/`` (it already has PutObject there and the session
-    key via S3 from :func:`session_upload_statements` and :func:`session_store_statements`).
-    ``StartTranscriptionJob`` has no resource type, so it is conditioned on the output location
-    and on ``key_arn``, the session key's ARN the handler passes as the output key;
-    ``GetTranscriptionJob`` is scoped to this deployment's job names. Transcribe requires the
-    caller to be allowed to use the output encryption key: DescribeKey, Encrypt and GenerateDataKey
-    on the session key, via Transcribe only.
+    Transcribe reads the upload and writes ``uploads/<session>/<upload>/transcript.json`` with the
+    caller's credentials: the runtime already reads ``uploads/`` and uses the session key via S3
+    (:func:`session_upload_statements`, :func:`session_store_statements`), so this adds PutObject
+    on transcripts only. ``StartTranscriptionJob`` has no resource type, so it is conditioned on
+    the output location and a KMS key of this account; Transcribe needs DescribeKey, Encrypt and
+    GenerateDataKey on that key, granted on the session key via Transcribe only.
+    ``GetTranscriptionJob`` is scoped to this deployment's job names.
     """
     from aws_cdk import aws_iam as iam
 
+    transcripts = f"{SESSION_UPLOADS_PREFIX}/*/{TRANSCRIPT_NAME}"
     return [
         iam.PolicyStatement(
-            sid="VoiceUploadsRead",
-            actions=["s3:GetObject"],
-            resources=[f"arn:aws:s3:::{bucket}/{SESSION_UPLOADS_PREFIX}/*"],
+            sid="TranscriptsWrite",
+            actions=["s3:PutObject"],
+            resources=[f"arn:aws:s3:::{bucket}/{transcripts}"],
         ),
         iam.PolicyStatement(
-            sid="VoiceTranscribeStart",
+            sid="TranscribeStart",
             actions=["transcribe:StartTranscriptionJob"],
             resources=["*"],
             conditions={
-                "StringEquals": {
-                    "transcribe:OutputBucketName": bucket,
-                    "transcribe:OutputEncryptionKMSKeyId": key_arn,
-                },
-                "StringLike": {"transcribe:OutputKey": f"{SESSION_UPLOADS_PREFIX}/*"},
+                "StringEquals": {"transcribe:OutputBucketName": bucket},
+                "StringLike": {"transcribe:OutputKey": transcripts},
+                "ArnLike": {"transcribe:OutputEncryptionKMSKeyId": f"arn:aws:kms:{region}:{account}:key/*"},
             },
         ),
         iam.PolicyStatement(
-            sid="VoiceTranscribeRead",
+            sid="TranscribeRead",
             actions=["transcribe:GetTranscriptionJob"],
             resources=[f"arn:aws:transcribe:{region}:{account}:transcription-job/{naming.transcribe_job_prefix}-*"],
         ),
         iam.PolicyStatement(
-            sid="VoiceTranscribeKey",
+            sid="TranscribeKey",
             actions=["kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey"],
             resources=[f"arn:aws:kms:{region}:{account}:key/*"],
             conditions={
@@ -654,19 +654,19 @@ def voice_transcription_statements(
     ]
 
 
-def voice_environment(naming: Naming, languages: list[str]) -> dict[str, str]:
-    """The dashboard API's voice settings: its job-name prefix, and ``-c voice_languages`` if set.
+def transcribe_settings(naming: Naming, languages: list[str]) -> dict[str, str]:
+    """The runtime's Transcribe settings: its job-name prefix, and ``-c transcribe_languages`` if set.
 
     Raises:
         ValueError: On a language that is not a code like ``en-US``.
     """
     for code in languages:
         if not re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}", code):
-            raise ValueError(f"voice_languages: {code!r} is not a language code like 'en-US'")
-    env = {"STRANDLY_TRANSCRIBE_JOB_PREFIX": naming.transcribe_job_prefix}
+            raise ValueError(f"transcribe_languages: {code!r} is not a language code like 'en-US'")
+    settings = {"STRANDLY_TRANSCRIBE_JOB_PREFIX": naming.transcribe_job_prefix}
     if languages:
-        env["STRANDLY_VOICE_LANGUAGES"] = ",".join(languages)
-    return env
+        settings["STRANDLY_TRANSCRIBE_LANGUAGES"] = ",".join(languages)
+    return settings
 
 
 def memory_arn(region: str, account: str, naming: Naming, memory_id: str | None = None) -> str:

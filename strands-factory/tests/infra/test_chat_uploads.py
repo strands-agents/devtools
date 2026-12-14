@@ -67,7 +67,7 @@ def test_uploads_expire_with_the_session_data():
 
 
 def test_the_bucket_cors_rule_names_the_portal_origin_only(dashboard: Template):
-    (cors,) = [r for r in dashboard.find_resources("Custom::AWS").values() if "putBucketCors" in json.dumps(r)]
+    (cors,) = dashboard.find_resources("Custom::AWS").values()
     create = json.dumps(cors["Properties"]["Create"])
     assert "putBucketCors" in create and _BUCKET in create
     assert "PortalDistribution" in create  # the origin is the portal's own distribution
@@ -106,16 +106,18 @@ def test_the_portal_may_reach_the_bucket_and_the_route_exists(dashboard: Templat
     assert env["STRANDLY_UPLOAD_KMS_KEY"] == "arn:aws:kms:us-west-2:111111111111:alias/example-agent-preview-sessions"
 
 
-def test_the_runtime_may_only_read_uploads():
+def test_the_runtime_may_only_read_uploads_and_write_their_transcripts():
     stack = RuntimeIamStack(cdk.App(), "RuntimeIam", naming=_NAMING, exec_role_names=["agent-role"],
                             session_bucket=_BUCKET, env=_ENV)
     uploads = _uploads(_statements(Template.from_stack(stack)))
     assert uploads == [{"Action": "s3:GetObject", "Effect": "Allow", "Sid": "SessionUploadsRead",
-                        "Resource": f"arn:aws:s3:::{_BUCKET}/uploads/*"}]
+                        "Resource": f"arn:aws:s3:::{_BUCKET}/uploads/*"},
+                       {"Action": "s3:PutObject", "Effect": "Allow", "Sid": "TranscriptsWrite",
+                        "Resource": f"arn:aws:s3:::{_BUCKET}/uploads/*/transcript.json"}]
 
 
-def test_the_runtime_may_decrypt_with_the_session_key_via_s3_only():
-    """A presigned GET of an SSE-KMS object decrypts as its signer, the runtime: it needs exactly this."""
+def test_the_runtime_may_use_the_session_key_via_s3_and_transcribe_only():
+    """A presigned GET of an SSE-KMS object decrypts as its signer, the runtime; Transcribe encrypts transcripts."""
     stack = RuntimeIamStack(cdk.App(), "RuntimeIam", naming=_NAMING, exec_role_names=["agent-role"],
                             session_bucket=_BUCKET, env=_ENV)
     kms = [st for st in _statements(Template.from_stack(stack)) if any(a.startswith("kms:") for a in _actions(st))]
@@ -124,6 +126,11 @@ def test_the_runtime_may_decrypt_with_the_session_key_via_s3_only():
         "Resource": "arn:aws:kms:us-west-2:111111111111:key/*",
         "Condition": {"ForAnyValue:StringEquals": {"kms:ResourceAliases": _NAMING.session_key_alias},
                       "StringEquals": {"kms:ViaService": "s3.us-west-2.amazonaws.com"}},
+    }, {
+        "Action": ["kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey"], "Effect": "Allow", "Sid": "TranscribeKey",
+        "Resource": "arn:aws:kms:us-west-2:111111111111:key/*",
+        "Condition": {"ForAnyValue:StringEquals": {"kms:ResourceAliases": _NAMING.session_key_alias},
+                      "StringEquals": {"kms:ViaService": "transcribe.us-west-2.amazonaws.com"}},
     }]
 
 

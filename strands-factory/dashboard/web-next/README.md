@@ -83,6 +83,9 @@ Feature modules own their GitHub queries (`features/<area>/data.ts` on `client.g
   once with its reasons as chips.
 - **Writes are the user's own words/decisions** (comment, review, assign, label, close) under the
   user's token. The portal never posts AI content with the user's token.
+- **Voice messages are attachments.** The composer's record button attaches the recording
+  (≤ 5 min) like any file, and a message may carry only attachments. The agent hears it if its
+  model accepts audio; otherwise the runtime gives it an Amazon Transcribe transcript.
 
 ## Strandly context (`invocationContext.userContext`)
 

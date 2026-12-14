@@ -136,6 +136,9 @@ backend = BackendStack(
     # The Code Interpreter's Bedrock/ABAC execution role. The harness has no Code Interpreter
     # backend (sandbox code gets Bedrock through sandbox_bedrock_grants), so it is opt-in.
     ci_bedrock_role=ctx_bool("ci_bedrock_role", False),
+    # Languages of audio attachments Amazon Transcribe transcribes (comma-separated codes); unset
+    # identifies the language.
+    transcribe_languages=ctx_list("transcribe_languages"),
     env=env,
 )
 
@@ -179,8 +182,6 @@ dashboard = DashboardStack(
     # transcript falls back to the ledger reconstruction.
     memory_id=ctx("memory_id"),
     actions=actions_ingress,
-    # Languages voice messages are in (comma-separated codes); unset identifies the language.
-    voice_languages=ctx_list("voice_languages"),
     env=env,
 )
 # Deploy order only (no exports): the Dashboard stack sets the sessions bucket's CORS rule, so it

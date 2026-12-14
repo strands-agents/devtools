@@ -140,14 +140,10 @@ def test_render_names_each_file_and_each_failure():
     assert render_attachments([]) is None
 
 
-@pytest.mark.asyncio
-async def test_a_voice_recording_arrives_as_an_attachment_marked_voice():
-    voice = _item(name="voice.webm", contentType="audio/webm", source="voice", size=4)
-    results = await _copy([voice], SID, FakeSandbox(), FakeBucket())
-    text = render_attachments(results) or ""
-    assert '"path": "/mnt/workspace/uploads/' in text and '"source": "voice"}' in text
-    assert "the message text is Amazon Transcribe's transcript" in text
-    assert "Amazon Transcribe" not in (render_attachments([{"name": "voice.webm", "source": "voice", "error": "e"}]) or "")
+def test_render_explains_audio_only_when_audio_arrived():
+    audio = {**_item(name="memo.webm", contentType="audio/webm"), "path": "/p"}
+    assert "Amazon Transcribe" in (render_attachments([audio]) or "")
+    assert "Amazon Transcribe" not in (render_attachments([{"name": "memo.webm", "error": "e"}]) or "")
     assert "Amazon Transcribe" not in (render_attachments([{**_item(), "path": "/p"}]) or "")
 
 
@@ -265,6 +261,8 @@ class CancellableAgent:
         import threading
 
         self._cancel_signal = threading.Event()
+        self.messages: list[Any] = []
+        self.model = None
 
 
 def _invoke(plugin: Attachments, agent: Any, ctx: RuntimeContext, messages: list | None = None):

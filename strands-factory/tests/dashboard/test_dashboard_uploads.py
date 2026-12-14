@@ -147,8 +147,10 @@ def test_build_upload_signer_needs_the_bucket_and_key(monkeypatch):
 class Invoker:
     def __init__(self):
         self.kwargs: list[dict[str, Any]] = []
+        self.messages: list[str] = []
 
     def launch(self, session_id: str, message: str, **kwargs: Any) -> dict:
+        self.messages.append(message)
         self.kwargs.append(kwargs)
         return {"status": "accepted", "taskId": "t1"}
 
@@ -163,6 +165,21 @@ def test_chat_forwards_checked_attachments_with_their_keys():
     status, _ = handler.route(_post("/api/chat", body, _claims()), None, inv)
     assert status == 200
     assert inv.kwargs[0]["attachments"] == [{**_attachment(), "key": f"uploads/{SID}/{UID}/a.txt"}]
+
+
+def test_a_message_of_attachments_alone_gets_a_fixed_text():
+    inv = Invoker()
+    audio = _attachment(name="memo.webm", contentType="audio/webm", source="voice")
+    status, _ = handler.route(_post("/api/chat", {"session_id": SID, "attachments": [audio]}, _claims()), None, inv)
+    assert status == 200 and inv.messages == [uploads.ATTACHMENTS_ONLY_MESSAGE]
+    assert "source" not in inv.kwargs[0]["attachments"][0]
+    status, _ = handler.route(_post("/api/chat", {"session_id": SID, "message": " "}, _claims()), None, inv)
+    assert status == 400
+
+
+def test_there_is_no_transcribe_route():
+    status, _ = handler.route(_post("/api/chat/transcribe", {"session_id": SID, "uploadId": UID}, _claims()), None)
+    assert status == 404
 
 
 def test_chat_without_attachments_forwards_none():

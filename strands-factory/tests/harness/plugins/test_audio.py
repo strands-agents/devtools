@@ -1,0 +1,282 @@
+"""Audio attachments: heard by a model that takes audio, transcribed for one that does not.
+
+Hermetic: a fake bucket serves the upload, a fake Amazon Transcribe client runs the job.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import json
+import logging
+from typing import Any
+
+import pytest
+from strands import Agent
+from strands.models import ModelCapabilities, ModelInfo
+
+from strandly.core.context import RUN_CONTEXT_STATE_KEY, RuntimeContext
+from strandly.core.uploads import MAX_AUDIO_BYTES
+from strandly.plugins import audio as audio_mod
+from strandly.plugins.attachments import (
+    HEARD_PREFIX,
+    NOT_HEARD_PREFIX,
+    TRANSCRIPT_PREFIX,
+    Attachments,
+)
+from strandly.plugins.audio import Transcriber, TranscriptionError, accepts_audio, build_transcriber
+
+SID = "portal-alice-20300101-abcdef"
+UID = "0123456789abcdef0123456789abcdef"
+KEY = f"uploads/{SID}/{UID}/memo.webm"
+AUDIO = b"\x1aE\xdf\xa3 not really webm"
+SPOKEN = "please look at issue forty two"
+KMS = "arn:aws:kms:us-west-2:111111111111:key/abcd"
+
+
+def _with_audio(model: Any, *accepted: str) -> Any:
+    model.update_config(model_info=ModelInfo(capabilities=ModelCapabilities(accepted_mime_types=accepted)))
+    return model
+
+
+class FakeBucket:
+    name = "sessions-bucket"
+
+    def __init__(self, kms: str | None = KMS):
+        self.objects: dict[str, bytes] = {KEY: AUDIO}
+        self.reads: list[str] = []
+        self._kms = kms
+
+    async def presign(self, key: str) -> str:
+        return f"https://bucket.test/{key}"
+
+    async def read(self, key: str, max_bytes: int) -> bytes:
+        self.reads.append(key)
+        body = self.objects[key]
+        if len(body) > max_bytes:
+            raise ValueError("too big")
+        return body
+
+    async def kms_key(self, key: str) -> str | None:
+        return self._kms
+
+
+class FakeSandbox:
+    def start_downloads(self, files: list[dict[str, Any]]) -> concurrent.futures.Future:
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        future.set_result({f["path"]: "ok" for f in files})
+        return future
+
+
+class AwsError(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
+class FakeTranscribe:
+    """``start_transcription_job`` / ``get_transcription_job``; a finished job writes its transcript."""
+
+    def __init__(self, bucket: FakeBucket, statuses: list[str] | None = None, start_error: Exception | None = None):
+        self.bucket = bucket
+        self.started: list[dict[str, Any]] = []
+        self._statuses = statuses or ["IN_PROGRESS", "COMPLETED"]
+        self._start_error = start_error
+
+    def start_transcription_job(self, **kwargs: Any) -> None:
+        self.started.append(kwargs)
+        if self._start_error:
+            raise self._start_error
+
+    def get_transcription_job(self, TranscriptionJobName: str) -> dict[str, Any]:
+        status = self._statuses.pop(0) if len(self._statuses) > 1 else self._statuses[0]
+        if status == "COMPLETED":
+            transcript = {"results": {"transcripts": [{"transcript": SPOKEN}]}}
+            self.bucket.objects[f"uploads/{SID}/{UID}/transcript.json"] = json.dumps(transcript).encode()
+        return {"TranscriptionJob": {"TranscriptionJobStatus": status, "FailureReason": "bad media"}}
+
+
+@pytest.fixture(autouse=True)
+def _fast_polls(monkeypatch):
+    monkeypatch.setattr(audio_mod, "TRANSCRIBE_POLL_SECONDS", 0)
+
+
+def _upload(**over: Any) -> dict[str, Any]:
+    return {"uploadId": UID, "name": "memo.webm", "size": len(AUDIO), "contentType": "audio/webm", "key": KEY, **over}
+
+
+def _recording_model(model: Any, seen: list[list]) -> Any:
+    original = model.stream
+
+    async def stream(*args, **kwargs):
+        seen.append(list(kwargs.get("messages", args[0] if args else [])))
+        async for ev in original(*args, **kwargs):
+            yield ev
+
+    model.stream = stream
+    return model
+
+
+async def _turn(agent: Agent, attachments: list[dict[str, Any]] | None = None) -> None:
+    ctx = RuntimeContext(session_id=SID, event={"prompt": "here", **({"attachments": attachments} if attachments else {})})
+    async for _ in agent.stream_async("here", invocation_state={RUN_CONTEXT_STATE_KEY: ctx}):
+        pass
+
+
+def _agent(model: Any, bucket: FakeBucket, transcribe: FakeTranscribe | None) -> Agent:
+    transcriber = Transcriber(bucket, "dep-audio", ["en-US"], transcribe=transcribe) if transcribe else None
+    return Agent(model=model, plugins=[Attachments(FakeSandbox(), bucket, transcriber)])  # type: ignore[arg-type]
+
+
+def test_accepts_audio_reads_the_model_info(text_model):
+    assert accepts_audio(_with_audio(text_model("ok"), "audio/*"), "webm")
+    assert accepts_audio(_with_audio(text_model("ok"), "image/png", "AUDIO/WEBM"), "webm")
+    assert not accepts_audio(_with_audio(text_model("ok"), "audio/mp3"), "webm")
+    assert not accepts_audio(_with_audio(text_model("ok"), "image/*"), "webm")
+    assert not accepts_audio(text_model("ok"), "webm")  # unknown is not "yes": it gets a transcript
+    assert not accepts_audio(object(), "webm")
+
+
+@pytest.mark.asyncio
+async def test_an_audio_capable_model_hears_the_audio(text_model, caplog):
+    seen: list[list] = []
+    bucket = FakeBucket()
+    transcribe = FakeTranscribe(bucket)
+    agent = _agent(_recording_model(_with_audio(text_model("ok"), "audio/*"), seen), bucket, transcribe)
+    with caplog.at_level(logging.DEBUG):
+        await _turn(agent, [_upload()])
+    content = agent.messages[0]["content"]
+    assert {"audio": {"format": "webm", "source": {"bytes": AUDIO}}} in content
+    assert content[content.index({"audio": {"format": "webm", "source": {"bytes": AUDIO}}}) - 1]["text"].startswith(
+        HEARD_PREFIX)
+    assert any("audio" in b for b in seen[0][0]["content"])  # what the model received
+    assert transcribe.started == [] and bucket.reads == [KEY]
+    assert str(AUDIO) not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_model_without_audio_gets_a_labeled_transcript(text_model, caplog):
+    seen: list[list] = []
+    bucket = FakeBucket()
+    transcribe = FakeTranscribe(bucket)
+    agent = _agent(_recording_model(_with_audio(text_model("ok"), "image/*"), seen), bucket, transcribe)
+    with caplog.at_level(logging.DEBUG):
+        await _turn(agent, [_upload()])
+    content = agent.messages[0]["content"]
+    assert not any("audio" in b for b in content)
+    [transcript] = [b["text"] for b in content if b.get("text", "").startswith(TRANSCRIPT_PREFIX)]
+    assert transcript.endswith(f"\n> {SPOKEN}") and '"name": "memo.webm"' in transcript
+    assert {"text": transcript} in seen[0][0]["content"]
+    [job] = transcribe.started
+    assert job["TranscriptionJobName"] == f"dep-audio-{UID}"
+    assert job["Media"] == {"MediaFileUri": f"s3://sessions-bucket/{KEY}"} and job["MediaFormat"] == "webm"
+    assert job["OutputKey"] == f"uploads/{SID}/{UID}/transcript.json" and job["OutputEncryptionKMSKeyId"] == KMS
+    assert job["LanguageCode"] == "en-US"
+    assert SPOKEN not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("transcribe_kwargs", "kms", "reason"),
+    [
+        ({"statuses": ["FAILED"]}, KMS, "Amazon Transcribe could not transcribe it (bad media)"),
+        ({"start_error": AwsError("AccessDeniedException")}, KMS, "Amazon Transcribe failed (AccessDeniedException)"),
+        ({}, None, "the upload is not encrypted with a KMS key"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_failed_transcription_tells_the_model_why(text_model, transcribe_kwargs, kms, reason):
+    bucket = FakeBucket(kms=kms)
+    agent = _agent(text_model("ok"), bucket, FakeTranscribe(bucket, **transcribe_kwargs))
+    await _turn(agent, [_upload()])
+    [note] = [b["text"] for b in agent.messages[0]["content"] if b.get("text", "").startswith(NOT_HEARD_PREFIX)]
+    assert json.loads(note[len(NOT_HEARD_PREFIX):]) == {"name": "memo.webm", "uploadId": UID, "reason": reason}
+    assert agent.messages[-1]["role"] == "assistant"  # the turn still ran
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_job_is_reused():
+    bucket = FakeBucket()
+    transcribe = FakeTranscribe(bucket, start_error=AwsError("ConflictException"))
+    assert await Transcriber(bucket, "p", [], transcribe=transcribe).transcribe(SID, _upload(), "webm") == SPOKEN
+
+
+@pytest.mark.asyncio
+async def test_transcription_stops_on_cancel_and_on_timeout(monkeypatch):
+    bucket = FakeBucket()
+    running = FakeTranscribe(bucket, statuses=["IN_PROGRESS"])
+    with pytest.raises(TranscriptionError, match="cancelled"):
+        await Transcriber(bucket, "p", [], transcribe=running).transcribe(SID, _upload(), "webm", lambda: True)
+    monkeypatch.setattr(audio_mod, "TRANSCRIBE_TIMEOUT_SECONDS", -1)
+    with pytest.raises(TranscriptionError, match="took longer"):
+        await Transcriber(bucket, "p", ["en-US", "de-DE"], transcribe=running).transcribe(SID, _upload(), "webm")
+    assert running.started[-1]["IdentifyLanguage"] is True
+    assert running.started[-1]["LanguageOptions"] == ["en-US", "de-DE"]
+
+
+@pytest.mark.parametrize(
+    ("upload", "transcribe", "reason"),
+    [
+        (_upload(size=MAX_AUDIO_BYTES + 1), True, "it is over the 5 MB audio limit"),
+        (_upload(), False, "this deployment has no Amazon Transcribe set up"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_audio_over_the_limit_or_without_transcribe_is_only_a_file(text_model, upload, transcribe, reason):
+    bucket = FakeBucket()
+    fake = FakeTranscribe(bucket)
+    agent = _agent(text_model("ok"), bucket, fake if transcribe else None)
+    await _turn(agent, [upload])
+    content = agent.messages[0]["content"]
+    assert any(f'"reason": "{reason}"' in b.get("text", "") for b in content)
+    assert any(b.get("text", "").startswith("[Attached files] ") for b in content)  # still copied
+    assert fake.started == [] and bucket.reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_stored_audio_block_becomes_a_transcript_for_a_model_without_audio(text_model):
+    bucket = FakeBucket()
+    transcribe = FakeTranscribe(bucket)
+    heard = _agent(_with_audio(text_model("ok"), "audio/*"), bucket, transcribe)
+    await _turn(heard, [_upload()])
+    assert transcribe.started == []
+
+    # The session switches to a model without audio: the rebuilt agent restores the history.
+    seen: list[list] = []
+    agent = _agent(_recording_model(text_model("ok"), seen), bucket, transcribe)
+    agent.messages = heard.messages
+    await _turn(agent)
+    first = agent.messages[0]["content"]
+    assert not any("audio" in b for b in first)
+    assert any(b.get("text", "").startswith(TRANSCRIPT_PREFIX) and SPOKEN in b["text"] for b in first)
+    assert len(transcribe.started) == 1 and not any("audio" in b for m in seen[0] for b in m["content"])
+
+
+@pytest.mark.asyncio
+async def test_two_audio_files_are_handled_together(text_model):
+    bucket = FakeBucket()
+    other = "fedcba9876543210fedcba9876543210"
+    bucket.objects[f"uploads/{SID}/{other}/b.ogg"] = AUDIO
+    agent = _agent(_with_audio(text_model("ok"), "audio/*"), bucket, None)
+    await asyncio.wait_for(_turn(agent, [_upload(), _upload(uploadId=other, name="b.ogg", contentType="audio/ogg",
+                                                             key=f"uploads/{SID}/{other}/b.ogg")]), 5)
+    formats = [b["audio"]["format"] for b in agent.messages[0]["content"] if "audio" in b]
+    assert formats == ["webm", "ogg"]
+
+
+def test_no_transcriber_without_a_job_prefix():
+    from strandly.core.config import Config
+
+    assert build_transcriber(Config({}), FakeBucket()) is None  # type: ignore[arg-type]
+    config = Config({"STRANDLY_TRANSCRIBE_JOB_PREFIX": "dep-audio", "STRANDLY_TRANSCRIBE_LANGUAGES": " en-US, de-DE,"})
+    assert build_transcriber(config, None) is None
+    assert isinstance(build_transcriber(config, FakeBucket()), Transcriber)  # type: ignore[arg-type]
+    assert config.transcribe_languages == ["en-US", "de-DE"]
+
+
+@pytest.mark.asyncio
+async def test_an_audio_file_named_like_the_transcript_is_not_transcribed():
+    bucket = FakeBucket()
+    transcribe = FakeTranscribe(bucket)
+    with pytest.raises(TranscriptionError, match="overwritten"):
+        await Transcriber(bucket, "p", [], transcribe=transcribe).transcribe(SID, _upload(name="transcript.json"), "webm")
+    assert transcribe.started == []

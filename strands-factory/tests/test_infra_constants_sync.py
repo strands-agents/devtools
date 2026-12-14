@@ -503,6 +503,7 @@ def test_chat_uploads_share_one_prefix_and_one_set_of_limits():
 
     found = _module_constants(_COMMON)
     assert found["SESSION_UPLOADS_PREFIX"] == uploads.UPLOADS_PREFIX
+    assert found["TRANSCRIPT_NAME"] == uploads.TRANSCRIPT_NAME
     assert uploads.UPLOADS_PREFIX in found["SESSION_RETENTION_PREFIXES"]
     portal = (_ROOT / "dashboard" / "web-next" / "src" / "lib" / "attachments.ts").read_text()
     for name in ("MAX_UPLOAD_BYTES", "MAX_ATTACHMENTS_PER_MESSAGE", "MAX_ATTACHMENT_BYTES_PER_MESSAGE"):
@@ -514,10 +515,10 @@ def test_chat_uploads_share_one_prefix_and_one_set_of_limits():
         assert value == getattr(uploads, name), name
 
 
-def test_the_portal_records_at_most_the_voice_limit():
+def test_the_portal_records_at_most_the_recording_limit():
     from strandly.core import uploads
 
     voice = (_ROOT / "dashboard" / "web-next" / "src" / "lib" / "voice.ts").read_text()
     m = re.search(r"^export const MAX_RECORDING_SECONDS = (\d+) \* (\d+);$", voice, re.MULTILINE)
     assert m, "MAX_RECORDING_SECONDS missing from voice.ts"
-    assert int(m.group(1)) * int(m.group(2)) == uploads.MAX_VOICE_SECONDS
+    assert int(m.group(1)) * int(m.group(2)) == uploads.MAX_RECORDING_SECONDS

@@ -3676,7 +3676,7 @@ requires-dist = [
     { name = "starlette", marker = "extra == 'dev'" },
     { name = "starlette", marker = "extra == 'http'" },
     { name = "strandly-mcp", editable = "cli/strandly-mcp" },
-    { name = "strands-agents", extras = ["openai", "anthropic"], specifier = ">=1.67.0,<2" },
+    { name = "strands-agents", extras = ["openai", "anthropic"], specifier = ">=1.68.0,<2" },
     { name = "strands-agents-mcp-server", marker = "extra == 'mcp'", specifier = "==0.4.0" },
     { name = "strands-factory", extras = ["http", "agentcore", "mcp", "acp", "s3", "observability", "dev", "deploy"], marker = "extra == 'all'" },
     { name = "strands-harness", specifier = ">=0.7.0,<0.8.0" },

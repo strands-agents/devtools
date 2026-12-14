@@ -1,29 +1,21 @@
 /**
- * The composer's voice input for one session (a `VoiceInput`), recording into `queue`. Switching
- * session drops it, like the attachments it adds to.
+ * The composer's voice recorder: each recording joins `queue` like a picked file. A new queue (a
+ * session switch) gets a new recorder.
  */
-import { useEffect, useReducer, useRef, useState } from "react";
-import { useApi } from "../api/ApiContext";
+import { useEffect, useReducer, useState } from "react";
 import type { AttachmentQueue } from "./attachments";
-import { browserRecorderEnv, VoiceInput } from "./voice";
+import { browserRecorderEnv, VoiceRecorder } from "./voice";
 
-export function useVoiceInput(sessionId: string, queue: AttachmentQueue, onTranscript: (text: string) => void) {
-  const api = useApi();
+export function useVoiceInput(queue: AttachmentQueue) {
   const [, rerender] = useReducer((n: number) => n + 1, 0);
-  const handler = useRef(onTranscript);
-  handler.current = onTranscript;
-  const make = () => ({
-    api,
-    queue,
-    voice: new VoiceInput(api, sessionId, queue, browserRecorderEnv(), rerender, (text) => handler.current(text)),
-  });
+  const make = () => ({ queue, recorder: new VoiceRecorder(browserRecorderEnv(), rerender, (file) => queue.add([file])) });
   const [current, setCurrent] = useState(make);
   let state = current;
-  if (current.api !== api || current.queue !== queue) {
+  if (current.queue !== queue) {
     state = make();
     setCurrent(state);
   }
-  const { voice } = state;
-  useEffect(() => () => voice.dispose(), [voice]);
-  return voice;
+  const { recorder } = state;
+  useEffect(() => () => recorder.dispose(), [recorder]);
+  return recorder;
 }
