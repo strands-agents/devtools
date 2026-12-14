@@ -269,7 +269,7 @@ class AgentRuntimeStack(Stack):
             self,
             "AgentExecRoleName",
             value=role.role_name,
-            description="The -c exec_role_name for the RuntimeIam and WebSearch stacks.",
+            description="The -c exec_role_name for the RuntimeIam stack.",
         )
 
         if retain_instances_standby:

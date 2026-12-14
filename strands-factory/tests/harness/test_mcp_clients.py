@@ -19,7 +19,7 @@ from mcp.client.stdio import DEFAULT_INHERITED_ENV_VARS
 from packaging.requirements import Requirement
 
 from strandly.core.config import Config
-from strandly.mcp_clients import _http_client, _stdio_client
+from strandly.mcp_clients import _stdio_client
 
 try:
     import tomllib
@@ -28,21 +28,8 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# The SDK's both-`mcp`-majors seam `_http_client` opens (1.x `streamablehttp_client` vs 2.x
-# `streamable_http_client`); patching it is what lets these tests pass on either major.
-_TRANSPORT = "strands.tools.mcp._compat.streamable_http_transport"
-
-
 def _cfg(**values) -> Config:
     return Config(values=values)
-
-
-def _transport_lambda(**kwargs) -> callable:
-    """Capture the zero-arg lambda `_http_client` hands MCPClient, without touching MCPClient."""
-    with patch("strands.tools.mcp.MCPClient") as mock_mcp_client:
-        _http_client(**kwargs)
-        (transport_callable,), _ = mock_mcp_client.call_args
-        return transport_callable
 
 
 def test_stdio_client_defaults_continue_on_error_true():
@@ -50,22 +37,6 @@ def test_stdio_client_defaults_continue_on_error_true():
     # pin) must degrade to "no tools", not crash agent construction.
     with patch("strands.tools.mcp.MCPClient") as mock_mcp_client:
         _stdio_client("uv", ["tool", "run", "strands-agents-mcp-server"], prefix="strands")
-        _, kwargs = mock_mcp_client.call_args
-        assert kwargs["continue_on_error"] is True
-
-
-def test_http_client_bearer_continue_on_error_true():
-    with patch("strands.tools.mcp.MCPClient") as mock_mcp_client:
-        _http_client(url="https://mcp.example/search", token="tok", prefix="web")
-        _, kwargs = mock_mcp_client.call_args
-        assert kwargs["continue_on_error"] is True
-
-
-def test_http_client_sigv4_continue_on_error_true():
-    with patch("strands.tools.mcp.MCPClient") as mock_mcp_client:
-        _http_client(
-            url="https://gw.example/mcp", token=None, prefix="web", sigv4_region="us-east-1"
-        )
         _, kwargs = mock_mcp_client.call_args
         assert kwargs["continue_on_error"] is True
 
@@ -79,71 +50,6 @@ def test_build_mcp_clients_docs_mcp_continue_on_error_true():
         mod.build_mcp_clients(_cfg())
         _, kwargs = mock_mcp_client.call_args
         assert kwargs["continue_on_error"] is True
-
-
-def test_http_client_bearer_auth_passes_headers():
-    with patch(_TRANSPORT) as mock_client:
-        transport = _transport_lambda(url="https://mcp.example/search", token="tok", prefix="web")
-        transport()
-        _, kwargs = mock_client.call_args
-        assert kwargs["headers"] == {"Authorization": "Bearer tok"}
-        assert "auth" not in kwargs
-
-
-def test_http_client_no_token_passes_no_headers():
-    with patch(_TRANSPORT) as mock_client:
-        transport = _transport_lambda(url="https://mcp.example/search", token=None, prefix="web")
-        transport()
-        _, kwargs = mock_client.call_args
-        assert kwargs["headers"] is None
-
-
-def test_http_client_sigv4_passes_auth_not_headers():
-    with patch(_TRANSPORT) as mock_client:
-        transport = _transport_lambda(
-            url="https://gw.example/mcp", token=None, prefix="web", sigv4_region="us-east-1"
-        )
-        transport()
-        _, kwargs = mock_client.call_args
-        assert "headers" not in kwargs
-        from strandly.core.sigv4_httpx import SigV4HttpxAuth
-
-        assert isinstance(kwargs["auth"], SigV4HttpxAuth)
-        assert kwargs["auth"]._service == "bedrock-agentcore"
-        assert kwargs["auth"]._region == "us-east-1"
-
-
-def test_build_mcp_clients_uses_sigv4_when_configured():
-    from strandly import mcp_clients as mod
-
-    config = _cfg(
-        STRANDLY_SEARCH_MCP_URL="https://gw.example/mcp",
-        STRANDLY_SEARCH_MCP_AUTH="sigv4",
-        STRANDLY_SEARCH_MCP_REGION="us-east-1",
-    )
-    with patch.object(mod, "_resolve_uv", return_value=None), patch.object(
-        mod, "_http_client"
-    ) as mock_http:
-        mod.build_mcp_clients(config)
-        mock_http.assert_called_once_with(
-            "https://gw.example/mcp", None, prefix="web", sigv4_region="us-east-1"
-        )
-
-
-def test_build_mcp_clients_uses_bearer_when_not_sigv4():
-    from strandly import mcp_clients as mod
-
-    config = _cfg(
-        STRANDLY_SEARCH_MCP_URL="https://mcp.example/search",
-        STRANDLY_SEARCH_MCP_TOKEN="tok",
-    )
-    with patch.object(mod, "_resolve_uv", return_value=None), patch.object(
-        mod, "_http_client"
-    ) as mock_http:
-        mod.build_mcp_clients(config)
-        mock_http.assert_called_once_with(
-            "https://mcp.example/search", "tok", prefix="web", sigv4_region=None
-        )
 
 
 def test_docs_mcp_uvx_fallback_runs_an_exact_pinned_release(monkeypatch):
@@ -258,7 +164,7 @@ def test_tool_less_clients_are_named(caplog):
 
     with patch("strands.tools.mcp.MCPClient", side_effect=lambda *a, **k: MagicMock()):
         docs = _stdio_client("python", ["-m", "x"], prefix="strands")
-        web = _http_client(url="https://mcp.example/search", token=None, prefix="web")
+        web = _stdio_client("python", ["-m", "y"], prefix="web")
     with caplog.at_level(logging.WARNING, logger=mod.__name__):
         missing = mod.warn_tool_less_clients([docs, web, object()], ["strands_search_docs", "shell"])
     assert missing == ["web"]

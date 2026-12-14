@@ -87,7 +87,7 @@ cd ~/strands-factory-workspace
 
 The stacks deploy in three rounds because later stacks need earlier stacks' outputs, passed as CDK context rather than cross-stack imports.
 
-![Deploy order. Round one, strands-factory provision, deploys the Data stack (run ledger, people, and dedup tables, the session bucket and its KMS key), the Backend stack (config secret, AgentCore Memory), and the Sandbox stack (VPC, EC2 capacity provider, image, sandbox runtime). Its IDs feed round two, strands-factory deploy, which deploys the AgentRuntime stack (the agent runtime on a microVM and its execution role). The runtime ARN feeds round three, cdk deploy: RuntimeIam (the agent role's grants), Ingress (GitHub mention poller), Scheduler (jobs table, invoker), Slack (events API, when configured), Dashboard (portal, Cognito, API), and the Monitoring, Audit, Cost, and WebSearch stacks.](assets/diagrams/deploy-topology.svg)
+![Deploy order. Round one, strands-factory provision, deploys the Data stack (run ledger, people, and dedup tables, the session bucket and its KMS key), the Backend stack (config secret, AgentCore Memory), and the Sandbox stack (VPC, EC2 capacity provider, image, sandbox runtime). Its IDs feed round two, strands-factory deploy, which deploys the AgentRuntime stack (the agent runtime on a microVM and its execution role). The runtime ARN feeds round three, cdk deploy: RuntimeIam (the agent role's grants), Ingress (GitHub mention poller), Scheduler (jobs table, invoker), Slack (events API, when configured), Dashboard (portal, Cognito, API), and the Monitoring, Audit, and Cost stacks.](assets/diagrams/deploy-topology.svg)
 
 *Each round deploys the stacks that need the previous round's outputs.*
 
@@ -119,7 +119,7 @@ EXEC_ROLE=$(sed -n 's/^exec_role=//p' agent-runtime.out)
 
 ### Round 3: permissions, ingresses, and the portal
 
-Deploy the RuntimeIam stack first. It grants the agent's execution role the session bucket, Memory, ledger, and sandbox permissions; the agent cannot work without it.
+Deploy the RuntimeIam stack first. It grants the agent's execution role the session bucket, Memory, ledger, sandbox, and web search permissions; the agent cannot work without it.
 
 ```bash
 cd "$STRANDLY_DEPLOYMENT_DIR/infra"
@@ -163,7 +163,6 @@ Integrations turn on when their credential is in the config secret. The Backend 
 |---|---|
 | `STRANDLY_GITHUB_TOKEN` | `use_github` and the mention poller. Use a token for the agent's own GitHub account |
 | `STRANDLY_SANDBOX_GIT_TOKEN` | Native `git push` from the sandbox, and the GitHub reads of check jobs (sent to the check runner in its event). Use a narrower token than the agent's; for checks on private repositories add read-only Pull requests, Checks and Commit statuses. Without it, the agent can't arm a check that reads GitHub |
-| `STRANDLY_SEARCH_MCP_URL`, `STRANDLY_SEARCH_MCP_TOKEN` | Web search (the WebSearch stack provides one) |
 
 `use_github` caps writes at 50 in a rolling 24 hours, counted from the bot's public events, for repositories granted by an `owner/repo-*` entry of `managed_repositories` and for writes with no repository, such as gists. Writes under a bare-owner entry are not counted or capped. Set `STRANDLY_GITHUB_THROTTLE_LIMIT` in the config secret to change the cap, or `STRANDLY_GITHUB_THROTTLE_ENABLED` to `false` to turn it off.
 
@@ -233,7 +232,6 @@ Set these in the profile's `context` or pass them with `-c key=value`.
 | `ci_bedrock_role` | `false` | Attaches a Bedrock execution role to the Code Interpreter. The agent does not use the Code Interpreter. A deployment that already has the role sets `true` to keep it |
 | `monitoring_enabled` | `true` | Creates the Monitoring stack's alarms |
 | `audit_enabled` | `true` | Creates the GitHub write-audit job; needs the config secret |
-| `websearch_enabled` | `true` | Creates the WebSearch gateway |
 | `schedules_enabled` | `true` | Enables scheduled jobs and session messages; cancelling a session works either way |
 | `schedules_max_active` | `100` | Active scheduled jobs the team may hold across every surface. The stacks pass it on as `STRANDLY_SCHEDULES_MAX_ACTIVE` |
 | `schedule_expression` | `rate(5 minutes)` | How often the mention poller runs |
@@ -269,5 +267,9 @@ Two hooks extend a deployment without forking it. Both list `module:callable` re
 **`strandly-example login` opens a Cognito page that says `redirect_mismatch`**: the CLI wheel predates the `http://localhost:8765/callback` redirect and tries `http://localhost:5173/`, which the app client registers only with `dev_callbacks` on. Rebuild the wheel with `strands-factory cli build` and reinstall it. New wheels also work against older Dashboard stacks, so hand them out before you deploy the Dashboard stack. To keep old wheels working meanwhile, deploy with `-c dev_callbacks=true`, then deploy again without it once they are replaced.
 
 **Mentions get no response**: check that the Ingress stack exists, `STRANDLY_GITHUB_TOKEN` is in the config secret, and the author is allowed. The poller logs `unauthorized mention author` for denied callers.
+
+**`web_search` reports that AgentCore web search is unavailable**: the RuntimeIam stack predates the `bedrock-agentcore:InvokeWebSearch` grant (redeploy it), or the deployment's Region has no AgentCore Web Search ([supported Regions](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/web-search-api.html)). The agent answers without search; nothing else fails.
+
+**Upgrading a deployment that has a WebSearch stack**: the CDK app no longer defines `<Name>-WebSearch-<env>`, which lived in `us-east-1`. Deploy RuntimeIam and the new agent runtime first, so `web_search` works, then drop `WebSearch` from your deploy workflow's stack list (`cdk deploy` fails on a stack name the app no longer defines) and delete the stack once: `aws cloudformation delete-stack --region us-east-1 --stack-name <Name>-WebSearch-<env>`. The stack holds only a gateway, its target, and IAM policies, so deleting it loses no data. Remove `STRANDLY_SEARCH_MCP_URL`, `STRANDLY_SEARCH_MCP_TOKEN`, `STRANDLY_SEARCH_MCP_AUTH`, and `STRANDLY_SEARCH_MCP_REGION` from the config secret; the agent ignores them.
 
 For runtime health, alarms, and sandbox problems, see [Operations](operations.md).

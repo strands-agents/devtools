@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" class="deploy-topology" viewBox="0 0 720 568" width="720" height="568" role="img" aria-labelledby="deploy-topology-title deploy-topology-desc">
   <title id="deploy-topology-title">Strands Factory CDK stacks, in deploy order</title>
-  <desc id="deploy-topology-desc">Strands Factory deploys in three rounds. Round one, strands-factory provision, deploys the Data stack (run ledger, people, dedup tables, the session bucket and its KMS key), the Backend stack (config secret, AgentCore Memory), and the Sandbox stack (VPC, EC2 capacity provider, image, sandbox runtime). Round two, strands-factory deploy, deploys the AgentRuntime stack (the microVM runtime and its execution role). Round three, cdk deploy, adds RuntimeIam (the agent role's grants), Ingress (the GitHub mention poller), Scheduler (jobs table and invoker), Slack (the events API, when configured), Dashboard (portal, Cognito, API), and the Monitoring, Audit, Cost, and WebSearch stacks.</desc>
+  <desc id="deploy-topology-desc">Strands Factory deploys in three rounds. Round one, strands-factory provision, deploys the Data stack (run ledger, people, dedup tables, the session bucket and its KMS key), the Backend stack (config secret, AgentCore Memory), and the Sandbox stack (VPC, EC2 capacity provider, image, sandbox runtime). Round two, strands-factory deploy, deploys the AgentRuntime stack (the microVM runtime and its execution role). Round three, cdk deploy, adds RuntimeIam (the agent role's grants), Ingress (the GitHub mention poller), Scheduler (jobs table and invoker), Slack (the events API, when configured), Dashboard (portal, Cognito, API), and the Monitoring, Audit, and Cost stacks.</desc>
   <!-- Type: grouped bands (top to bottom). Story: each round deploys stacks that need the previous round's outputs. -->
   <!-- Standalone styles scoped to this diagram's class: light by default, dark under prefers-color-scheme. Plain selectors (not :where) so non-browser renderers such as librsvg and resvg apply them too. -->
   <style>
@@ -79,7 +79,7 @@
   <text class="dg-eyebrow" x="32" y="364">ROUND 3</text>
   <text class="dg-code" x="100" y="364">cdk deploy</text>
   <text class="dg-note" x="488" y="472">Plus the Monitoring, Audit,</text>
-  <text class="dg-note" x="488" y="488">Cost, and WebSearch stacks</text>
+  <text class="dg-note" x="488" y="488">and Cost stacks</text>
   <text class="dg-note" x="360" y="548" text-anchor="middle">Each round passes its outputs to the next as CDK context, not cross-stack imports.</text>
 
   <!-- Edges (drawn before nodes) -->

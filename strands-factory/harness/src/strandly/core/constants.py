@@ -63,7 +63,7 @@ MESSAGE_LINEAGE_BUDGET = 20
 # filters the harness's builtins to it and `toolset.build_tools` skips anything not named, so a role
 # scoped without `write`/`edit` has no file-mutation tools and one scoped without `use_github` has no
 # GitHub API at all. It is a capability cut, NOT a jail — `shell`, where a scope keeps it, is still a
-# shell. Always present regardless of scope: the read-only lookup providers (docs / web-search MCP)
+# shell. Always present regardless of scope: the read-only lookups (the docs MCP and `web_search`)
 # and the plugin-delivered tools (`skills`, `search_memory`).
 # The vocabulary is the same as a SKILL.md's `allowed-tools:` field, so skills and role prompts
 # describe scope identically.
@@ -89,8 +89,10 @@ SUBAGENT_SCOPABLE_TOOLS = frozenset(
 # nothing: `think`, `todo_write`, and the memory write tools `add_memory` / `add_personal_memory`
 # (long-term memory is written only by extraction).
 SUBAGENT_UNGATED_TOOLS = frozenset(
-    {"skills", "todo_write", "search_memory", "think", "add_memory", "add_personal_memory"}
+    {"skills", "todo_write", "search_memory", "think", "add_memory", "add_personal_memory", "web_search"}
 )
+# Harness builtins every agent keeps whatever its scope: read-only lookups, like the docs MCP.
+UNSCOPED_BUILTIN_TOOLS = frozenset({"web_search"})
 # The harness AgentSkills plugin's tool: loads one skill's full instructions as its result.
 SKILLS_TOOL_NAME = "skills"
 # The SDK "auto" context-manager pipeline, rebuilt in core/agent.py so `skills` results are exempt

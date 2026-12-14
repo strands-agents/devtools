@@ -29,6 +29,7 @@ from strandly.core.constants import (
     CONTEXT_USER_TEXT_THRESHOLD_TOKENS,
     SKILLS_TOOL_NAME,
     SUBAGENT_MAX_DEPTH,
+    UNSCOPED_BUILTIN_TOOLS,
     WEB_FETCH_MODEL,
 )
 from strandly.core.context import RuntimeContext
@@ -54,9 +55,9 @@ from strandly.tools.toolset import build_tools
 
 logger = logging.getLogger(__name__)
 
-# The harness's default built-in tools minus: ``web_search`` (no native search on Bedrock; the
-# web-search MCP covers it) and ``subagent`` (Strandly's own, which shares the parent's sandbox).
-_EXCLUDED_BUILTIN_TOOLS = frozenset({"web_search", "subagent"})
+# The harness's default built-in tools minus ``subagent`` (Strandly's own, which shares the parent's
+# sandbox). ``web_search`` stays where the model supports it (AgentCore web search on Bedrock).
+_EXCLUDED_BUILTIN_TOOLS = frozenset({"subagent"})
 # Tools that plugins and harness options register during construction.
 _BACKGROUND_MANAGER_TOOL_NAME = "strands_manage_background_task"
 _MEMORY_TOOL_NAME = "search_memory"
@@ -115,7 +116,7 @@ def assemble_agent(
         mcp_clients: The parent's started MCP providers, which a subagent reuses.
     """
     from strands.storage import InMemoryStorage
-    from strands_harness import create_harness
+    from strands_harness import create_harness, supports_web_search
     from strands_harness import defaults as harness_defaults
 
     from strandly.extensions import skills_source_dir
@@ -126,10 +127,19 @@ def assemble_agent(
 
     if sandbox is None:
         sandbox = build_sandbox(config, ctx)
+    if model is None and ctx.model is not None:
+        model, effort = ctx.model, effort if effort is not None else (ctx.effort or "auto")
+    elif model is None:
+        model, effort = config.model, effort if effort is not None else config.effort
+    elif effort is None:
+        effort = "auto"
     builtin_tools = [
         name
         for name in harness_defaults.DEFAULT_BUILTIN_TOOLS
-        if name not in _EXCLUDED_BUILTIN_TOOLS and (allowed_tools is None or name in allowed_tools)
+        if name not in _EXCLUDED_BUILTIN_TOOLS
+        and (allowed_tools is None or name in allowed_tools or name in UNSCOPED_BUILTIN_TOOLS)
+        # Naming web_search for a model without search raises in create_harness.
+        and (name != "web_search" or supports_web_search(model))
     ]
 
     github_login = resolve_self_login(config.github_token)
@@ -237,12 +247,6 @@ def assemble_agent(
         bool(allowed_tools),
         mcp_clients is not None,
     )
-    if model is None and ctx.model is not None:
-        model, effort = ctx.model, effort if effort is not None else (ctx.effort or "auto")
-    elif model is None:
-        model, effort = config.model, effort if effort is not None else config.effort
-    elif effort is None:
-        effort = "auto"
     agent = create_harness(
         model=model,
         effort=cast("Effort", effort),

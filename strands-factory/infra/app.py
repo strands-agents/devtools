@@ -31,7 +31,6 @@ from stacks.runtime_iam_stack import RuntimeIamStack
 from stacks.sandbox_stack import SandboxStack
 from stacks.scheduler_stack import SchedulerStack
 from stacks.slack_stack import SlackStack
-from stacks.websearch_stack import WebSearchStack
 
 from strandly.core.config import SLACK_HOME_CHANNEL_ENABLED, home_channel_enabled
 from strandly.extensions import apply_deployment_extensions
@@ -248,7 +247,7 @@ if runtime_arn:
 
 # RuntimeIam attaches to the agent runtime's exec role by name (the AgentRuntime stack's
 # AgentExecRoleName output, a fixed name — Naming.agent_runtime_exec_role). The context value is a
-# comma-separated list (both stacks below sort it); a deploy pipeline passes exactly that one role.
+# comma-separated list (the stack sorts it); a deploy pipeline passes exactly that one role.
 exec_role_names = ctx_list("exec_role_name") or []
 if exec_role_names:
     RuntimeIamStack(
@@ -359,20 +358,6 @@ if all(_agent_inputs[key] for key in ("secret_arn", "memory_id", "sandbox_runtim
         **_agent_inputs,
         env=env,
     )
-
-# WebSearchStack: the AgentCore Gateway's Web Search Tool connector is us-east-1-only at launch,
-# regardless of where the rest of the deployment lives — always its own explicit environment, never
-# the shared `env`. Like RuntimeIam, it grants the agent runtime's exec role, so it only synthesizes
-# once `-c exec_role_name=…` is known. Disable with -c websearch_enabled=false.
-if exec_role_names and ctx_bool("websearch_enabled", True):
-    WebSearchStack(
-        app,
-        naming.stack("WebSearch"),
-        naming=naming,
-        exec_role_names=exec_role_names,
-        env=cdk.Environment(account=ctx("account"), region="us-east-1"),
-    )
-
 
 # Cost-allocation tags (applied last so every construct above is tagged).
 cdk.Tags.of(app).add("app", "strandly")

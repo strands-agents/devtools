@@ -1,8 +1,8 @@
 """RuntimeIamStack: the data-plane policy for the agent runtime's execution role.
 
 Imports the role by name (``-c exec_role_name``) and attaches one inline policy: the session store,
-the Memory data plane, the run ledger, the sandbox session TTL, scheduled jobs and watches, and the
-sandbox runtime. The sandbox grant names only the sandbox runtime's ARN, so the agent cannot invoke
+the Memory data plane, AgentCore web search, the run ledger, the sandbox session TTL, scheduled jobs
+and watches, and the sandbox runtime. The sandbox grant names only the sandbox runtime's ARN, so the agent cannot invoke
 or stop itself or any other runtime. Synthesized only when ``-c exec_role_name`` is given, after
 AgentRuntimeStack.
 """
@@ -65,6 +65,12 @@ class RuntimeIamStack(Stack):
                 sid="BedrockMantleInference",
                 actions=["bedrock-mantle:CreateInference", "bedrock-mantle:CallWithBearerToken"],
                 resources=["*"],
+            ),
+            # The harness's `web_search` tool (AgentCore InvokeWebSearch), on the service-owned tool.
+            iam.PolicyStatement(
+                sid="AgentCoreWebSearch",
+                actions=["bedrock-agentcore:InvokeWebSearch"],
+                resources=[f"arn:aws:bedrock-agentcore:{self.region}:aws:tool/web-search.v1"],
             ),
         ]
         if sandbox_runtime_arn:

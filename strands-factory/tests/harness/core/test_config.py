@@ -46,7 +46,6 @@ def test_load_secret_falls_back_to_arn_region_when_no_env_region(monkeypatch):
 def test_defaults_all_capabilities_off():
     c = _cfg()
     assert c.github_enabled is False
-    assert c.search_mcp_url is None
     assert c.sandbox_runtime_arn is None
     assert c.session_bucket is None  # local session store
     assert c.boto_session() is None  # ambient fallback
@@ -65,36 +64,6 @@ def test_github_token_resolution_order():
     assert _cfg(STRANDLY_GITHUB_TOKEN="strandly", GITHUB_TOKEN="gh").github_token == "strandly"
     # Empty strings are "unset", matching Config.get's falsy-to-None coercion.
     assert _cfg(STRANDLY_GITHUB_TOKEN="", GITHUB_TOKEN="gh").github_token == "gh"
-
-
-def test_search_mcp_gated_on_url():
-    c = _cfg(STRANDLY_SEARCH_MCP_URL="https://mcp.example/search", STRANDLY_SEARCH_MCP_TOKEN="t")
-    assert c.search_mcp_url == "https://mcp.example/search"
-    assert c.search_mcp_token == "t"
-
-
-def test_search_mcp_sigv4_defaults_off():
-    c = _cfg(STRANDLY_SEARCH_MCP_URL="https://mcp.example/search")
-    assert c.search_mcp_sigv4 is False
-
-
-def test_search_mcp_sigv4_on_when_configured():
-    c = _cfg(STRANDLY_SEARCH_MCP_AUTH="sigv4")
-    assert c.search_mcp_sigv4 is True
-    # Case-insensitive; anything else (including a typo) stays off rather than silently signing.
-    assert _cfg(STRANDLY_SEARCH_MCP_AUTH="SigV4").search_mcp_sigv4 is True
-    assert _cfg(STRANDLY_SEARCH_MCP_AUTH="bearer").search_mcp_sigv4 is False
-
-
-def test_search_mcp_region_falls_back_to_aws_region():
-    assert _cfg(STRANDLY_SEARCH_MCP_REGION="us-east-1").search_mcp_region == "us-east-1"
-    assert _cfg(AWS_REGION="us-west-2").search_mcp_region == "us-west-2"
-    # An explicit region wins over the deployment's ambient region — the Gateway may live in a
-    # different region (the web-search connector is us-east-1-only) than the rest of the stack.
-    assert (
-        _cfg(STRANDLY_SEARCH_MCP_REGION="us-east-1", AWS_REGION="us-west-2").search_mcp_region
-        == "us-east-1"
-    )
 
 
 def test_agentcore_sandbox_and_session_gated_on_ids():
