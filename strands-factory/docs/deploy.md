@@ -187,9 +187,21 @@ A home channel ([how it behaves](using-strands-factory.md#home-channel)) needs a
 | `slack_home_channel_enabled` | CDK context | `true` |
 | `home_channel` | Slack secret | The channel id (`C...` or `G...`). The Slack Lambdas read it |
 | `STRANDLY_SLACK_HOME_CHANNEL` | Config secret | The same channel id. The agent reads it |
-| Scopes and events | Slack app | The manifest [`slack/manifest-home-channel.yaml`](../slack/manifest-home-channel.yaml), which adds the scope and event for a private channel. Its comments name the ones a public channel uses instead. Then reinstall the app and invite the bot to the channel |
+| Scopes and events | Slack app | The manifest [`slack/manifest-home-channel.yaml`](../slack/manifest-home-channel.yaml), which adds the history scopes and message events for private and public channels. Then reinstall the app and invite the bot to the channel |
 
 With the switch on, the Slack ingress may read and the alarm notifier may write only the run-ledger rows whose key starts with `slack-thread#`. Those rows link each notification thread to its details and originating session.
+
+Allow-listed channels ([how they behave](using-strands-factory.md#allow-listed-channels)) let every member of a channel tag the agent without individual access. They are off by default and need no home channel. List each channel in both secrets: with only the Slack secret, the ingress admits members and the agent runs, but it cannot reply there. Listing the home channel's id changes nothing, whether or not the home channel is on: it keeps individual access.
+
+| Setting | Where | Value |
+|---|---|---|
+| `allowed_channels` | Slack secret | Comma-separated channel ids (`C...` or `G...`). The Slack ingress admits their members. Malformed ids are ignored |
+| `STRANDLY_SLACK_ALLOWED_CHANNELS` | Config secret | The same ids. The agent reads them to reply in those channels' threads |
+| Scopes and events | Slack app | The manifest [`slack/manifest-home-channel.yaml`](../slack/manifest-home-channel.yaml). Then reinstall the app and invite the bot to each channel |
+
+Anyone in a listed channel can then drive the full agent ([Security model](security.md#boundaries)). List only channels whose whole membership you would give individual access.
+
+When someone tags the agent in a thread, in a DM or an admitted channel, the ingress reads the thread's parent and up to ten earlier replies with the bot token (`conversations.replies`) and quotes them as background. It leaves out the agent's own replies and replies that tagged it, which the session already holds. It uses the history scope the channel's messages already need. Without it, the run gets only the tagged message. Reading thread history this way, and the public-channel scope and event in the channel manifest, are pending AppSec review.
 
 ## Decide who can use it
 
@@ -198,7 +210,7 @@ Four independent lists decide access. Keep each one short.
 | Who | Where you set it |
 |---|---|
 | Portal, CLI, ACP, and MCP users | Cognito users in the Dashboard stack's pool, each bound to a person in the people directory |
-| GitHub and Slack callers | The people directory, edited with `strands-factory people` |
+| GitHub and Slack callers | The people directory, edited with `strands-factory people`. Slack also admits every member of an [allow-listed channel](#configure-integrations) there |
 | Where the agent writes | `identity.managed_repositories` in the profile |
 | GitHub Actions workflows | The `actions_*` keys in [Stack switches](#stack-switches) |
 

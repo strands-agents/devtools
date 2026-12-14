@@ -60,7 +60,7 @@ Use the portal or the CLI for anything interactive. Use Slack for quick question
 | ACP | Your editor launches `<cli> acp` | Same as the portal |
 | MCP | Your MCP client launches `<cli> mcp` | Same as the portal |
 | MCP, direct | `<cli> mcp --agentcore` with AWS credentials | Callers with `InvokeAgentRuntime` on the runtime |
-| Slack | A direct message to the bot, or a tag in the home channel when it is on | Slack users on the allow-list or in the people directory |
+| Slack | A direct message to the bot, or a tag in the home channel or an allow-listed channel | Slack users on the allow-list or in the people directory; in an allow-listed channel, every member |
 | GitHub | `@<handle>` in an issue, pull request, or comment | GitHub users on the allow-list, in the people directory, or in an allowed org |
 | GitHub Actions | The Strands Factory action in a workflow | Default-branch workflows in repositories the deployment allows |
 
@@ -145,9 +145,10 @@ Both run as stdio subprocesses of your client and talk to the deployed agent ove
 Send the bot a direct message. The agent reacts to acknowledge it, works, and replies in the thread.
 
 - One session per thread. Reply in the thread to continue; start a new DM for a new session.
+- When you write in a thread, the agent also gets the thread's first message and up to ten earlier replies as quoted background. It skips messages that start with `//`, its own replies, and replies that tagged it, and treats the quotes as information, not as requests. If Slack refuses the history, or the thread is very long, it may see only the first message or only yours.
 - The agent sees who you tag: their Slack name and title, and their role and GitHub login from the [people directory](deploy.md#decide-who-can-use-it). It can tag them back. It acts only for you.
 - Personal memory: facts the agent learns in your DMs are stored under your Slack identity, apart from team memory. Your portal, CLI and ACP runs share them ([Tell the agent who you are](#tell-the-agent-who-you-are)). Your DMs are not private: every portal user can read every session, Slack DMs included ([Portal and CLI users](security.md#portal-and-cli-users)).
-- Buttons and other channels are not supported. Without a home channel, the agent posts to Slack only in runs that came from a DM.
+- Buttons are not supported, and the agent answers only in DMs, the home channel, and allow-listed channels. Without either channel setting, it posts to Slack only in runs that came from a DM.
 
 ### Home channel
 
@@ -158,6 +159,16 @@ An operator can give the team one home channel ([Configure integrations](deploy.
 - Tag the agent (`@` its name) to talk to it there, including inside a notification's thread. It ignores untagged messages, messages that start with `//`, and messages that open by addressing someone else. In a DM, every message still reaches it.
 - When you tag the agent in a notification's thread, it starts with that notification's title, details, and the session it came from. The thread then works like a DM thread: one session, and it answers in the thread.
 - Home-channel threads feed team memory, never personal memory. A person's runs in a DM cannot post to the home channel. A run another session's message starts in a DM session acts as the team: it sees that DM's history, can post to the home channel when it is on, and never replies in the DM ([Work across sessions](#work-across-sessions)).
+
+### Allow-listed channels
+
+An operator can list channels whose members may all tag the agent ([Configure integrations](deploy.md#configure-integrations)). It is off by default.
+
+- Any member of the workspace who tags the agent in a listed channel gets the same agent a team member gets, with every tool, even without an allow-list entry or a people-directory row. A person whose directory row is disabled is still refused, as is anyone while the directory cannot be read, and a member of another workspace in a shared channel, or anyone Slack does not name a workspace for in a channel shared with another organization, unless they have individual access.
+- Someone without a directory row runs as their Slack id and Slack name, with no role, like an allow-listed user without a row. Nobody gets elevated rights from the channel.
+- It follows the home channel's rules: only tagged messages reach the agent, `//` messages and messages addressed to someone else are ignored, each thread is one session that anyone in it can continue, and threads feed team memory, never personal memory.
+- The agent replies only in the thread it was tagged in and reacts only in that channel. With a home channel on, it can also post notifications there, as from any channel. A scheduled job created there reports to the home channel, or stays in its session, never in the listed channel.
+- DMs still need individual access, and so does the home channel even if it is listed, whether or not the home channel is on.
 
 ## GitHub
 
@@ -276,7 +287,7 @@ A run lives at most 8 hours, so the agent never waits inside one. To wait on som
 | See all sessions | Yes | No, but the agent can read any session | No, but the agent can read any session | No, but the agent can read any session | The agent can read any session |
 | Agent messages or cancels sessions | Yes | Yes | Yes | Opted-in repositories only | Yes, up to 10 hops |
 | Agent writes to GitHub | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only | Managed repositories only |
-| Agent posts to Slack | No | Reply in thread | No | No, unless home channel is on | Home channel only, when it is on; never a DM |
+| Agent posts to Slack | No | Reply in thread | No | No, unless home channel is on | Home channel only, when it is on; never a DM or an allow-listed channel |
 | Create schedules | Yes (ACP: with a bound person) | Yes | Yes | Opted-in repositories only | Yes |
 | Edit any schedule | Yes | Yes | Yes | Opted-in repositories only | Yes |
 | Change who is allowed | No (operator only) | No | No | No | No |

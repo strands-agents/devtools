@@ -318,6 +318,8 @@ def home_only(requester: Requester, home_channel: str | None) -> Requester:
 
 # Told to whoever creates a job from a Slack DM, next to where its results go instead.
 DM_NOTE = "Scheduled jobs never post to a Slack DM, so this job does not report back here."
+# Told to whoever creates a job from a Slack channel other than the home channel.
+CHANNEL_NOTE = "Scheduled jobs post only to the home channel, so this job does not report back in this channel."
 
 
 def slack_origin(requester: Requester) -> NotifyTarget | None:
@@ -833,8 +835,11 @@ def make_schedule_tool(
             spec, actor, origin=requester.provenance, slack_from=slack_origin(requester),
         )
         text = _confirm(svc, created, "Created", home_channel)
-        if requester.origin == "slack" and is_slack_dm((requester.provenance or {}).get("channel")):
+        channel = (requester.provenance or {}).get("channel")
+        if requester.origin == "slack" and is_slack_dm(channel):
             text += "\n" + DM_NOTE
+        elif requester.origin == "slack" and channel and channel != home_channel:
+            text += "\n" + CHANNEL_NOTE
         return _result("success", text)
 
     def _changes(

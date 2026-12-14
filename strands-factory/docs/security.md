@@ -15,8 +15,10 @@ Anyone who can put text in front of the agent can try to make it use any token, 
 |---|---|---|
 | AWS | Call Bedrock models and read AgentCore Identity tokens across its account | An injected instruction can use every grant the agent holds |
 | GitHub | Write to the managed repositories, as the bot account | A bad push or a misleading comment in your repositories does the most damage |
-| Slack | Answer DMs, and tags in the optional home channel, in the thread that started the run | Everything it reads is stored with the session, and everything it posts is visible to that conversation |
+| Slack | Answer DMs, and tags in the optional home channel and allow-listed channels, in the thread that started the run | Everything it reads is stored with the session, and everything it posts is visible to that conversation. Anyone in an allow-listed channel can drive the full agent: every tool, the managed repositories, schedules, and every session, DMs included |
 | Check jobs | Run its own check code on a schedule in Monty, outside any run, and wake the conversation that armed it as the requester who armed it | The check holds no credential itself: the host functions read managed repositories with the sandbox's git token, or public HTTPS. A wake-up replays the arming run's context (person, Slack thread, memory scope) but cannot change agent jobs |
+
+Slack channel content is untrusted input. In an allow-listed channel, the tagged message comes from anyone in the channel, and the earlier thread messages the ingress quotes as background come from anyone who wrote in the thread, tagged or not. The prompt fences those quotes and labels them data, not instructions, but a fence does not stop prompt injection: treat everything in an allow-listed channel as if its author were driving the agent directly.
 
 Check code runs in the check-runner Lambda, in a separate `monty` worker process with an empty environment, and reaches outside it only through the host functions. That Lambda's role may only write its logs: the scheduled invoker reads the job, sends the runner just the check, its state, the sandbox git token and the managed owners, and keeps the record, the schedules, the config secret and the runtime to itself. Escaping Monty therefore gets the sandbox git token and the right to append to the runner's own log group, and nothing that can drive the agent. Lambda reuses a warm environment, so an escape can persist across invocations and see the events of other check jobs, including their code, state and the sandbox token they carry. Write access to the schedules table amounts to resuming any conversation with the trigger context a check job stores for it, so only the agent runtime, the invoker and the schedules API hold it.
 
@@ -87,7 +89,7 @@ Retention is set in code, not in the profile. Change `SESSION_RETENTION_DAYS`, `
 | strandsagents.com | Requests for Strands documentation pages and the integrations catalog | When the agent uses its `strands_` tools |
 | Any website | Pages `web_fetch` requests, and anything sandbox code sends | Always, through the sandbox's NAT gateway |
 | GitHub | Comments, reviews, issues, pull requests, and commits in the managed repositories | With `STRANDLY_GITHUB_TOKEN` set, and `STRANDLY_SANDBOX_GIT_TOKEN` for pushes from the sandbox |
-| Slack | Replies in the thread that started the run, and home-channel posts | With the Slack stack deployed; the home channel only when it is on |
+| Slack | Replies in the thread that started the run, and home-channel posts | With the Slack stack deployed; the home channel only when it is on; allow-listed channels only when listed |
 
 The default model is a Bedrock global inference profile, which can serve a request from any supported AWS Region. Pick a regional profile to keep inference in one geography ([Models](architecture.md#models)).
 
@@ -99,7 +101,7 @@ The default model is a Bedrock global inference profile, which can serve a reque
 | Cost and alarms | Monitoring alarms, Cost Anomaly Detection when `alarm_email` is set, and a write-audit job | AWS Budgets, someone who reads the alarms, and a plan for when they fire |
 | AWS audit | Separate IAM roles for the agent, the sandbox, and each Lambda, so CloudTrail shows which part acted | CloudTrail, with alerts on actions that matter to you |
 | GitHub | A write check on every call ([Trust boundaries](architecture.md#trust-boundaries)), a daily write cap ([Configure integrations](deploy.md#configure-integrations)), and bot attribution | The bot account, its token, branch protection, and token rotation |
-| Slack | A signature check on every request, an allow-list that admits nobody when empty, and replies scoped to the thread | The app's scopes, the allow-list, and token rotation |
+| Slack | A signature check on every request, an allow-list that admits nobody when empty, and replies scoped to the thread | The app's scopes, the allow-list, which channels you allow-list and who is in them, and token rotation |
 | Secrets | A config secret and a Slack secret, readable only by the agent and the Lambdas that need them | Creating, scoping, storing, and rotating every token you put in them |
 | Who may call | Ingresses that authorize every caller before the agent runs. The agent cannot change who is allowed | The people directory, the author and workflow lists, and the Cognito users |
 | Data | The retention defaults and the switches in [Where data leaves your account](#where-data-leaves-your-account) | Retention that fits your data, the model and inference profile, egress filtering, and which third parties may see your data |
@@ -121,7 +123,7 @@ The checklist below turns the right-hand column into steps.
 5. Create a GitHub account for the bot with only the access an outside contributor has: not an organization member or a collaborator, and no admin or bypass rights. Prefer a fork and pull requests to write access. Give it a fine-grained token, never a classic token, with the fewest permissions it needs, and make the token's repository selection equal `managed_repositories`, so GitHub rejects any write the in-band check misses. If the bot needs more, such as triage rights on specific repositories, write down which rights, on which repositories, and why. Put the token in the config secret by hand.
 6. Require branch protection or rulesets on every repository the agent writes to. Every branch and tag the bot's tokens can reach needs a pull request and a human reviewer's approval, and the bot cannot approve, bypass the rules, or edit protected workflow files. This is the control that limits a bad push.
 7. Leave `STRANDLY_SANDBOX_GIT_TOKEN` unset unless the sandbox must push. If you set it, use a separate fine-grained token on selected repositories.
-8. Give the Slack app only the scopes it needs: create it from the checked-in manifest ([Configure integrations](deploy.md#configure-integrations)), and keep `allowed_users` short.
+8. Give the Slack app only the scopes it needs: create it from the checked-in manifest ([Configure integrations](deploy.md#configure-integrations)), and keep `allowed_users` short. Allow-list a channel only if you would give every member, present and future, individual access.
 9. Keep `managed_repositories`, the people directory, and the `actions_*` lists short. Set `actions_workflows` whenever you set `actions_repositories`.
 10. Remove from `managed_repositories` and the allow-lists any owner the deployment no longer controls, for example a renamed or deleted user account. Session ids are keyed on the repository name, so whoever takes the name next inherits its sessions.
 11. Keep `dev_callbacks` off in production ([Sign-in](#sign-in)).

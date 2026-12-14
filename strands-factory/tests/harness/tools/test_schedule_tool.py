@@ -1277,3 +1277,10 @@ def test_a_message_started_run_keeps_the_scheduled_run_pacing(env):
 )
 def test_may_act_as_team(event, allowed):
     assert may_act_as_team(requester_of(_ctx(event, "sched-daily-20300101")), ()) is allowed
+
+
+@pytest.mark.parametrize(("channel", "note"), [("C0OPEN", True), (HOME, False)])
+def test_a_job_from_a_listed_channel_says_it_reports_elsewhere(env, channel, note):
+    status, text = env.call({**SLACK, "slackChannelId": channel}, action="create", name="x", prompt="p", when="rate(2 hours)")
+    assert status == "success"
+    assert ("does not report back in this channel" in text) is note

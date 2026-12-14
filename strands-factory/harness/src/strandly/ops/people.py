@@ -190,6 +190,19 @@ class PeopleDirectory:
             return None
         return self._lookup("cognito", PEOPLE_COGNITO_GSI_NAME, "cognito_sub", sub.strip())
 
+    def slack_id_unclaimed(self, user_id: str) -> bool:
+        """True only if the directory is off or confirms no row claims Slack ``user_id``.
+
+        Unlike :meth:`find_by_slack`, a failed lookup or a row that does not parse is no absence.
+        """
+        if not self.enabled:
+            return True
+        try:
+            return not self._items(PEOPLE_SLACK_GSI_NAME, "slack_user_id", user_id.strip(), limit=1)
+        except Exception as e:  # noqa: BLE001 — uncertainty is not an absence
+            logger.warning("people: lookup slack_user_id=%s failed: %s; treating as claimed", user_id, e)
+            return False
+
     def authorizes(self, person: Person | None) -> bool:
         """True iff ``person`` is a known, **enabled** row — the directory's grant decision."""
         return person is not None and person.enabled
@@ -227,15 +240,7 @@ class PeopleDirectory:
     def _query(self, index: str, attr: str, key: str) -> Person | None:
         """One GSI Query; ``None`` on no match or more than one match. Raises on any error
         (DynamoDB, or a response that does not parse) — :meth:`_lookup` turns that into "unknown"."""
-        resp = self._client.query(  # type: ignore[union-attr]  # enabled ⇒ client is set
-            TableName=self._table,
-            IndexName=index,
-            KeyConditionExpression="#k = :v",
-            ExpressionAttributeNames={"#k": attr},
-            ExpressionAttributeValues={":v": {"S": key}},
-            Limit=2,
-        )
-        items = [p for p in map(person_from_item, resp.get("Items") or []) if p is not None]
+        items = [p for p in map(person_from_item, self._items(index, attr, key, limit=2)) if p is not None]
         if not items:
             logger.info("people: %s=%s is unknown to the directory", attr, key)
             return None
@@ -253,6 +258,18 @@ class PeopleDirectory:
             "people: %s=%s resolved to %s (enabled=%s)", attr, key, person.person_id, person.enabled
         )
         return person
+
+    def _items(self, index: str, attr: str, key: str, *, limit: int) -> list[Any]:
+        """The raw rows of one GSI Query. Raises on any error."""
+        resp = self._client.query(  # type: ignore[union-attr]  # enabled ⇒ client is set
+            TableName=self._table,
+            IndexName=index,
+            KeyConditionExpression="#k = :v",
+            ExpressionAttributeNames={"#k": attr},
+            ExpressionAttributeValues={":v": {"S": key}},
+            Limit=limit,
+        )
+        return list(resp.get("Items") or [])
 
 
 # ---------------------------------------------------------------------------

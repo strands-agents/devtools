@@ -20,6 +20,7 @@ oauth_config:
   scopes:
     bot:
       - chat:write
+      # DM messages. Thread context also reads a DM thread's earlier replies with it (pending AppSec review).
       - im:history
       - im:read
       - im:write
