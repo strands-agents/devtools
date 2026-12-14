@@ -29,9 +29,10 @@ dependencies = [
     # stash is durable, memory/session.py), and injected context persists as ``injected`` blocks.
     # >=1.66: offload conditions are ``block_threshold`` / ``context_utilization`` (core/agent.py).
     # >=1.67: ``strands.context_manager`` and the ``subagent`` tool (``strands.vended_tools``).
+    # >=1.68: ``Model.model_info.capabilities.accepted_mime_types`` (plugins/audio.py).
     # [openai] is what the harness needs for an ``openai/`` or ``bedrock-mantle/`` model string;
     # [anthropic] runs the default model (the harness builds Bedrock Claude as AnthropicModel).
-    "strands-agents[openai,anthropic]>=1.67.0,<2",
+    "strands-agents[openai,anthropic]>=1.68.0,<2",
     # [bedrock] is AsyncAnthropicBedrock's SigV4 signing. 1.7.0 is the first release that raises a
     # mid-stream Bedrock error (e.g. throttling) as an APIStatusError the SDK maps.
     "anthropic[bedrock]>=1.7.0,<3",

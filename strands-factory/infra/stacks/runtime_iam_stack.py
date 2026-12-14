@@ -25,6 +25,7 @@ from .common import (
     schedules_statements,
     session_store_statements,
     session_upload_statements,
+    transcription_statements,
 )
 
 
@@ -144,6 +145,8 @@ class RuntimeIamStack(Stack):
             statements.extend(session_upload_statements(
                     session_bucket, naming, self.region, self.account, write=False
                 ))
+            # Audio attachments the model cannot hear: Amazon Transcribe jobs over those uploads.
+            statements.extend(transcription_statements(session_bucket, naming, self.region, self.account))
         if config_secret_arn:
             # Let the runtime read the config secret at startup (Config.load with STRANDLY_SECRETS_ARN)
             # so rotating the GitHub token / backend ids is a secret update — no runtime redeploy. The

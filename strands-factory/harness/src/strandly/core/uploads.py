@@ -2,8 +2,8 @@
 
 A client asks the dashboard API for a presigned upload, sends the file straight to the session
 bucket under :func:`upload_key`, then names it in a chat message's ``attachments``. The runtime
-copies each one into the sandbox. A voice message is one such upload, an audio recording, which
-the dashboard API also has Amazon Transcribe turn into text. Stdlib only: it ships with the
+copies each one into the sandbox, and gives an audio upload to the model as audio or, for a model
+that does not take audio, as an Amazon Transcribe transcript. Stdlib only: it ships with the
 dashboard Lambda.
 """
 
@@ -33,23 +33,32 @@ UPLOAD_URL_TTL_SECONDS = 600
 #: How long the presigned download the runtime hands the sandbox for one attachment stays valid.
 ATTACHMENT_URL_TTL_SECONDS = 900
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
-#: An attachment's ``source`` when it is the recording the message was dictated from.
-VOICE_SOURCE = "voice"
-#: The longest recording the portal makes (at 64 kbps, ~2.4 MB). The server cannot measure duration:
-#: it transcribes at most :data:`MAX_VOICE_BYTES` per upload, a bound on size only (low-bitrate Opus
-#: fits about 2 hours in it). Transcribe bills per audio second, and the number of jobs is not capped.
-MAX_VOICE_SECONDS = 5 * 60
-MAX_VOICE_BYTES = 5 * 1024 * 1024
-#: Amazon Transcribe's transcript of a voice upload, next to it: ``uploads/<session>/<upload>/<this>``.
+#: The message text the dashboard API sends for a message that has attachments and no text.
+ATTACHMENTS_ONLY_MESSAGE = "(The user sent only the attached files.)"
+#: Lines the runtime adds to a stored ask for an audio attachment, each followed by quoted JSON naming
+#: it: the audio follows (sent with this turn only), its Amazon Transcribe transcript follows, or why
+#: neither. A later turn keeps :data:`AUDIO_SENT_PREFIX` in place of the label and the audio.
+HEARD_PREFIX = "[Attached audio] "
+AUDIO_SENT_PREFIX = "[Attached audio, sent with its own message only; not available now] "
+TRANSCRIPT_PREFIX = "[Transcript of attached audio, by Amazon Transcribe] "
+NOT_HEARD_PREFIX = "[Attached audio not heard] "
+AUDIO_NOTE_PREFIXES = (HEARD_PREFIX, AUDIO_SENT_PREFIX, TRANSCRIPT_PREFIX, NOT_HEARD_PREFIX)
+#: The longest recording the portal makes (at 64 kbps, ~2.4 MB).
+MAX_RECORDING_SECONDS = 5 * 60
+#: The largest audio attachment the runtime gives the model, as audio or as a transcript. A larger
+#: one is only copied into the sandbox. Transcribe bills per audio second; this bounds size only.
+MAX_AUDIO_BYTES = 5 * 1024 * 1024
+#: Amazon Transcribe's transcript of an audio upload, next to it: ``uploads/<session>/<upload>/<this>``.
 TRANSCRIPT_NAME = "transcript.json"
-#: The audio types a voice upload may have, each with its Amazon Transcribe batch ``MediaFormat``.
-#: Browsers record ``audio/webm`` (Chrome, Firefox, Edge), ``audio/mp4`` (Safari) or ``audio/ogg``.
-VOICE_MEDIA_FORMATS = {
+#: The audio types the runtime hears or transcribes, each with its format: the same name as a Strands
+#: ``AudioFormat`` and an Amazon Transcribe ``MediaFormat``. Browsers record webm, mp4 or ogg.
+AUDIO_FORMATS = {
     "audio/webm": "webm",
     "audio/ogg": "ogg",
     "audio/mp4": "mp4",
     "audio/x-m4a": "m4a",
     "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
     "audio/wav": "wav",
     "audio/x-wav": "wav",
     "audio/flac": "flac",
@@ -124,16 +133,16 @@ def is_upload_id(raw: Any) -> TypeGuard[str]:
 
 
 def transcript_key(session_id: str, upload_id: str) -> str:
-    """Where Amazon Transcribe writes a voice upload's transcript."""
+    """Where Amazon Transcribe writes an audio upload's transcript."""
     return upload_key(session_id, upload_id, TRANSCRIPT_NAME)
 
 
 def check_attachment(item: Any, session_id: str) -> dict[str, Any]:
-    """One attachment, normalized to ``{uploadId, name, size, contentType, key}`` (+ ``source``).
+    """One attachment, normalized to ``{uploadId, name, size, contentType, key}``.
 
     Raises:
         ValueError: If any field is malformed, over :data:`MAX_UPLOAD_BYTES`, the key is not the
-            one :func:`upload_key` gives for this session, or a voice ``source`` is not audio.
+            one :func:`upload_key` gives for this session.
     """
     if not isinstance(item, dict):
         raise ValueError("an attachment must be an object")
@@ -149,14 +158,8 @@ def check_attachment(item: Any, session_id: str) -> dict[str, Any]:
     key = upload_key(session_id, upload_id, name)
     if item.get("key", key) != key:
         raise ValueError("attachment is outside this session's uploads")
-    checked = {"uploadId": upload_id, "name": name, "size": size,
-               "contentType": content_type_of(item.get("contentType")), "key": key}
-    source = item.get("source")
-    if source is not None:
-        if source != VOICE_SOURCE or checked["contentType"] not in VOICE_MEDIA_FORMATS:
-            raise ValueError(f"an attachment's 'source' may only be '{VOICE_SOURCE}', on audio")
-        checked["source"] = source
-    return checked
+    return {"uploadId": upload_id, "name": name, "size": size,
+            "contentType": content_type_of(item.get("contentType")), "key": key}
 
 
 def check_attachments(raw: Any, session_id: str) -> list[dict[str, Any]]:

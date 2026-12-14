@@ -47,6 +47,10 @@ MEMORY_ID = "AGENTCORE_MEMORY_ID"
 # The per-env S3 bucket holding the short-term session store (memory/session_store.py): snapshots
 # and the context-manager stash. Unset ⇒ local files.
 SESSION_BUCKET = "STRANDLY_SESSION_BUCKET"
+# Amazon Transcribe for audio attachments a model cannot hear (plugins/audio.py): the deployment's
+# job-name prefix, and optional comma-separated language codes. No prefix ⇒ no transcription.
+TRANSCRIBE_JOB_PREFIX = "STRANDLY_TRANSCRIBE_JOB_PREFIX"
+TRANSCRIBE_LANGUAGES = "STRANDLY_TRANSCRIBE_LANGUAGES"
 # Owner write allow-list for the `use_github` tool (comma-separated owners). When set and
 # empty (or absent) denies writes. Installation defaults are explicit profile inputs.
 ALLOWED_OWNERS = "STRANDLY_ALLOWED_OWNERS"
@@ -429,6 +433,16 @@ class Config:
     def session_bucket(self) -> str | None:
         """The session-store bucket (``STRANDLY_SESSION_BUCKET``), or ``None`` for local files."""
         return self.get(SESSION_BUCKET)
+
+    @property
+    def transcribe_job_prefix(self) -> str | None:
+        """Amazon Transcribe job names are ``<this>-<uploadId>`` (``STRANDLY_TRANSCRIBE_JOB_PREFIX``)."""
+        return self.get(TRANSCRIBE_JOB_PREFIX)
+
+    @property
+    def transcribe_languages(self) -> list[str]:
+        """``STRANDLY_TRANSCRIBE_LANGUAGES``: one fixes the language, several limit identification."""
+        return [code.strip() for code in (self.get(TRANSCRIBE_LANGUAGES) or "").split(",") if code.strip()]
 
     @property
     def use_long_term_memory(self) -> bool:

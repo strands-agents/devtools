@@ -147,8 +147,10 @@ def test_build_upload_signer_needs_the_bucket_and_key(monkeypatch):
 class Invoker:
     def __init__(self):
         self.kwargs: list[dict[str, Any]] = []
+        self.messages: list[str] = []
 
     def launch(self, session_id: str, message: str, **kwargs: Any) -> dict:
+        self.messages.append(message)
         self.kwargs.append(kwargs)
         return {"status": "accepted", "taskId": "t1"}
 
@@ -163,6 +165,21 @@ def test_chat_forwards_checked_attachments_with_their_keys():
     status, _ = handler.route(_post("/api/chat", body, _claims()), None, inv)
     assert status == 200
     assert inv.kwargs[0]["attachments"] == [{**_attachment(), "key": f"uploads/{SID}/{UID}/a.txt"}]
+
+
+def test_a_message_of_attachments_alone_gets_a_fixed_text():
+    inv = Invoker()
+    audio = _attachment(name="memo.webm", contentType="audio/webm", source="voice")
+    status, _ = handler.route(_post("/api/chat", {"session_id": SID, "attachments": [audio]}, _claims()), None, inv)
+    assert status == 200 and inv.messages == [uploads.ATTACHMENTS_ONLY_MESSAGE]
+    assert "source" not in inv.kwargs[0]["attachments"][0]
+    status, _ = handler.route(_post("/api/chat", {"session_id": SID, "message": " "}, _claims()), None, inv)
+    assert status == 400
+
+
+def test_there_is_no_transcribe_route():
+    status, _ = handler.route(_post("/api/chat/transcribe", {"session_id": SID, "uploadId": UID}, _claims()), None)
+    assert status == 404
 
 
 def test_chat_without_attachments_forwards_none():
@@ -207,3 +224,19 @@ def test_the_runtimes_attached_files_line_renders_as_context_not_the_users_words
     # A message that only starts with the prefix is the user's own text.
     assert handler._parse_content([{"text": note}], "user")["text"] == note
     assert handler._parse_content([{"text": "x"}, {"text": note}], "assistant")["text"].endswith(note)
+
+
+def test_the_runtimes_audio_lines_render_as_context():
+    lines = [prefix + '{"name": "memo.webm"}' for prefix in uploads.AUDIO_NOTE_PREFIXES]
+    parsed = handler._parse_content([{"text": uploads.ATTACHMENTS_ONLY_MESSAGE}, *({"text": t} for t in lines)], "user")
+    assert parsed["text"] == ""
+    assert [b["source"] for b in parsed["blocks"]] == ["attachments", "audio", "audio", "audio", "audio"]
+    assert handler._parse_content([{"text": lines[0]}], "user")["text"] == lines[0]  # typed by the user
+
+
+def test_a_message_of_files_alone_stays_in_the_history():
+    note = f'[Attached files] ["/mnt/workspace/uploads/{UID}/memo.webm"]'
+    content = [{"text": uploads.ATTACHMENTS_ONLY_MESSAGE}, {"text": note},
+               {"text": uploads.TRANSCRIPT_PREFIX + '{"name": "memo.webm"}\n> hello'}]
+    [stored] = handler._store_messages([("0", {"role": "user", "content": content}, "t")])
+    assert stored["text"] == "" and [b["source"] for b in stored["blocks"]] == ["attachments", "attachments", "audio"]

@@ -2805,3 +2805,25 @@ async def test_a_stop_with_no_run_left_deletes_the_sessions_continuation(monkeyp
     invoke = ac.build_app(Config(values={})).handlers["main"]
     assert (await invoke({"action": "cancel", "sessionId": "s-cut-off"}))["status"] == "idle"
     assert swept == [("s-cut-off", True)]
+
+
+@pytest.mark.asyncio
+async def test_run_turn_says_when_it_transcribes_audio(tmp_path, monkeypatch, text_model):
+    from strands.models import ModelCapabilities, ModelInfo
+
+    from strandly.serve.turn import run_turn
+
+    audio = {"uploadId": "0" * 32, "name": "memo.webm", "size": 1, "contentType": "audio/webm"}
+    ctx = RuntimeContext(cwd=str(tmp_path), event={"attachments": [audio]})
+    use_model(monkeypatch, lambda _model: text_model("ok"))
+    texts = [e.text for e in [e async for e in run_turn(Config(values={}), "hi", ctx)] if e.kind == "status"]
+    assert "Transcribing 1 audio attachment with Amazon Transcribe (up to 3 minutes)…" in texts
+
+    def hears(_model):
+        model = text_model("ok")
+        model.update_config(model_info=ModelInfo(capabilities=ModelCapabilities(accepted_mime_types=("audio/*",))))
+        return model
+
+    use_model(monkeypatch, hears)
+    texts = [e.text for e in [e async for e in run_turn(Config(values={}), "hi", ctx)] if e.kind == "status"]
+    assert not any(t.startswith("Transcribing") for t in texts)

@@ -1,17 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError } from "../api/errors";
-import type { ChatAttachment, TranscriptionJob } from "../api/types";
-import {
-  formatDuration,
-  MAX_RECORDING_SECONDS,
-  pickRecordingType,
-  recordingName,
-  transcribeRecording,
-  VoiceInput,
-  VoiceRecorder,
-  withTranscript,
-  type RecorderEnv,
-} from "./voice";
+import type { PortalApi, UploadTicket } from "../api/types";
+import { AttachmentQueue } from "./attachments";
+import { formatDuration, MAX_RECORDING_SECONDS, pickRecordingType, recordingName, VoiceRecorder, type RecorderEnv } from "./voice";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -83,12 +73,6 @@ describe("recording helpers", () => {
     expect(recordingName("audio/mp4", at)).toBe("voice-message-20300102-090507.m4a");
     expect(formatDuration(65)).toBe("1:05");
     expect(MAX_RECORDING_SECONDS).toBe(300);
-  });
-
-  it("puts the transcript after what was typed", () => {
-    expect(withTranscript("", "hello")).toBe("hello");
-    expect(withTranscript("Context: ", "hello")).toBe("Context: hello");
-    expect(withTranscript("draft", "")).toBe("draft");
   });
 });
 
@@ -234,139 +218,43 @@ describe("VoiceRecorder", () => {
   });
 });
 
-const recording: ChatAttachment = { uploadId: "a".repeat(32), name: "voice.webm", size: 9, contentType: "audio/webm", source: "voice" };
-
-function transcribeApi(polls: TranscriptionJob[]) {
-  return {
-    startTranscription: vi.fn(async (): Promise<TranscriptionJob> => ({ jobId: "j", status: "running" })),
-    pollTranscription: vi.fn(async (): Promise<TranscriptionJob> => polls.shift() ?? { jobId: "j", status: "running" }),
-  };
-}
-const noWait = async () => {};
-
-describe("transcribeRecording", () => {
-  it("polls until the transcript is done", async () => {
-    const api = transcribeApi([{ jobId: "j", status: "running" }, { jobId: "j", status: "done", text: " Fix the build. " }]);
-    await expect(transcribeRecording(api, "s", recording, { wait: noWait })).resolves.toBe("Fix the build.");
-    expect(api.startTranscription).toHaveBeenCalledWith("s", recording);
-    expect(api.pollTranscription).toHaveBeenCalledTimes(2);
-  });
-
-  it("rejects with the job's or the server's reason", async () => {
-    const failed = transcribeApi([{ jobId: "j", status: "failed", error: "Amazon Transcribe could not transcribe the recording" }]);
-    await expect(transcribeRecording(failed, "s", recording, { wait: noWait })).rejects.toThrow("could not transcribe");
-    const refused = transcribeApi([]);
-    refused.startTranscription.mockRejectedValue(new ApiError("415", 415, undefined, "not an audio upload"));
-    await expect(transcribeRecording(refused, "s", recording, { wait: noWait })).rejects.toThrow("not an audio upload");
-  });
-
-  it("gives up after the timeout", async () => {
-    let t = 0;
-    const api = transcribeApi([]);
-    const wait = async () => {
-      t += 1000;
+describe("a recording in the composer", () => {
+  function setup() {
+    const api = {
+      createUpload: vi.fn(async (_s: string, f: { name: string; size: number; contentType: string }): Promise<UploadTicket> => ({
+        ...f,
+        uploadId: "a".repeat(32),
+        key: "k",
+        url: "u",
+        fields: {},
+      })),
+      uploadFile: vi.fn(async () => {}),
     };
-    await expect(transcribeRecording(api, "s", recording, { wait, now: () => t, timeoutMs: 3000 })).rejects.toThrow("too long");
-  });
-});
-
-describe("VoiceInput", () => {
-  function setup(polls: TranscriptionJob[], attach: ChatAttachment | null = recording) {
+    // Only the upload methods exist: any other API call (such as a transcription) would throw.
+    const queue = new AttachmentQueue(api as unknown as PortalApi, "s", () => {});
     const { env: e } = env();
-    const api = transcribeApi(polls);
-    const queue = { addRecording: vi.fn(async () => attach) };
-    const onTranscript = vi.fn();
-    const v = new VoiceInput(api, "s", queue, e, () => {}, onTranscript, { wait: noWait });
-    return { v, api, queue, onTranscript };
+    return { api, queue, recorder: new VoiceRecorder(e, () => {}, (file) => queue.add([file])) };
   }
 
-  it("attaches the recording, transcribes it and hands over the text", async () => {
-    const { v, queue, onTranscript } = setup([{ jobId: "j", status: "done", text: "hello" }]);
-    await v.start();
-    expect(v.busy).toBe(true);
-    v.recorder.stop();
-    expect(v.stage).toBe("uploading");
+  it("joins the attachments like a picked file, and goes on the message as a plain attachment", async () => {
+    const { api, queue, recorder } = setup();
+    await recorder.start();
+    recorder.stop();
+    expect(queue.pending).toEqual([expect.objectContaining({ contentType: "audio/webm", status: "uploading" })]);
+    const { name, size } = queue.pending[0];
+    expect(name).toMatch(/^voice-message-\d{8}-\d{6}\.webm$/);
     await flush();
-    expect(queue.addRecording).toHaveBeenCalledWith(expect.any(File));
-    expect(onTranscript).toHaveBeenCalledWith("hello");
-    expect(v.busy).toBe(false);
-    expect(v.notice).toBeNull();
+    expect(api.createUpload).toHaveBeenCalledTimes(1);
+    expect(api.uploadFile).toHaveBeenCalledTimes(1);
+    expect(queue.take()).toEqual([{ uploadId: "a".repeat(32), name, size, contentType: "audio/webm" }]);
   });
 
-  it("keeps the recording attached when transcription fails or finds no speech", async () => {
-    const failed = setup([{ jobId: "j", status: "failed", error: "boom" }]);
-    await failed.v.start();
-    failed.v.recorder.stop();
+  it("a cancelled recording attaches nothing", async () => {
+    const { api, queue, recorder } = setup();
+    await recorder.start();
+    recorder.cancel();
     await flush();
-    expect(failed.onTranscript).not.toHaveBeenCalled();
-    expect(failed.v.notice).toBe("Couldn't transcribe the recording (boom). It is still attached; type your message.");
-    failed.v.dismiss();
-    expect(failed.v.notice).toBeNull();
-
-    const silent = setup([{ jobId: "j", status: "done", text: "" }]);
-    await silent.v.start();
-    silent.v.recorder.stop();
-    await flush();
-    expect(silent.v.notice).toContain("No speech was found");
-  });
-
-  it("does not transcribe a recording that did not attach", async () => {
-    const { v, api } = setup([], null);
-    await v.start();
-    v.recorder.stop();
-    await flush();
-    expect(api.startTranscription).not.toHaveBeenCalled();
-    expect(v.notice).toBe("The recording could not be attached.");
-  });
-
-  it("a transcript that arrives after skip never reaches the composer", async () => {
-    const { env: e } = env();
-    let answer: (job: TranscriptionJob) => void = () => {};
-    const api = {
-      startTranscription: vi.fn(async (): Promise<TranscriptionJob> => ({ jobId: "j", status: "running" })),
-      pollTranscription: vi.fn(() => new Promise<TranscriptionJob>((resolve) => (answer = resolve))),
-    };
-    const onTranscript = vi.fn();
-    const v = new VoiceInput(api, "s", { addRecording: async () => recording }, e, () => {}, onTranscript, { wait: noWait });
-    await v.start();
-    v.recorder.stop();
-    await flush();
-    v.skip(); // while a poll is in flight, not during the wait
-    answer({ jobId: "j", status: "done", text: "late" });
-    await flush();
-    expect(onTranscript).not.toHaveBeenCalled();
-    expect(v.stage).toBe("idle");
-  });
-
-  it("skip stops waiting without a notice", async () => {
-    const { env: e } = env();
-    const api = transcribeApi([]);
-    const v = new VoiceInput(api, "s", { addRecording: async () => recording }, e, () => {}, vi.fn(), { pollMs: 50 });
-    await v.start();
-    v.recorder.stop();
-    await flush();
-    expect(v.stage).toBe("transcribing");
-    v.skip();
-    await flush();
-    expect(v.stage).toBe("idle");
-    expect(v.notice).toBeNull();
-  });
-
-  it("shows the upload first, and skip during it takes effect at once and never transcribes", async () => {
-    const { env: e } = env();
-    const api = transcribeApi([]);
-    let uploaded: (a: ChatAttachment | null) => void = () => {};
-    const queue = { addRecording: () => new Promise<ChatAttachment | null>((resolve) => (uploaded = resolve)) };
-    const v = new VoiceInput(api, "s", queue, e, () => {}, vi.fn(), { wait: noWait });
-    await v.start();
-    v.recorder.stop();
-    expect(v.stage).toBe("uploading");
-    v.skip();
-    expect(v.stage).toBe("idle");
-    expect(v.busy).toBe(false);
-    uploaded(recording);
-    await flush();
-    expect(api.startTranscription).not.toHaveBeenCalled();
-    expect(v.stage).toBe("idle");
+    expect(queue.pending).toEqual([]);
+    expect(api.createUpload).not.toHaveBeenCalled();
   });
 });

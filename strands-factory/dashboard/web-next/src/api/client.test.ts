@@ -358,16 +358,6 @@ describe("chat attachments", () => {
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ session_id: "s", name: "a.txt", size: 3, contentType: "text/plain" });
   });
 
-  it("starts and polls a transcription by upload and job id", async () => {
-    const fetch = respond({ jobId: "dep-voice-abc", status: "running" });
-    const recording = { uploadId: ticket.uploadId, name: "voice.webm", size: 3, contentType: "audio/webm", source: "voice" as const };
-    await api.startTranscription("s", recording);
-    expect(url(fetch)).toBe("https://portal.test/api/chat/transcribe");
-    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ session_id: "s", uploadId: ticket.uploadId, name: "voice.webm" });
-    await api.pollTranscription("s", "dep-voice-abc");
-    expect(String(fetch.mock.calls[1][0])).toBe("https://portal.test/api/chat/transcribe/dep-voice-abc?session_id=s");
-  });
-
   it("sends a message's attachments, and none when it has none", async () => {
     const fetch = respond({ status: "accepted", taskId: "t" });
     const attachment = { uploadId: ticket.uploadId, name: "a.txt", size: 3, contentType: "text/plain" };
@@ -375,6 +365,11 @@ describe("chat attachments", () => {
     await api.startChat("s", "plain");
     expect(JSON.parse(fetch.mock.calls[0][1].body).attachments).toEqual([attachment]);
     expect(JSON.parse(fetch.mock.calls[1][1].body)).not.toHaveProperty("attachments");
+  });
+
+  it("has no transcription calls: the runtime transcribes audio attachments", () => {
+    const names = [...Object.getOwnPropertyNames(LiveApi.prototype), ...Object.getOwnPropertyNames(MockApi.prototype)];
+    expect(names.filter((n) => /transcri/i.test(n))).toEqual([]);
   });
 
   it("form-POSTs the policy fields before the file and reports progress and S3 errors", async () => {

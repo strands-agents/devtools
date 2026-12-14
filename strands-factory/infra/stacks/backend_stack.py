@@ -35,6 +35,7 @@ from .common import (
     MEMORY_SUMMARIES_NAMESPACE_TEMPLATE,
     MEMORY_SUMMARIES_STRATEGY,
     Naming,
+    transcribe_settings,
 )
 from .runtime_common import bounded_log_group
 
@@ -96,6 +97,7 @@ class BackendStack(Stack):
         naming: Naming,
         with_kb: bool = False,
         ci_bedrock_role: bool = False,
+        transcribe_languages: list[str] | None = None,
         **kwargs: object,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -160,6 +162,8 @@ class BackendStack(Stack):
             # runtime success rate had no data behind it. Static per-env string (`Strandly-prod`),
             # so it never churns the custom resource on its own.
             "STRANDLY_METRICS_NAMESPACE": naming.metrics_namespace,
+            # Amazon Transcribe for audio attachments the model cannot hear (RuntimeIam grants it).
+            **transcribe_settings(naming, transcribe_languages or []),
         }
 
         if with_kb:

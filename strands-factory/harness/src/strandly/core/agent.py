@@ -42,6 +42,7 @@ from strandly.memory.session_store import build_storage
 from strandly.memory.stash import ReadableStash
 from strandly.memory.transcript import build_transcript_recorder
 from strandly.plugins.attachments import Attachments, session_bucket
+from strandly.plugins.audio import build_transcriber
 from strandly.plugins.caller_context import CallerContext
 from strandly.plugins.environment import SandboxEnvironment
 from strandly.plugins.github_threads.plugin import GitHubContextInjector
@@ -174,7 +175,7 @@ def assemble_agent(
         plugins += [
             SkillGoals(goals=builtin_goals(skill_root)),
             build_goal_loop(),
-            Attachments(sandbox, session_bucket(config)),
+            Attachments(sandbox, bucket := session_bucket(config), build_transcriber(config, bucket)),
         ]
 
     # Only the top agent of a named session persists. Subagents are built with a session-less

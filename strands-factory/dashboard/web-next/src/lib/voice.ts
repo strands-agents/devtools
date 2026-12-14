@@ -1,16 +1,10 @@
 /**
- * Voice messages: record in the browser (`MediaRecorder`), upload the recording like any other
- * attachment, and have the dashboard API transcribe it with Amazon Transcribe. The browser never
- * talks to Transcribe. `MAX_RECORDING_SECONDS` mirrors `strandly.core.uploads.MAX_VOICE_SECONDS`
+ * Voice messages: record in the browser (`MediaRecorder`) and attach the recording like any other
+ * file. The runtime gives it to the model as audio, or as an Amazon Transcribe transcript when the
+ * model takes no audio. `MAX_RECORDING_SECONDS` mirrors `strandly.core.uploads.MAX_RECORDING_SECONDS`
  * (tests/test_infra_constants_sync.py pins it).
  */
-import type { ChatAttachment, PortalApi } from "../api/types";
-import { ApiError } from "../api/errors";
-
 export const MAX_RECORDING_SECONDS = 5 * 60;
-export const TRANSCRIBE_POLL_MS = 2000;
-/** Stop waiting for a transcript after this long; the recording stays attached. */
-export const TRANSCRIBE_TIMEOUT_MS = 5 * 60 * 1000;
 
 /** What to ask `MediaRecorder` for, best first: Opus in WebM (Chrome, Firefox, Edge), then AAC in MP4 (Safari). */
 export const RECORDING_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
@@ -54,7 +48,7 @@ export function browserRecorderEnv(): RecorderEnv {
   };
 }
 
-/** Opus at this rate is ~2.4 MB for the longest recording; the server transcribes at most `MAX_VOICE_BYTES`. */
+/** Opus at this rate is ~2.4 MB for the longest recording; the runtime takes audio up to `MAX_AUDIO_BYTES`. */
 export const RECORDING_BITS_PER_SECOND = 64_000;
 
 export type RecorderState =
@@ -201,130 +195,6 @@ export class VoiceRecorder {
 
   private set(state: RecorderState): void {
     this.state = state;
-    this.onChange();
-  }
-}
-
-const sleep = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    if (signal?.aborted) return reject(new DOMException("Transcription cancelled", "AbortError"));
-    const id = setTimeout(resolve, ms);
-    signal?.addEventListener("abort", () => {
-      clearTimeout(id);
-      reject(new DOMException("Transcription cancelled", "AbortError"));
-    }, { once: true });
-  });
-
-/**
- * Transcribe an uploaded recording: start the job, then poll until it finishes. Resolves to the
- * transcript text (empty when no speech was found); rejects with the reason it failed.
- */
-export async function transcribeRecording(
-  api: Pick<PortalApi, "startTranscription" | "pollTranscription">,
-  sessionId: string,
-  recording: ChatAttachment,
-  opts: { signal?: AbortSignal; pollMs?: number; timeoutMs?: number; now?: () => number; wait?: typeof sleep } = {},
-): Promise<string> {
-  const { signal, pollMs = TRANSCRIBE_POLL_MS, timeoutMs = TRANSCRIBE_TIMEOUT_MS, now = Date.now, wait = sleep } = opts;
-  const reason = (e: unknown) => (e instanceof ApiError ? (e.serverError ?? `transcription failed (${e.status})`) : e);
-  const deadline = now() + timeoutMs;
-  let job;
-  try {
-    job = await api.startTranscription(sessionId, recording);
-    while (job.status === "running") {
-      if (now() >= deadline) throw new Error("transcription took too long");
-      await wait(pollMs, signal);
-      job = await api.pollTranscription(sessionId, job.jobId);
-    }
-  } catch (e) {
-    const why = reason(e);
-    throw why instanceof Error ? why : new Error(String(why));
-  }
-  if (job.status === "failed") throw new Error(job.error ?? "transcription failed");
-  return (job.text ?? "").trim();
-}
-
-/** The composer text once a transcript arrives: the transcript, after whatever was already typed. */
-export function withTranscript(draft: string, transcript: string): string {
-  if (!transcript) return draft;
-  return draft.trim() ? `${draft.replace(/\s+$/, "")} ${transcript}` : transcript;
-}
-
-/**
- * The composer's voice input for one session: record, attach the recording (`queue.addRecording`),
- * transcribe it, and hand the text to `onTranscript`. A failed transcription leaves the recording
- * attached and says so in `notice`. `skip` stops waiting for the transcript.
- */
-export class VoiceInput {
-  readonly recorder: VoiceRecorder;
-  /** After a recording: `uploading` it, then `transcribing` it. */
-  stage: "idle" | "uploading" | "transcribing" = "idle";
-  notice: string | null = null;
-  private waiting: AbortController | null = null;
-
-  constructor(
-    private readonly api: Pick<PortalApi, "startTranscription" | "pollTranscription">,
-    private readonly sessionId: string,
-    private readonly queue: { addRecording(file: File): Promise<ChatAttachment | null> },
-    env: RecorderEnv,
-    private readonly onChange: () => void,
-    private readonly onTranscript: (text: string) => void,
-    private readonly opts: Parameters<typeof transcribeRecording>[3] = {},
-  ) {
-    this.recorder = new VoiceRecorder(env, onChange, (file) => void this.recorded(file));
-  }
-
-  /** Recording, or waiting for a transcript: the message should not go yet. */
-  get busy(): boolean {
-    const { phase } = this.recorder.state;
-    return phase === "starting" || phase === "recording" || this.stage !== "idle";
-  }
-
-  async start(): Promise<void> {
-    this.notice = null;
-    await this.recorder.start();
-  }
-
-  /** Stop waiting at once; an upload in flight still finishes, and the recording stays attached. */
-  skip(): void {
-    this.waiting?.abort();
-    this.set("idle", null);
-  }
-
-  /** Close the notice or the recorder's error. */
-  dismiss(): void {
-    this.notice = null;
-    this.recorder.cancel();
-  }
-
-  dispose(): void {
-    this.waiting?.abort();
-    this.recorder.dispose();
-  }
-
-  private async recorded(file: File): Promise<void> {
-    const waiting = new AbortController();
-    this.waiting = waiting;
-    this.set("uploading", null);
-    const recording = await this.queue.addRecording(file);
-    if (waiting.signal.aborted) return;
-    if (!recording) return this.set("idle", "The recording could not be attached.");
-    this.set("transcribing", null);
-    try {
-      const text = await transcribeRecording(this.api, this.sessionId, recording, { ...this.opts, signal: waiting.signal });
-      if (waiting.signal.aborted) return;
-      if (text) this.onTranscript(text);
-      this.set("idle", text ? null : "No speech was found in the recording. It is attached; type your message.");
-    } catch (e) {
-      if (waiting.signal.aborted) return;
-      const why = e instanceof Error ? e.message : String(e);
-      this.set("idle", `Couldn't transcribe the recording (${why}). It is still attached; type your message.`);
-    }
-  }
-
-  private set(stage: VoiceInput["stage"], notice: string | null): void {
-    this.stage = stage;
-    this.notice = notice;
     this.onChange();
   }
 }

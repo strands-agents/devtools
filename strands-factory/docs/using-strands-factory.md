@@ -83,7 +83,7 @@ The model field under the chat input chooses the model and effort for your next 
 
 ### Attach files
 
-To give the agent files with your message, drop them on the chat, pick them with the paperclip button, or paste them into the message box. A file copied in Finder or Explorer may paste as its name instead; drop it or use the paperclip. Each file uploads as soon as you add it and shows its progress under the box. **Send** stays off while a file uploads and while a failed one is listed; remove a file with its **x**. A message needs text to go with its files.
+To give the agent files with your message, drop them on the chat, pick them with the paperclip button, or paste them into the message box. A file copied in Finder or Explorer may paste as its name instead; drop it or use the paperclip. Each file uploads as soon as you add it and shows its progress under the box. **Send** stays off while a file uploads and while a failed one is listed; remove a file with its **x**.
 
 | Limit | Value |
 |---|---|
@@ -93,15 +93,19 @@ To give the agent files with your message, drop them on the chat, pick them with
 
 The agent finds each file in its sandbox at `/mnt/workspace/uploads/<upload id>/<file name>`, and the turn tells it each file's name, size, type, and path. The sandbox downloads the files while the agent starts, and the agent's first sandbox command waits until they arrive. A turn that a new message supersedes before it starts hands its files to that message's turn. The agent reads the files with its own tools; they do not go into the prompt. The message whose turn copied the files keeps a line with their paths, so later turns can find them again. A file that does not reach the sandbox is named in the turn, and the agent tells you. Characters in a file name that are unsafe in a path become `_`. Attachments are kept like the rest of the session ([What a deployment stores](security.md#what-a-deployment-stores)).
 
-### Send a voice message
+### Send audio
 
-To dictate a message, select the microphone button next to the paperclip and allow the browser to use your microphone. The line above the message box shows the recording time. Select the button again to stop, or **Cancel** to discard the recording. Escape also discards it while the focus is in the message area. A recording stops by itself after 5 minutes.
+To record a voice message, select the microphone button next to the paperclip and allow the browser to use your microphone. The line above the message box shows the recording time. Select the button again to stop, or **Cancel** to discard the recording. Escape also discards it while the focus is in the message area. A recording stops by itself after 5 minutes. When you stop, the recording attaches to your message like any other file, and you can send it with or without text.
 
-The recording then uploads as an attachment, and Amazon Transcribe turns it into text; the line above the message box shows each step. The text goes into the message box after anything you already typed, so you can correct it before you select **Send**. **Send** stays off while you record and while the portal waits for the text; **Skip** stops the wait. When transcription fails or finds no speech, the recording stays attached and you type the message yourself.
+Any audio file you attach goes the same way, from the portal or through the API. The agent's model decides how it gets the audio:
 
-The agent receives the text as your message and the recording as an attached file, marked as the recording you dictated from, so it can check the audio when the text looks wrong. A recording counts against the [attachment limits](#attach-files). The portal records at most 5 minutes at 64 kbps. The server cannot check duration, only size: it transcribes no upload over 5 MB, which holds about 2 hours of low-bitrate audio sent through the API. Amazon Transcribe bills per second of audio, and any signed-in portal user can start jobs, with no cap on how many.
+- When the model accepts the file's audio format, it gets the audio itself. The Strands model info (`accepted_mime_types`) lists which models do: Amazon Nova 2 Lite on Bedrock now, and GPT-6.3 Astra once [strands-agents/harness-sdk#7067](https://github.com/strands-agents/harness-sdk/pull/7067) ships.
+- Every other model, including one the Strands model info doesn't know, gets a transcript. The agent runtime sends the file to Amazon Transcribe and gives the model the text, labeled as a transcript of the attached audio. A transcript can contain recognition errors. The turn waits up to 3 minutes for it, and the line above the message box says it is transcribing.
+- When a model's model info claims audio but its provider refuses the audio block, the runtime transcribes the file and retries the call with the transcript, so the turn still runs.
 
-Amazon Transcribe identifies the language of each recording among [the languages it supports](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html). To fix the language, or to limit the choice to a few, set [`voice_languages`](deploy.md#stack-switches). The portal records in the browser's own format: WebM in Chrome, Edge, and Firefox, and MP4 in Safari. A browser without `MediaRecorder` shows an error instead of recording.
+The model gets each recording up to 5 MB, in WebM, Ogg, MP4, M4A, MP3, WAV, or FLAC. A larger file, a failed transcription, or a deployment without Amazon Transcribe still copies the file into the sandbox, and the model gets a line saying why it can't hear the audio, so it can tell you. The audio goes to the model only with the message it came with; later turns keep the model's answer, and the transcript when there is one, but not the audio. When you send a new message while a transcript is pending, the new turn picks up the transcript.
+
+Amazon Transcribe identifies the language of each recording among [the languages it supports](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html). To fix the language, or to limit the choice to a few, set [`transcribe_languages`](deploy.md#stack-switches). The portal records in the browser's own format: WebM in Chrome, Edge, and Firefox, and MP4 in Safari. A browser without `MediaRecorder` shows an error instead of recording.
 
 ## CLI
 

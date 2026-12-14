@@ -23,6 +23,7 @@ from strandly.core.config import Config
 from strandly.core.context import RUN_CONTEXT_STATE_KEY, RuntimeContext
 from strandly.core.events import HarnessEvent, translate
 from strandly.core.uploads import ATTACHMENTS_KEY
+from strandly.plugins.audio import transcribing_status
 from strandly.plugins.caller_context import CALLER_CONTEXT_STATE_KEY
 from strandly.plugins.goal import (
     has_a_pending_cancel,
@@ -130,6 +131,8 @@ async def run_turn(
     if key is None:
         # Sessionless: a fresh agent, never cached — nothing to clear.
         agent = await build_agent(config, ctx, model=model)
+        if status := transcribing_status(getattr(agent, "model", None), attachments):
+            yield HarnessEvent(kind="status", text=status)
         try:
             async for ev in translate(
                 agent.stream_async(
@@ -158,6 +161,8 @@ async def run_turn(
             lambda: _build_session_agent(config, ctx, model=model),
             session=key,
         )
+        if status := transcribing_status(getattr(agent, "model", None), attachments):
+            yield HarnessEvent(kind="status", text=status)
         # The SDK waits for a running tool batch before it honours a cancel; a sandbox that can
         # (``RuntimeSandbox``) stops waiting on its commands once this turn's signal is set.
         bind = getattr(getattr(agent, "sandbox", None), "bind_cancel_signal", None)

@@ -1,26 +1,15 @@
 /**
  * Voice input in the composer: the mic button (start, then stop) beside the paperclip, and the
- * line above the input that shows the recording timer, the wait for a transcript, or what went
- * wrong. See lib/voice.ts for the flow.
+ * line above the input that shows the recording timer or what went wrong. See lib/voice.ts.
  */
-import { ActionIcon, Alert, Button, Loader, Tooltip } from "@mantine/core";
+import { ActionIcon, Alert, Button, Tooltip } from "@mantine/core";
 import { IconMicrophone, IconPlayerStopFilled } from "@tabler/icons-react";
 import { formatDuration, MAX_RECORDING_SECONDS, type RecorderState } from "../lib/voice";
 import classes from "./Voice.module.css";
 
-export function VoiceButton({
-  state,
-  transcribing,
-  onStart,
-  onStop,
-}: {
-  state: RecorderState;
-  transcribing: boolean;
-  onStart: () => void;
-  onStop: () => void;
-}) {
+export function VoiceButton({ state, onStart, onStop }: { state: RecorderState; onStart: () => void; onStop: () => void }) {
   const recording = state.phase === "recording";
-  const label = recording ? "Stop recording and transcribe" : "Record a voice message";
+  const label = recording ? "Stop recording and attach it" : "Record a voice message";
   return (
     <Tooltip label={label} withArrow>
       <ActionIcon
@@ -28,9 +17,7 @@ export function VoiceButton({
         radius="xl"
         variant={recording ? "filled" : "subtle"}
         color={recording ? "red" : "gray"}
-        // aria-disabled, not disabled: the button keeps keyboard focus while it waits.
-        onClick={transcribing ? undefined : recording ? onStop : onStart}
-        aria-disabled={transcribing}
+        onClick={recording ? onStop : onStart}
         aria-label={label}
       >
         {recording ? <IconPlayerStopFilled size={16} /> : <IconMicrophone size={18} />}
@@ -41,17 +28,11 @@ export function VoiceButton({
 
 export function VoiceStatus({
   state,
-  stage,
-  notice,
   onCancel,
-  onSkip,
   onDismiss,
 }: {
   state: RecorderState;
-  stage: "idle" | "uploading" | "transcribing";
-  notice: string | null;
   onCancel: () => void;
-  onSkip: () => void;
   onDismiss: () => void;
 }) {
   if (state.phase === "starting" || state.phase === "recording") {
@@ -69,23 +50,11 @@ export function VoiceStatus({
       </div>
     );
   }
-  if (stage !== "idle") {
-    return (
-      <div className={classes.bar} role="status">
-        <Loader size="xs" aria-hidden />
-        <span>{stage === "uploading" ? "Uploading your recording…" : "Transcribing your recording…"}</span>
-        <Button size="compact-xs" variant="subtle" color="gray" onClick={onSkip} aria-label="Stop waiting for the transcript">
-          Skip
-        </Button>
-      </div>
-    );
-  }
-  const message = state.phase === "error" ? state.message : notice;
-  if (!message) return null;
+  if (state.phase !== "error") return null;
   return (
     <Alert color="orange" variant="light" p="xs" radius="md" role="alert" withCloseButton onClose={onDismiss}
       closeButtonLabel="Dismiss">
-      {message}
+      {state.message}
     </Alert>
   );
 }
