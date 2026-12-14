@@ -279,7 +279,8 @@ async def test_a_transcription_a_cancel_stopped_is_retried_on_the_next_call(text
     transcribe._on_poll = None
     await _turn(agent)
     asks = [m for m in agent.messages if m["role"] == "user"]
-    assert any(b.get("text", "").startswith(TRANSCRIPT_PREFIX) and SPOKEN in b["text"] for b in asks[-1]["content"])
+    [retried] = [b["text"] for b in asks[-1]["content"] if b.get("text", "").startswith(TRANSCRIPT_PREFIX)]
+    assert SPOKEN in retried and '"from": "an earlier message"' in retried
     assert {j["TranscriptionJobName"] for j in transcribe.started} == {f"dep-audio-{UID}"}
 
 

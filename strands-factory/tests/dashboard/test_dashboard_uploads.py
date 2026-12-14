@@ -232,3 +232,11 @@ def test_the_runtimes_audio_lines_render_as_context():
     assert parsed["text"] == ""
     assert [b["source"] for b in parsed["blocks"]] == ["attachments", "audio", "audio", "audio", "audio"]
     assert handler._parse_content([{"text": lines[0]}], "user")["text"] == lines[0]  # typed by the user
+
+
+def test_a_message_of_files_alone_stays_in_the_history():
+    note = f'[Attached files] ["/mnt/workspace/uploads/{UID}/memo.webm"]'
+    content = [{"text": uploads.ATTACHMENTS_ONLY_MESSAGE}, {"text": note},
+               {"text": uploads.TRANSCRIPT_PREFIX + '{"name": "memo.webm"}\n> hello'}]
+    [stored] = handler._store_messages([("0", {"role": "user", "content": content}, "t")])
+    assert stored["text"] == "" and [b["source"] for b in stored["blocks"]] == ["attachments", "attachments", "audio"]

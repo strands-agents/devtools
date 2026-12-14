@@ -39,7 +39,7 @@ ATTACHMENTS_ONLY_MESSAGE = "(The user sent only the attached files.)"
 #: it: the audio follows (sent with this turn only), its Amazon Transcribe transcript follows, or why
 #: neither. A later turn keeps :data:`AUDIO_SENT_PREFIX` in place of the label and the audio.
 HEARD_PREFIX = "[Attached audio] "
-AUDIO_SENT_PREFIX = "[Attached audio, given to the model only with the message it came with] "
+AUDIO_SENT_PREFIX = "[Attached audio, sent with its own message only; not available now] "
 TRANSCRIPT_PREFIX = "[Transcript of attached audio, by Amazon Transcribe] "
 NOT_HEARD_PREFIX = "[Attached audio not heard] "
 AUDIO_NOTE_PREFIXES = (HEARD_PREFIX, AUDIO_SENT_PREFIX, TRANSCRIPT_PREFIX, NOT_HEARD_PREFIX)

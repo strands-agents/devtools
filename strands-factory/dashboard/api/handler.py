@@ -935,7 +935,10 @@ def _store_messages(
         except TypeError:
             continue
         text = parsed["text"]
-        if not ((text and text.strip()) or parsed["tools"] or parsed["tool_results"]):
+        # A message of files alone has only the runtime's context lines, and is still the user's.
+        files_only = role == "user" and any(
+            b["kind"] == "context" and b["source"] in ("attachments", "audio") for b in parsed["blocks"])
+        if not ((text and text.strip()) or parsed["tools"] or parsed["tool_results"] or files_only):
             continue
         out.append(
             {

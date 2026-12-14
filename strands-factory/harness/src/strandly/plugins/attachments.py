@@ -17,7 +17,7 @@ block after a label line, and any other model gets Amazon Transcribe's transcrip
 such (:mod:`strandly.plugins.audio`). Both go on the stored ask. The audio rides only on the turn
 it came with; the next turn's first call leaves one line in its place, so history never resends
 it. Audio that is neither heard nor transcribed gets a line saying why, so the model can tell the
-user. A transcription a cancel stopped is retried on the next call.
+user. A transcription a cancel stopped is retried on the same agent's next call.
 
 Files of a call that a cancel already stopped (a newer message superseded the turn) are copied on
 the next call instead. They live on the cached agent, so a rebuilt agent (another identity on the
@@ -223,7 +223,9 @@ def attached_note(results: list[dict[str, Any]]) -> str | None:
 
 
 def _label(prefix: str, upload: dict[str, Any], **extra: str) -> str:
-    return prefix + json.dumps({"name": upload["name"], "uploadId": upload["uploadId"], **extra}, ensure_ascii=False)
+    earlier = {"from": "an earlier message"} if upload.get("earlier") else {}
+    return prefix + json.dumps({"name": upload["name"], "uploadId": upload["uploadId"], **earlier, **extra},
+                               ensure_ascii=False)
 
 
 async def audio_blocks(
@@ -358,7 +360,7 @@ class Attachments(Plugin):
         try:
             return await audio_blocks(upload, session_id, agent.model, self._bucket, self._transcriber, cancelled)
         except TranscriptionCancelled:
-            self._audio_carried.append(upload)
+            self._audio_carried.append({**upload, "earlier": True})
             return []
 
     def _render(self, _context: Any) -> str | None:
