@@ -37,7 +37,6 @@ A profile is a JSON file with two independent halves: `identity` (who the agent 
     "github_login": "example-agent",
     "mention_handle": "example-agent",
     "managed_repositories": ["example-org/example-repo"],
-    "allowed_authors": ["example-maintainer"],
     "allowed_orgs": []
   },
   "deployment": {
@@ -65,7 +64,7 @@ A profile is a JSON file with two independent halves: `identity` (who the agent 
 Replace every value. To start from a file, copy [`infra/example-profile.json`](../infra/example-profile.json). The rules that trip people up:
 
 - **Names.** Resources and stacks derive from `{name}-{environment}`; stack ids look like `Example-agent-Data-dev`. `name` is lowercase letters, digits, and hyphens. `environment` is lowercase letters and digits only. Both start with a letter and fit in 32 characters together. Neither the environment nor a later name segment may be `infra`, `managed`, or `sandbox`.
-- **Empty lists grant nothing.** With empty `managed_repositories` the agent cannot write to GitHub and the poller answers no mentions. With empty `allowed_authors`, `allowed_orgs`, and no people directory rows, nobody can invoke it from GitHub.
+- **Empty lists grant nothing.** With empty `managed_repositories` the agent cannot write to GitHub and the poller answers no mentions. With empty `allowed_orgs` and no enabled people directory rows, nobody can invoke it from GitHub.
 - **References, not values.** `secret_references` holds references to secrets. Secret values never go in the profile.
 - **The config secret on a first deploy.** The Backend stack creates the config secret as `{name}/{environment}/config`, and Secrets Manager appends a random suffix to its ARN, so the ARN does not exist yet. Set `secret_references.config` to the name (`example-agent/dev/config` here) for round 1, then replace it with the full ARN that round 1 prints as `STRANDLY_SECRETS_ARN` (also the Backend stack's `SecretArn` output) and materialize a fresh workspace. IAM grants in later rounds need the full ARN.
 - **`context`** carries CDK context switches (see [Stack switches](#stack-switches)).
@@ -170,7 +169,7 @@ Integrations turn on when their credential is in the config secret. The Backend 
 
 The runtime role grants Amazon Bedrock model invocation (`bedrock:InvokeModel*`) and Bedrock Mantle inference (`bedrock-mantle:CreateInference`), so `bedrock/` and `bedrock-mantle/` models work wherever the account has access to them. A [chat model](architecture.md#models) on any other provider gets no credentials from the deployment, and its first model call fails.
 
-Slack uses its own secret with `bot_token`, `signing_secret`, and optionally `allowed_users`. Slack issues the first two only after the app exists, so set Slack up in this order:
+Slack uses its own secret with `bot_token` and `signing_secret`. Slack issues the first two only after the app exists, so set Slack up in this order:
 
 1. Create the secret (it can start as `{}`) and pass its ARN as `-c slack_secret_arn=<arn>` to create the Slack stack.
 2. In [`slack/manifest.yaml`](../slack/manifest.yaml), replace `request_url` with the stack's `EventsUrl` output, then create the Slack app from the manifest. Slack can't verify the Request URL yet; that is expected.
@@ -209,7 +208,7 @@ Four independent lists decide access. Keep each one short.
 | Who | Where you set it |
 |---|---|
 | Portal, CLI, ACP, and MCP users | Cognito users in the Dashboard stack's pool, each bound to a person in the people directory |
-| GitHub and Slack callers | The people directory, edited with `strands-factory people`. Slack also admits every member of an [allow-listed channel](#configure-integrations) there |
+| GitHub and Slack callers | The people directory, edited with `strands-factory people`. GitHub also admits members of `identity.allowed_orgs`; Slack also admits every member of an [allow-listed channel](#configure-integrations) there |
 | Where the agent writes | `identity.managed_repositories` in the profile |
 | GitHub Actions workflows | The `actions_*` keys in [Stack switches](#stack-switches) |
 
@@ -227,6 +226,8 @@ strands-factory people list
 `--cognito` looks the user up in the pool (`--user-pool-id`, `STRANDLY_COGNITO_USER_POOL_ID`, or the Dashboard stack's `CognitoUserPoolId` output) and stores its `sub`; `--cognito-sub` stores a `sub` directly. One Cognito user binds to at most one person. `people add` replaces the row but keeps its binding unless you pass `--cognito`, `--cognito-sub`, or `--unbind-cognito`. Deploy the Data stack, which adds the `by_cognito` index, before the Dashboard stack: until the index exists, the dashboard API finds no person and runs use team memory.
 
 The ingresses cache lookups for five minutes, so edits apply within minutes and need no redeploy. The agent has no access to this table.
+
+Only an enabled row admits someone. If the ingress cannot read the directory (no table, an error), the caller is unknown: Slack refuses their DMs and home-channel messages, and GitHub admits them only as a member of `allowed_orgs`. A read error also refuses them in allow-listed channels. There is no fallback list. The old `allowed_users` key in the Slack secret and `STRANDLY_MENTION_ALLOWED_AUTHORS` in the config secret are no longer read: add those people to the directory, then delete the keys.
 
 To offboard someone, follow [Offboard a person](security.md#offboard-a-person).
 

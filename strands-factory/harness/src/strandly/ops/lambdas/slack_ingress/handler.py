@@ -4,8 +4,8 @@
 way the GitHub poller does. Per request: verify the Slack signature (HMAC over
 ``v0:{timestamp}:{body}``, five-minute replay window) before anything else, including the
 ``url_verification`` challenge; accept only fresh human messages; authorize the sender against the
-secret's ``allowed_users`` or the people directory (fail-closed; an unknown sender gets a silent
-200); deduplicate on ``event_id``; derive the thread session (``sessions``); render ids into names
+people directory (an enabled row; fail-closed, so a directory error or an unknown sender gets a
+silent 200); deduplicate on ``event_id``; derive the thread session (``sessions``); render ids into names
 (``profiles``, ``render``) and introduce the people-directory members the message mentions, with
 lookups capped and fail-soft to keep within Slack's 3-second ack window; launch the run; react
 with ``eyes`` once it is accepted. It always answers 200, and a rejected dispatch rolls back the
@@ -66,7 +66,6 @@ _USER_AGENT = "strandly-slack-ingress/1.0"
 SECRETS_ARN_ENV = "STRANDLY_SLACK_SECRETS_ARN"
 RUNTIME_ARN_ENV = "STRANDLY_RUNTIME_ARN"
 DEDUP_TABLE_ENV = "STRANDLY_DEDUP_TABLE"
-ALLOWED_USERS_ENV = "STRANDLY_SLACK_ALLOWED_USERS"
 PEOPLE_TABLE_ENV = people.PEOPLE_TABLE_ENV
 # The run ledger, set only with the home channel enabled: the ingress reads notification thread links.
 RUN_LEDGER_TABLE_ENV = "STRANDLY_RUN_LEDGER_TABLE"
@@ -143,15 +142,14 @@ def verify_signature(
 # ---------------------------------------------------------------------------
 # Secrets (this Lambda's OWN secret — never the runtime config secret)
 # ---------------------------------------------------------------------------
-# Short-TTL cache so a hot Lambda container doesn't refetch per event, while an allow-list edit in
-# the secret still propagates within minutes (no redeploy — same rationale as the poller keeping
-# its allow-list in the secret rather than baked into the Lambda env).
+# Short-TTL cache so a hot Lambda container doesn't refetch per event, while an edit to the secret
+# (e.g. ``allowed_channels``) still propagates within minutes without a redeploy.
 _SECRET_CACHE: dict[str, Any] = {"value": None, "expires": 0.0}
 _SECRET_CACHE_TTL_SECONDS = 300.0
 
 
 def load_secrets(*, now: float | None = None) -> dict[str, str]:
-    """The Slack secret (``bot_token`` / ``signing_secret`` / optional ``allowed_users``), cached.
+    """The Slack secret (``bot_token`` / ``signing_secret`` and the optional channel/name keys), cached.
 
     Fail-soft to an empty dict on any fetch/parse error — signature verification then fails closed
     on the missing ``signing_secret`` (a broken secret must yield 401s, not a crash-loop).
@@ -183,16 +181,6 @@ def allowed_channels(secrets: Mapping[str, str]) -> frozenset[str]:
     Needs the bot token, like the home channel: without it nothing could answer there.
     """
     return slack_channel_ids(secrets.get(ALLOWED_CHANNELS_SECRET_KEY)) if secrets.get("bot_token") else frozenset()
-
-
-def allowed_users(secrets: dict[str, str]) -> frozenset[str]:
-    """The DM allow-list: the secret's ``allowed_users`` key, else the env var. Case-preserved.
-
-    Slack user ids are case-sensitive opaque ids (``U0123ABC``), so no lowercasing. An empty
-    result means **nobody** is authorized (fail-closed — the endpoint must be explicitly opened).
-    """
-    raw = secrets.get("allowed_users") or os.environ.get(ALLOWED_USERS_ENV) or ""
-    return frozenset(u.strip() for u in raw.split(",") if u.strip())
 
 
 # ---------------------------------------------------------------------------
@@ -668,11 +656,10 @@ def process_event(
     if dm is None or not event_id:
         return "ignored"
 
-    # Step 4: authorize — the static allow-list first (no I/O), then the people directory (one
-    # DynamoDB query, fail-closed; also looked up for a static user because it is what tells the
-    # prompt WHO they are). Silent no-op for strangers (never reveal the bot exists), fail-closed on
-    # an empty allow-list with no directory. In an allow-listed channel every member of this
-    # workspace is admitted too, unless the directory holds a row for them that does not admit them.
+    # Step 4: authorize — an enabled people-directory row (one DynamoDB query, fail-closed: no
+    # table or a read error admits no DM). Silent no-op for strangers (never reveal the bot exists).
+    # In an allow-listed channel every member of this workspace is admitted too, unless the
+    # directory holds a row for them that does not admit them.
     directory = people.PeopleDirectory(ddb_client, os.environ.get(PEOPLE_TABLE_ENV))
     person = directory.find_by_slack(dm.user_id)
     by_channel = (
@@ -681,7 +668,7 @@ def process_event(
         and dm.user_team in ((dm.team_id,) if dm.ext_shared else ("", dm.team_id))
         and (directory.authorizes(person) or (person is None and directory.slack_id_unclaimed(dm.user_id)))
     )
-    if not by_channel and dm.user_id not in allowed_users(secrets) and not directory.authorizes(person):
+    if not by_channel and not directory.authorizes(person):
         logger.info(
             "slack ingress: unauthorized user %s in %s — ignoring", dm.user_id, dm.channel_id
         )

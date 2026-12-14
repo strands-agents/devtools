@@ -101,9 +101,9 @@ The default model is a Bedrock global inference profile, which can serve a reque
 | Cost and alarms | Monitoring alarms, Cost Anomaly Detection when `alarm_email` is set, and a write-audit job | AWS Budgets, someone who reads the alarms, and a plan for when they fire |
 | AWS audit | Separate IAM roles for the agent, the sandbox, and each Lambda, so CloudTrail shows which part acted | CloudTrail, with alerts on actions that matter to you |
 | GitHub | A write check on every call ([Trust boundaries](architecture.md#trust-boundaries)), a daily write cap ([Configure integrations](deploy.md#configure-integrations)), and bot attribution | The bot account, its token, branch protection, and token rotation |
-| Slack | A signature check on every request, an allow-list that admits nobody when empty, and replies scoped to the thread | The app's scopes, the allow-list, which channels you allow-list and who is in them, and token rotation |
+| Slack | A signature check on every request, admission only through enabled people directory rows (or an allow-listed channel), refused when the directory cannot be read, and replies scoped to the thread | The app's scopes, the people directory, which channels you allow-list and who is in them, and token rotation |
 | Secrets | A config secret and a Slack secret, readable only by the agent and the Lambdas that need them | Creating, scoping, storing, and rotating every token you put in them |
-| Who may call | Ingresses that authorize every caller before the agent runs. The agent cannot change who is allowed | The people directory, the author and workflow lists, and the Cognito users |
+| Who may call | Ingresses that authorize every caller before the agent runs. The agent cannot change who is allowed | The people directory, the allowed GitHub orgs, the workflow lists, and the Cognito users |
 | Data | The retention defaults and the switches in [Where data leaves your account](#where-data-leaves-your-account) | Retention that fits your data, the model and inference profile, egress filtering, and which third parties may see your data |
 | Fixes | Fixes in `main`, with no versioned support ([SECURITY.md](../SECURITY.md)) | Pulling `main` and redeploying |
 
@@ -123,9 +123,9 @@ The checklist below turns the right-hand column into steps.
 5. Create a GitHub account for the bot with only the access an outside contributor has: not an organization member or a collaborator, and no admin or bypass rights. Prefer a fork and pull requests to write access. Give it a fine-grained token, never a classic token, with the fewest permissions it needs, and make the token's repository selection equal `managed_repositories`, so GitHub rejects any write the in-band check misses. If the bot needs more, such as triage rights on specific repositories, write down which rights, on which repositories, and why. Put the token in the config secret by hand.
 6. Require branch protection or rulesets on every repository the agent writes to. Every branch and tag the bot's tokens can reach needs a pull request and a human reviewer's approval, and the bot cannot approve, bypass the rules, or edit protected workflow files. This is the control that limits a bad push.
 7. Leave `STRANDLY_SANDBOX_GIT_TOKEN` unset unless the sandbox must push. If you set it, use a separate fine-grained token on selected repositories.
-8. Give the Slack app only the scopes it needs: create it from the checked-in manifest ([Configure integrations](deploy.md#configure-integrations)), and keep `allowed_users` short. Allow-list a channel only if you would give every member, present and future, individual access.
+8. Give the Slack app only the scopes it needs: create it from the checked-in manifest ([Configure integrations](deploy.md#configure-integrations)). Allow-list a channel only if you would give every member, present and future, individual access.
 9. Keep `managed_repositories`, the people directory, and the `actions_*` lists short. Set `actions_workflows` whenever you set `actions_repositories`.
-10. Remove from `managed_repositories` and the allow-lists any owner the deployment no longer controls, for example a renamed or deleted user account. Session ids are keyed on the repository name, so whoever takes the name next inherits its sessions.
+10. Remove from `managed_repositories` and `allowed_orgs` any owner the deployment no longer controls, for example a renamed or deleted user account. Session ids are keyed on the repository name, so whoever takes the name next inherits its sessions.
 11. Keep `dev_callbacks` off in production ([Sign-in](#sign-in)).
 12. Decide on egress. The sandbox reaches the internet through one NAT gateway.
 13. Check the retention defaults in [What a deployment stores](#what-a-deployment-stores) against your data.
@@ -135,7 +135,7 @@ The checklist below turns the right-hand column into steps.
 When someone leaves or loses access:
 
 1. **Disable their directory row.** Run `strands-factory people add <id> --disabled ...` or `strands-factory people remove <id>`.
-2. **Revoke their other grants.** Remove them from the Slack secret's `allowed_users`, `STRANDLY_MENTION_ALLOWED_AUTHORS`, and the allowed GitHub orgs, and disable their Cognito user with `aws cognito-idp admin-disable-user`.
+2. **Revoke their other grants.** Remove them from the allowed GitHub orgs (org members can still invoke from GitHub) and from any allow-listed Slack channel, and disable their Cognito user with `aws cognito-idp admin-disable-user`.
 3. **Review their jobs.** Scheduled jobs keep running after the person who created them leaves. On the portal's Schedules page, pause or delete the ones they created or changed that you no longer want.
 4. **Cancel their check jobs.** A check job keeps waking its conversation, as the person who armed it, until it ends (at most 14 days). On the Schedules page, check jobs are marked and show who they act as; delete theirs.
 

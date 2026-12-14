@@ -52,7 +52,6 @@ class Identity:
     git_author_name: str = "Strandly"
     git_author_email: str = "strandly@localhost"
     managed_repositories: tuple[str, ...] = ()
-    allowed_authors: tuple[str, ...] = ()
     allowed_orgs: tuple[str, ...] = ()
     github_orgs: tuple[str, ...] = ()
     maintainers_org: str = ""
@@ -96,7 +95,8 @@ class Profile:
         if unknown:
             raise ValueError(f"Unknown profile fields: {sorted(unknown)}")
         identity = dict(raw.get("identity", {}))
-        for key in ("managed_repositories", "allowed_authors", "allowed_orgs", "github_orgs"):
+        identity.pop("allowed_authors", None)  # retired: the people directory is the access list
+        for key in ("managed_repositories", "allowed_orgs", "github_orgs"):
             value = identity.get(key, [])
             if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
                 raise ValueError(f"identity.{key} must be a list of nonempty strings")
@@ -118,7 +118,6 @@ class Profile:
             "STRANDLY_GIT_AUTHOR_NAME": i.git_author_name,
             "STRANDLY_GIT_AUTHOR_EMAIL": i.git_author_email,
             "STRANDLY_ALLOWED_OWNERS": ",".join(i.managed_repositories),
-            "STRANDLY_MENTION_ALLOWED_AUTHORS": ",".join(i.allowed_authors),
             "STRANDLY_MENTION_ALLOWED_ORGS": ",".join(i.allowed_orgs),
             "STRANDLY_SKILL_PACKS": ",".join(self.skill_packs),
         }

@@ -83,10 +83,9 @@ class IngressStack(Stack):
                 "or pass -c poller_asset=<dir>."
             )
 
-        # STRANDLY_MENTION_ALLOWED_AUTHORS is deliberately NOT baked in here: Config.load() merges
+        # STRANDLY_MENTION_ALLOWED_ORGS is deliberately NOT baked in here: Config.load() merges
         # the Secrets Manager secret UNDER the process environment (env wins), so an env var set at
-        # Lambda-creation time would permanently shadow any later update to the secret — the secret
-        # is the single source of truth for who may trigger the agent, editable without a redeploy.
+        # Lambda-creation time would permanently shadow any later update to the secret.
         env_vars = {
             "STRANDLY_RUNTIME_ARN": runtime_arn,
             "STRANDLY_MENTION_HANDLE": mention_handle,

@@ -1,8 +1,8 @@
 """The GitHub mention poller: the scheduled Lambda that dispatches the agent runtime.
 
 Each tick reads participating ``mention``/``team_mention`` notifications, finds the newest
-``@<handle>`` in the item's body, comments and reviews, and authorizes its author (static allow-list,
-an enabled person in the people directory, or a member of an allowed org). Dedup is fail-open:
+``@<handle>`` in the item's body, comments and reviews, and authorizes its author (an enabled person
+in the people directory, or a member of an allowed org). Dedup is fail-open:
 ``last_read_at`` plus the DynamoDB backstop. Dispatch is checked and fail-closed: only an accepted
 invoke records the backstop, marks the notification read and adds the ``eyes`` reaction; a rejected
 one leaves it unread for the next poll. One bad notification never sinks a poll. See docs/architecture.md.
@@ -136,7 +136,7 @@ def _get_all_pages(
 
 
 # ---------------------------------------------------------------------------
-# Step 4b: org-membership invoke gate (an ADDITIONAL authorizer alongside the static allow-list)
+# Step 4b: org-membership invoke gate (an ADDITIONAL authorizer alongside the people directory)
 # ---------------------------------------------------------------------------
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """A redirect handler that never follows redirects.
@@ -208,8 +208,8 @@ def is_org_member(
     to ``/public_members/{login}`` when the token can't see private membership; ``204`` = member)
     and returns ``True`` on the first ``204``. **FAIL-CLOSED**: any error or uncertainty — a non-204 status (``404``,
     ``403``, a ``302`` redirect, or any other code), a network error, or anything unparseable —
-    yields ``False``. An org check can only ever *grant* access (in addition to the static
-    allow-list), never produce a false positive that authorizes a stranger.
+    yields ``False``. An org check can only ever *grant* access (in addition to the people
+    directory), never produce a false positive that authorizes a stranger.
 
     Empty/falsy ``login``, ``orgs`` or ``token`` short-circuit to ``False`` (no network call), so an
     empty ``allowed_orgs`` cleanly means "no org gating" without raising. Results are cached per
@@ -725,18 +725,11 @@ def process_notification(
             now=now,
         )
 
-    # Authorized if ANY of the static allow-list, the people directory, or org membership says so.
-    # The static list is checked first (no I/O), then the directory (one DynamoDB query, fail-closed
-    # — and looked up even for a static author, because it is also what tells the prompt WHO they
-    # are), and only if both fail the org-membership gate (network). Each is an ADDITIONAL grant:
-    # none can override an explicit allow, and each fails closed on any error.
+    # Authorized if the people directory (an enabled row; one DynamoDB query) or org membership
+    # (network, checked only if the directory says no) says so. Each fails closed on any error.
     directory = people.PeopleDirectory(ddb_client, settings.people_table)
     person = directory.find_by_github(mention.author)
-    if (
-        not settings.is_authorized(mention.author)
-        and not directory.authorizes(person)
-        and not is_org_member(mention.author, settings.allowed_orgs, token)
-    ):
+    if not directory.authorizes(person) and not is_org_member(mention.author, settings.allowed_orgs, token):
         logger.info(
             "unauthorized mention author @%s in %s#%s — skipping", mention.author, repo, number
         )

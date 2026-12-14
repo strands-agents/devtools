@@ -171,7 +171,7 @@ class BackendStack(Stack):
         # GenerateSecretString on CREATE — an UPDATE to this stack does NOT touch the live secret
         # value at all. The MergeSecretPayload custom resource below is what actually keeps the
         # CDK-derived keys current, via a real read-merge-write against Secrets Manager — so any
-        # key a human adds directly (STRANDLY_GITHUB_TOKEN, STRANDLY_MENTION_ALLOWED_AUTHORS, …)
+        # key a human adds directly (STRANDLY_GITHUB_TOKEN, STRANDLY_NOTIFICATIONS_TOKEN, …)
         # is NEVER touched by a stack deploy, no matter how many times Backend redeploys.
         secret = secretsmanager.CfnSecret(
             self,
@@ -200,7 +200,7 @@ class BackendStack(Stack):
         Runs on every deploy (the resource's properties change whenever any CDK-derived id does,
         so CloudFormation always re-invokes it). GetSecretValue + PutSecretValue with the CDK keys
         overlaid on top of whatever is already there, so a human-added key (STRANDLY_GITHUB_TOKEN,
-        STRANDLY_MENTION_ALLOWED_AUTHORS, …) is never at risk from a Backend stack deploy — the
+        STRANDLY_NOTIFICATIONS_TOKEN, …) is never at risk from a Backend stack deploy — the
         previous CfnSecret(secret_string=...) approach did a full replace and wiped exactly those
         keys in prod. DELETE is a deliberate no-op: removing this custom resource (e.g. a stack
         rollback) must not touch the secret at all.

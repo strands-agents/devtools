@@ -42,7 +42,7 @@ Every surface follows the same path. Surfaces differ only in how the ingress aut
 
 *The ingress authorizes, the agent decides, the sandbox executes, and the result goes back to where the request came from.*
 
-1. The ingress authorizes the caller. The poller skips mentions outside the managed repositories, then checks the static allow-list, then the people directory, then org membership; any one grants access and every error denies. Slack checks its allow-list and the directory. The portal API checks the Cognito JWT.
+1. The ingress authorizes the caller. The poller skips mentions outside the managed repositories, then checks the people directory, then org membership; either grants access and every error denies. Slack admits an enabled directory row, or any member of an allow-listed channel; a directory read error denies. The portal API checks the Cognito JWT.
 2. The ingress invokes the agent runtime with a session id derived from the source: one per GitHub item, one per Slack thread, the chosen session for portal and CLI, and the job's session mode for schedules. The session snapshot, context stash, Memory transcript, agent runtime session, and sandbox session all derive from that id; the sandbox session id is a digest of it.
 3. The agent loads the session snapshot, composes the prompt (global prompt, the capability blocks for the tools that registered, an optional role), and runs. Plugins add per-turn context, serve skills, and run a goal check that can send the agent back for another pass.
 4. Tool calls that touch files or run commands go to the sandbox. On first use in a session, the agent wakes the sandbox and pushes every skill folder into the workspace.

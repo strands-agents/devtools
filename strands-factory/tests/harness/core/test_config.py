@@ -137,7 +137,7 @@ def test_notifications_token_falls_back_to_github_token():
 def test_mention_poller_settings_parsed():
     c = _cfg(
         STRANDLY_MENTION_HANDLE="@example-user",
-        STRANDLY_MENTION_ALLOWED_AUTHORS="example-maintainer, alice ,",  # spaces + trailing comma tolerated
+        STRANDLY_MENTION_ALLOWED_AUTHORS="example-maintainer",  # retired key in an old secret: ignored
         STRANDLY_MENTION_SKIP_REPO="o/r",
         STRANDLY_DEDUP_TABLE="tbl",
         STRANDLY_PEOPLE_TABLE="people-tbl",
@@ -146,14 +146,14 @@ def test_mention_poller_settings_parsed():
     )
     s = c.mention_poller
     assert s.handle == "example-user"  # leading @ stripped
-    assert s.allowed_authors == ("example-maintainer", "alice")
+    assert not hasattr(s, "allowed_authors")
     assert s.skip_repo == "o/r" and s.dedup_table == "tbl"
     assert s.people_table == "people-tbl"
     assert s.runtime_arn == "arn:...:runtime/x" and s.region == "us-west-2"
 
 
 def test_mention_poller_people_table_defaults_to_none():
-    # No table ⇒ the people directory is disabled and the ingresses use the static lists alone.
+    # No table ⇒ the people directory is disabled: nobody is admitted through it.
     assert _cfg().mention_poller.people_table is None
 
 
@@ -277,12 +277,12 @@ def test_slack_settings_parsed():
     cfg = Config(
         values={
             "STRANDLY_SLACK_BOT_TOKEN": "xoxb-1",
-            "STRANDLY_SLACK_ALLOWED_USERS": " U111 , U222 ,, ",
+            "STRANDLY_SLACK_ALLOWED_USERS": "U111",  # retired key in an old secret: ignored
         }
     )
     s = cfg.slack
     assert s.bot_token == "xoxb-1"
-    assert s.allowed_users == ("U111", "U222")
+    assert not hasattr(s, "allowed_users")
 
 
 def test_slack_signing_secret_never_a_config_property():
