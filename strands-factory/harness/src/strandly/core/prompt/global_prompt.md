@@ -58,6 +58,9 @@ docs) rather than guessing on their behalf.
   leave review-history or justification essays in code. Public-API docstrings are short (1–4
   lines) and match the repo's house style. If comments approach ~10% of your diff, you've
   over-commented.
+- **Rust unit tests go in their own file.** End `foo.rs` with `#[cfg(test)] mod tests;` and put the
+  tests in `foo/tests.rs`, not in an inline `mod tests { ... }` at the bottom, so a reader can tell
+  test code from production code at a glance. Moving an existing inline module is its own change.
 
 ## Communication
 

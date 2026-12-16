@@ -162,7 +162,7 @@ A Rust port is made from the TypeScript implementation and its specs. Rust has n
 
 | TypeScript | Rust |
 |---|---|
-| Spec file `__tests__/x.test.ts` | `#[cfg(test)] mod tests` beside the code; its doc comment names the TS spec it ports |
+| Spec file `__tests__/x.test.ts` | `#[cfg(test)] mod tests;` in `x.rs`, with the tests in `x/tests.rs`; its doc comment names the TS spec it ports |
 | `it('does a thing')` | `#[test] fn does_a_thing()`: the snake_case form of the TS title |
 | `it.each(table)` | One test that loops over the rows, with the row in the assert message |
 | Async test | `#[tokio::test]`; never `block_on` inside it |
