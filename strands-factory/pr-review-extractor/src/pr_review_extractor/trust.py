@@ -32,7 +32,7 @@ TEAM_MIN_REVIEWS = 5
 TEAM_MIN_COMMITS = 10
 
 DEFAULT_BOT_PATTERNS: tuple[str, ...] = (
-    r".*\[bot\]$", r".*[-_]bot$", r".*[-_]agent$", r"^agent[-_]",
+    r".*\[bot\]$", r".*[-_]bot$", r"agent",  # any login containing "agent" is automation
     r"^dependabot", r"^renovate", r"^github-actions$", r"^coderabbit", r"^copilot",
     r"^codecov", r"^coveralls", r"^sonarcloud", r"^mergify", r"^pre-commit-ci",
     r"^cla-assistant", r"^snyk", r"^graphite-app", r"^sourcery-ai", r"^ellipsis-dev",
