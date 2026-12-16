@@ -549,6 +549,65 @@ def test_done_event_carries_cache_token_usage():
     }
 
 
+def test_done_event_usage_is_this_invocation_not_the_agents_lifetime():
+    """A session's agent is cached across turns, so its ``EventLoopMetrics.accumulated_usage``
+    keeps growing. Each run's ``done`` usage must be that turn's own, or the ledger rows (summed per
+    session on the dashboard) count every earlier turn again."""
+    from strands.telemetry.metrics import EventLoopMetrics
+
+    from strandly.core.events import classify_all
+
+    metrics = EventLoopMetrics()
+
+    class _Result:
+        stop_reason = "end_turn"
+
+    _Result.metrics = metrics
+    turn = {"inputTokens": 10, "outputTokens": 2, "totalTokens": 112, "cacheReadInputTokens": 100}
+    for _ in range(2):  # two turns on the same (cached) agent
+        metrics.reset_usage_metrics()  # what Agent.stream_async does at the start of each invocation
+        metrics.update_usage(dict(turn))
+
+    assert metrics.accumulated_usage["totalTokens"] == 224  # the agent's lifetime: both turns
+    (ev,) = classify_all({"result": _Result()}, {})
+    assert ev.data["usage"] == {"input": 10, "output": 2, "total": 112, "cacheRead": 100}
+
+
+async def test_a_cached_agents_second_turn_reports_only_its_own_usage():
+    """End to end on a real ``Agent`` reused across turns (as ``serve.cache`` does per session):
+    each turn's ``done`` usage is that turn's model calls only — a tool call's two model calls are
+    both in it, and nothing from the earlier turn is."""
+    from strands import Agent, tool
+
+    from scripted_model import ScriptedModel, text_events, tool_use_events
+    from strandly.core.events import translate
+
+    @tool
+    def lookup(query: str) -> str:
+        """Look something up."""
+        return f"found {query}"
+
+    def priced(events: list[dict], tokens: int) -> list[dict]:
+        usage = {"inputTokens": tokens, "outputTokens": 1, "totalTokens": tokens + 1 + 50,
+                 "cacheReadInputTokens": 50}
+        return [*events, {"metadata": {"usage": usage, "metrics": {"latencyMs": 1}}}]
+
+    model = ScriptedModel(
+        priced(text_events("first"), 100),  # turn 1: one model call
+        priced(tool_use_events("lookup", "t1", '{"query": "x"}'), 7),  # turn 2: tool call...
+        priced(text_events("second"), 3),  # ...then the answer
+    )
+    agent = Agent(model=model, tools=[lookup], callback_handler=None)
+
+    async def done_usage(prompt: str) -> dict:
+        [done] = [ev async for ev in translate(agent.stream_async(prompt)) if ev.kind == "done"]
+        return done.data["usage"]
+
+    assert await done_usage("one") == {"input": 100, "output": 1, "total": 151, "cacheRead": 50}
+    assert await done_usage("two") == {"input": 10, "output": 2, "total": 112, "cacheRead": 100}
+    assert agent.event_loop_metrics.accumulated_usage["inputTokens"] == 110  # the agent's lifetime
+
+
 def test_done_event_without_metrics_has_no_usage():
     from strandly.core.events import classify_all
 

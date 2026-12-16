@@ -273,17 +273,26 @@ def classify_all(raw: Mapping[str, Any], seen_tools: dict[str, str]) -> list[Har
 
 
 def _extract_usage(result: Any) -> dict[str, int] | None:
-    """Pull accumulated token usage off an ``AgentResult`` (best-effort, shape-tolerant).
+    """Pull THIS invocation's token usage off an ``AgentResult`` (best-effort, shape-tolerant).
 
-    The terminal event's ``result`` is an ``AgentResult`` whose ``.metrics.accumulated_usage`` is a
-    Strands ``Usage`` mapping (``inputTokens``/``outputTokens``/``totalTokens``, plus
-    ``cacheReadInputTokens``/``cacheWriteInputTokens`` when the model reports them). We read it
-    defensively so a shape change (or a plain-dict result in tests) never raises into the stream;
-    on anything unexpected we return ``None`` and the ``done`` event simply carries no usage. This
-    is what feeds the run-ledger's token counts.
+    The terminal event's ``result`` is an ``AgentResult`` whose ``.metrics`` is the agent's
+    ``EventLoopMetrics``. Its ``latest_agent_invocation.usage`` is a Strands ``Usage`` mapping
+    (``inputTokens``/``outputTokens``/``totalTokens``, plus
+    ``cacheReadInputTokens``/``cacheWriteInputTokens`` when the model reports them) for the
+    invocation that just ended. ``accumulated_usage`` is NOT: it sums every invocation the agent
+    object ever served, and a session's agent is cached across turns (``serve.cache``), so reading
+    it made each ledger row carry the whole session's tokens so far — and the dashboard, which sums
+    rows per session, counted every earlier turn again. ``accumulated_usage`` is only the fallback
+    for a result without per-invocation metrics.
+
+    We read it defensively so a shape change (or a plain-dict result in tests) never raises into
+    the stream; on anything unexpected we return ``None`` and the ``done`` event simply carries no
+    usage. This is what feeds the run-ledger's token counts.
     """
     metrics = getattr(result, "metrics", None)
-    usage = getattr(metrics, "accumulated_usage", None)
+    usage = getattr(getattr(metrics, "latest_agent_invocation", None), "usage", None)
+    if not isinstance(usage, Mapping):
+        usage = getattr(metrics, "accumulated_usage", None)
     if usage is None and isinstance(result, Mapping):
         m = result.get("metrics")
         if isinstance(m, Mapping):
