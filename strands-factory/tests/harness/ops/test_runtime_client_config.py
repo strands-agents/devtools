@@ -102,7 +102,7 @@ class _Server:
             def do_POST(self):  # noqa: N802 — stdlib API
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length)
-                server.requests.append({"path": self.path, "body": body})
+                server.requests.append({"path": self.path, "body": body, "headers": dict(self.headers)})
                 if server.mode == "slow":
                     time.sleep(server.sleep_s)
                 if server.mode == "ok":
@@ -197,6 +197,59 @@ def test_launch_run_ok_path(endpoint, monkeypatch):
     endpoint.mode = "ok"
     assert runtime_client.launch_run(ARN, "us-west-2", "sess-1", "hello")["taskId"] == "t1"
     assert len(endpoint.requests) == 1
+
+
+# --- each run gets its own trace ----------------------------------------------------------------------
+
+LAMBDA_TRACE = "Root=1-6b22cbee-64f7d8d55dfb246c124572af;Parent=10bcc944f58d3383;Sampled=1"
+
+
+@pytest.fixture
+def in_lambda(monkeypatch) -> None:
+    """What a trigger Lambda's environment looks like to botocore's recursion-detection handler."""
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "strandly-prod-mention-poller")
+    monkeypatch.setenv("_X_AMZN_TRACE_ID", LAMBDA_TRACE)
+
+
+def _trace_headers(endpoint: _Server) -> list[str | None]:
+    return [
+        next((v for k, v in r["headers"].items() if k.lower() == "x-amzn-trace-id"), None)
+        for r in endpoint.requests
+    ]
+
+
+def test_plain_client_in_lambda_sends_the_lambda_trace(endpoint, in_lambda):
+    """Control: an unwrapped client in a Lambda forwards the Lambda's trace — the prod bug."""
+    import boto3
+
+    endpoint.mode = "ok"
+    boto3.Session(region_name="us-west-2").client("bedrock-agentcore").invoke_agent_runtime(
+        agentRuntimeArn=ARN, runtimeSessionId="s" * 33, payload=b"{}", contentType="application/json"
+    )
+    assert _trace_headers(endpoint) == [LAMBDA_TRACE]
+
+
+def test_runs_launched_from_one_lambda_do_not_share_its_trace(endpoint, monkeypatch, in_lambda):
+    """Prod: one poller invocation's 7 launches landed in one trace. Now no launch carries it."""
+    _fast_timeouts(monkeypatch)
+    endpoint.mode = "ok"
+    for n in range(3):
+        runtime_client.launch_run(ARN, "us-west-2", f"sess-{n}", "hello")
+    runtime_client.poll_run(ARN, "us-west-2", "sess-0", "t1")
+    runtime_client.cancel_run(ARN, "us-west-2", "sess-0")
+    list(runtime_client.stream_run(ARN, "us-west-2", "sess-0", "hello"))
+    assert len(endpoint.requests) == 6
+    assert _trace_headers(endpoint) == [None] * 6
+
+
+def test_dashboard_chat_does_not_forward_the_lambda_trace(endpoint, in_lambda):
+    handler = _load_dashboard_handler()
+    endpoint.mode = "ok"
+    inv = handler.RuntimeInvoker(ARN, "us-west-2")
+    inv.launch("sess-1", "hello")
+    inv.poll("sess-1", "t1")
+    assert len(endpoint.requests) == 2
+    assert _trace_headers(endpoint) == [None, None]
 
 
 # --- dashboard read API chat -------------------------------------------------------------------------

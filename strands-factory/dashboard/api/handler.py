@@ -434,11 +434,27 @@ class RuntimeInvoker:
             retries={"total_max_attempts": 1 if launch else 2, "mode": "standard"},
         )
 
+    @staticmethod
+    def _drop_trace_header(request: Any, **_: Any) -> None:
+        """``before-send`` handler: drop the Lambda's inherited ``X-Amzn-Trace-Id``.
+
+        botocore copies ``_X_AMZN_TRACE_ID`` onto every request made in a Lambda, and AgentCore
+        joins the run to that trace, so each run should start its own. Mirrors
+        ``strandly.ops.runtime_client.own_trace_per_run`` (this module does not import ``strandly``),
+        which explains why it is ``before-send`` and why dropping a signed request's header is safe.
+        Must return ``None``: a ``before-send`` handler's return value replaces the HTTP response.
+        """
+        request.headers.pop("X-Amzn-Trace-Id", None)
+
     def _make_client(self, *, launch: bool) -> Any:
         import boto3
 
         session = boto3.Session(region_name=self._region) if self._region else boto3.Session()
-        return session.client("bedrock-agentcore", config=self.client_config(launch=launch))
+        client = session.client("bedrock-agentcore", config=self.client_config(launch=launch))
+        client.meta.events.register(
+            "before-send.bedrock-agentcore.InvokeAgentRuntime", self._drop_trace_header
+        )
+        return client
 
     def client(self) -> Any:
         if self._client is None:

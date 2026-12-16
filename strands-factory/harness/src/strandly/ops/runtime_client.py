@@ -98,11 +98,46 @@ def is_launch(payload: dict[str, Any]) -> bool:
     return not payload.get("action")
 
 
+# --- Each run gets its own trace ----------------------------------------------------------------
+#
+# Inside a Lambda, botocore's ``add_recursion_detection_header`` (a ``before-call`` handler) copies
+# ``_X_AMZN_TRACE_ID`` into an ``X-Amzn-Trace-Id`` header on every request. AgentCore joins the
+# invoked run to that trace. So every run one mention-poller / Slack-ingress / scheduled-invoker
+# invocation started shared one trace: up to 7 unrelated sessions under one root in prod. The ledger
+# recorded that shared id as each run's ``trace_id``. Dropping the header lets AgentCore start a fresh
+# trace per run.
+#
+# The drop is a ``before-send`` handler: botocore runs handlers for a more specific event name
+# first, so one on ``before-call.bedrock-agentcore.InvokeAgentRuntime`` would run *before* the
+# built-in ``before-call`` handler adds the header. At ``before-send`` the request is already
+# signed, which is fine: botocore never signs ``x-amzn-trace-id`` (``auth.SIGNED_HEADERS_BLACKLIST``).
+
+TRACE_HEADER = "X-Amzn-Trace-Id"
+
+
+def _drop_trace_header(request: Any, **_: Any) -> None:
+    """``before-send`` handler: drop the caller's inherited X-Ray trace header (see above).
+
+    Must return ``None``: a ``before-send`` handler's return value replaces the HTTP response.
+    """
+    request.headers.pop(TRACE_HEADER, None)
+
+
+def own_trace_per_run(client: Any) -> Any:
+    """Make ``client``'s InvokeAgentRuntime calls start their own trace, not the caller's; returns it."""
+    client.meta.events.register(
+        "before-send.bedrock-agentcore.InvokeAgentRuntime", _drop_trace_header
+    )
+    return client
+
+
 def _client(region: str, *, launch: bool) -> Any:
     import boto3
 
-    return boto3.Session(region_name=region).client(
-        "bedrock-agentcore", config=client_config(launch=launch)
+    return own_trace_per_run(
+        boto3.Session(region_name=region).client(
+            "bedrock-agentcore", config=client_config(launch=launch)
+        )
     )
 
 
