@@ -231,8 +231,9 @@
   opacity: 0.6;
 }
 .toolName {
-  flex: 0 1 auto;
-  /* a long MCP tool name must not push the row past 360px — the preview yields first, then this */
+  /* never shrinks for the preview (`shell` must not become `she…`); a long MCP tool name is capped
+     at 60% so it can't push the row past 360px */
+  flex: 0 0 auto;
   max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
