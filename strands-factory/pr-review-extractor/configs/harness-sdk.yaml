@@ -9,10 +9,8 @@ trust:
   # Discrete buckets: senior (1.00) / high_volume (0.78) / team (0.65)
   # Members are fetched at scrape time (token needs read:org).
   senior_team: strands-agents/senior-contributors
-  exclude_users:
-    - strandly-the-agent
-    - strands-agent
-    - agent-of-mkmeral
+  # Logins containing "agent" (e.g. strandly-the-agent) are excluded as bots by default.
+  exclude_users: []
   extra_bot_patterns:
     - "^strands-.*bot$"
 
