@@ -201,6 +201,26 @@ class GitHubHistoricalScraper:
         rows = resp.json() if resp.status_code == 200 else None
         return [str(r["login"]).lower() for r in rows if r.get("login")] if isinstance(rows, list) else []
 
+    def fetch_team_members(self, team: str) -> list[str]:
+        """Logins of an 'org/team-slug' team. Raises if unreadable: a silent [] would drop every senior."""
+        org, slug = team.split("/", 1)
+        logins: list[str] = []
+        page = 1
+        while True:
+            resp = self._request_with_retry(
+                "GET", f"/orgs/{org}/teams/{slug}/members", params={"per_page": 100, "page": page}
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(
+                    f"Cannot read members of team {team!r} (HTTP {resp.status_code}); "
+                    "the token needs read:org and visibility of the team."
+                )
+            rows = resp.json()
+            logins += [str(r["login"]).lower() for r in rows if r.get("login")]
+            if len(rows) < 100:
+                return logins
+            page += 1
+
     def _parse_pr_node(self, node: dict[str, Any]) -> RawPullRequest:
         max_hunk = self.config.scrape.max_diff_hunk_chars
         created_at = _parse_iso(node["createdAt"])
@@ -286,6 +306,8 @@ class GitHubHistoricalScraper:
         codeowners = self.fetch_codeowners()
         contributor_commits = self.fetch_contributor_commits()
         collaborators = self.fetch_collaborators()
+        senior_team = self.config.trust.senior_team
+        senior_team_logins = self.fetch_team_members(senior_team) if senior_team else []
 
         pull_requests: list[RawPullRequest] = []
         default_branch = "main"
@@ -333,7 +355,8 @@ class GitHubHistoricalScraper:
         return ScrapedRepository(
             repo=self.config.repo, scraped_at=datetime.now(UTC), default_branch=default_branch,
             codeowners_rules=codeowners, contributor_commits=contributor_commits,
-            collaborator_logins=collaborators, pull_requests=pull_requests,
+            collaborator_logins=collaborators, senior_team_logins=senior_team_logins,
+            pull_requests=pull_requests,
         )
 
 

@@ -36,7 +36,7 @@ Per touched module, query `standards` with `module = <m>`; once more with `modul
 uv sync --extra dev --extra sagemaker
 C=configs/harness-sdk.yaml
 
-uv run pr-review-extractor scrape -c $C                      # GITHUB_TOKEN or `gh auth token`
+uv run pr-review-extractor scrape -c $C                      # GITHUB_TOKEN or `gh auth token`; needs read:org for trust.senior_team
 uv run pr-review-extractor score  -c $C --decider-endpoint <ENDPOINT>   # or --ephemeral-decider --sagemaker-role-arn <ARN>
 uv run pr-review-extractor setup-memory -c $C   # role: memory.memory_execution_role_arn; --dry-run to preview
 #   ...or add the strategies to an existing memory: --attach-to <MEMORY_ID>

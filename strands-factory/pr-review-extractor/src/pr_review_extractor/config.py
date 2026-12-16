@@ -23,7 +23,9 @@ class UserTrustOverride(BaseModel):
 class TrustConfig(BaseModel):
     """Discrete 3-bucket contributor trust configuration (senior / high_volume / team)."""
 
-    senior_engineers: list[str] = Field(default_factory=list)
+    # GitHub team ('org/team-slug') whose members are senior; fetched at scrape time.
+    senior_team: str | None = None
+    senior_engineers: list[str] = Field(default_factory=list)  # extra seniors outside the team
     require_allowlist: bool = False
     users: dict[str, UserTrustOverride] = Field(default_factory=dict)
     exclude_users: list[str] = Field(default_factory=list)
@@ -33,6 +35,16 @@ class TrustConfig(BaseModel):
     @classmethod
     def _normalize_login_list(cls, value: list[str] | None) -> list[str]:
         return [u.lower().lstrip("@") for u in value or []]
+
+    @field_validator("senior_team")
+    @classmethod
+    def _validate_senior_team(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parts = value.strip().strip("/").split("/")
+        if len(parts) != 2 or not all(parts):
+            raise ValueError(f"senior_team must be in 'org/team-slug' format, got {value!r}")
+        return f"{parts[0]}/{parts[1]}"
 
     @field_validator("users", mode="before")
     @classmethod

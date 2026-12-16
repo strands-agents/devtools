@@ -113,6 +113,7 @@ class ScrapedRepository(BaseModel):
     codeowners_rules: list[CodeownersRule] = Field(default_factory=list)
     contributor_commits: dict[str, int] = Field(default_factory=dict)
     collaborator_logins: list[str] = Field(default_factory=list)
+    senior_team_logins: list[str] = Field(default_factory=list)
     pull_requests: list[RawPullRequest] = Field(default_factory=list)
 
 

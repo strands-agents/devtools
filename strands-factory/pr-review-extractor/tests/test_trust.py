@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime
 
+import pytest
+
 from pr_review_extractor.config import TrustConfig, UserTrustOverride
 from pr_review_extractor.models import (
     CodeownersRule,
@@ -113,6 +115,14 @@ def test_hybrid_trust_ranks_maintainers_above_contributors_and_drops_bots() -> N
 
     assert profiles["random-dev"].trusted is False
     assert profiles["random-dev"].tier == "untrusted"
+
+
+def test_senior_team_members_from_snapshot_are_senior() -> None:
+    repo = _build_sample_repo().model_copy(update={"senior_team_logins": ["Bob"]})
+    profiles = score_contributors(repo, TrustConfig(senior_engineers=["alice"]))
+    assert profiles["alice"].tier == profiles["bob"].tier == "senior"
+    with pytest.raises(ValueError, match="org/team-slug"):
+        TrustConfig(senior_team="senior-contributors")
 
 
 def test_manual_overrides_and_allowlist_mode() -> None:

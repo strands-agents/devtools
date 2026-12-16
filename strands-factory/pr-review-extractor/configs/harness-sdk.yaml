@@ -7,19 +7,12 @@ scrape:
 
 trust:
   # Discrete buckets: senior (1.00) / high_volume (0.78) / team (0.65)
-  senior_engineers:
-    - clareliguori    # Clare Liguori
-    - ferdingler      # Fernando Dingler
-    - zastrowm        # Mackenzie Zastrow
-    - unshure         # Nick Clegg
-    - pgrayy          # Patrick Gray
-    - arronbailiss    # Arron Bailiss
-    - mkmeral         # Murat Kaan Meral
+  # Members are fetched at scrape time (token needs read:org).
+  senior_team: strands-agents/senior-contributors
   exclude_users:
     - strandly-the-agent
     - strands-agent
     - agent-of-mkmeral
-    - arielnabavian     # Automated [arielnabavian-ai] / ops-week AI review account
   extra_bot_patterns:
     - "^strands-.*bot$"
 

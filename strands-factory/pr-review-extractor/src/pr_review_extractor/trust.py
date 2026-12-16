@@ -143,7 +143,7 @@ def _auto_tier(st: RepoContributorStats) -> TrustTier:
 def score_contributors(scraped: ScrapedRepository, config: TrustConfig) -> dict[str, ContributorTrustProfile]:
     """Assign discrete trust buckets (senior / high_volume / team / untrusted) to contributors."""
     all_stats = collect_contributor_stats(scraped)
-    senior_set = set(config.senior_engineers)
+    senior_set = set(config.senior_engineers) | {login.lower() for login in scraped.senior_team_logins}
     # Ensure manually listed users appear even if absent from scraped PR window
     for login in senior_set | set(config.users.keys()):
         all_stats.setdefault(login, RepoContributorStats(login=login))
