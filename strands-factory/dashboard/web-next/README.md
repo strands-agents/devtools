@@ -87,6 +87,26 @@ Feature modules own their GitHub queries (`features/<area>/data.ts` on `client.g
   (≤ 5 min) like any file, and a message may carry only attachments. The agent hears it if its
   model accepts audio; otherwise the runtime gives it an Amazon Transcribe transcript.
 
+## Tool views
+
+A tool call in the chat is a one-line row (`name · preview · ✓`) that expands into its detail. By
+default the preview is the input JSON as `key: value` pairs and the detail is the raw input and
+result. A tool with a **view** in `src/components/tools/registry.ts` gets its own preview and detail
+instead: `shell` shows the directory of a leading `cd … &&` and the command as highlighted shell
+with real newlines, plus the decoded output and exit code; `read` shows the file with its real line
+numbers and colors; `edit` shows `old_str` → `new_str` as a diff; `write` shows the file written.
+
+To add a view for a tool:
+
+1. In `src/components/tools/<tool>.ts`, write `parse(input)` → the call's shape, and `preview(call)`
+   → the collapsed line. Pure functions; test them in `tools.test.ts`. `parse` returns null for
+   input it can't read (still streaming, another shape, over `TOOL_PARSE_MAX`), and the row keeps the
+   generic view, so a view never renders something it doesn't understand.
+2. In `views.tsx`, write the `Detail` component (`{ call, result? }`). Use the shared pieces there:
+   `PathRow`, `CodeLines` (syntax colors, line numbers, +/- marks) and `ResultBlock`.
+3. Register it in `TOOL_VIEWS`: `my_tool: defineToolView({ parse, preview, Detail })`.
+4. Add a call to the bulky mock run in `src/api/mock.ts` (`BULKY_TURN`) so `npm run dev` shows it.
+
 ## Strandly context (`invocationContext.userContext`)
 
 Settings → **Strandly context** is free text (≤ 1500 chars, `src/lib/userContext.ts`) stored in
