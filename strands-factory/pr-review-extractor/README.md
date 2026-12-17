@@ -19,10 +19,14 @@ flowchart LR
 
 ## What's in memory
 
+One memory holds every repository's rules, each repository under its own namespaces; AgentCore consolidates within a namespace, so repositories never merge. Shared settings live in `configs/memory.yaml`; each repository's config (`configs/<repo>.yaml`) points at it and carries its own `ingestion.domain_context`, sent with every event.
+
 | Namespace | Holds |
 | :--- | :--- |
 | `/review-knowledge/repo:<owner>/<repo>/standards/` | `[RULE]` invariants, API contracts, bug pitfalls |
 | `/review-knowledge/repo:<owner>/<repo>/preferences/` | `[PREFER]` style/process tastes, `[WAIVER]` things not to flag |
+
+`<owner>/<repo>` is lowercase.
 
 Filter keys: `module` (absent = general rule), `review_tag` (e.g. `api-bar-raiser`), `sdk_language`, `enforcement`, `trust_tier`, `review_area`.
 
@@ -38,7 +42,11 @@ C=configs/harness-sdk.yaml
 
 uv run pr-review-extractor scrape -c $C                      # GITHUB_TOKEN or `gh auth token`; needs read:org for trust.senior_team
 uv run pr-review-extractor score  -c $C --decider-endpoint <ENDPOINT>   # or --ephemeral-decider --sagemaker-role-arn <ARN>
-uv run pr-review-extractor setup-memory -c $C   # role: memory.memory_execution_role_arn; --dry-run to preview
+# Strandly creates the memory (context with_pr_review_memory: true; Backend stack output PrReviewMemoryId).
+# A new repository needs only a configs/<repo>.yaml with `memory: memory.yaml`; no deploy.
+# After changing configs/memory.yaml or the prompts, regenerate the spec the stack reads:
+uv run pr-review-extractor memory-spec -c configs/memory.yaml -o configs/memory.json
+#   ...or, outside Strandly: setup-memory -c $C (role: memory_execution_role_arn in memory.yaml; --dry-run to preview)
 #   ...or add the strategies to an existing memory: --attach-to <MEMORY_ID>
 uv run pr-review-extractor ingest -c $C --memory-id <MEMORY_ID>
 #   rebuild in place (same memory ID; deletes only this repo's records + events): --replace

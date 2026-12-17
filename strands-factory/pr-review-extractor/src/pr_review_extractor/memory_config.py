@@ -19,10 +19,10 @@ ENFORCEMENT_VALUES: list[str] = ["blocking", "advisory", "review_waiver"]
 DEFAULT_LANGUAGE_VALUES: list[str] = ["python", "typescript", "rust", "go", "java", "cross-sdk"]
 
 
-def _semantic_extraction_prompt(domain_context: str, repo_languages: list[str]) -> str:
+def _semantic_extraction_prompt(repo_languages: list[str]) -> str:
     langs_str = ", ".join(repo_languages)
     return (
-        f"Domain context: {domain_context}\n"
+        "Each review's opening turn names its repository and that repository's domain context.\n"
         "You are extracting a compact, high-signal playbook of HARD technical engineering standards, "
         "architectural invariants, API contracts, error-handling rules, concurrency/bug-prevention rules, "
         "and cross-SDK correctness invariants from historical PR reviews.\n"
@@ -47,30 +47,45 @@ def _semantic_extraction_prompt(domain_context: str, repo_languages: list[str]) 
         "Output format (strict & compact so the top rules fit cleanly in a review prompt):\n"
         "- Emit 1 concise record per distinct rule using: "
         "'[RULE] <clear imperative rule>. When: <trigger/scope>. Why: <concise rationale>.'\n"
-        "- Target <= 40 words per record; do not pad with PR narrative or generic software platitudes."
+        "- Target <= 40 words per record; do not pad with PR narrative or generic software platitudes.\n"
+        "- If the review establishes no durable rule, extract nothing."
     )
 
 
 def _semantic_consolidation_prompt() -> str:
+    # Replaces AgentCore's consolidation instructions, which define these three operations; the
+    # output schema stays AgentCore's. Rules arrive oldest PR first, so a new rule is the later one.
     return (
-        "Consolidate extracted PR review standards into a tight, non-redundant repository playbook "
-        "(aiming for crisp, atomic rules rather than verbose paragraphs).\n"
-        "Consolidation & conflict rules:\n"
-        "1. Merge ONLY overlapping rules on the SAME narrow topic into one canonical "
-        "'[RULE] ... When: ... Why: ...' entry; NEVER lump multiple unrelated rules into a broad "
-        "umbrella/grab-bag record. Preserve important exceptions and generalize one-off PR helper names.\n"
-        "2. Prune narrow, low-weight one-offs that do not generalize across PRs.\n"
-        "3. Conflict & superseding tie-breaker: on contradiction, REPLACE/SUPERSEDE the losing rule "
-        "instead of keeping both. Newer PR_DATE supersedes older decisions when repo conventions evolve, "
-        "EXCEPT an older senior-tier rule is only superseded by a newer senior/high_volume decision or "
-        "an explicit post-dated PR fix that directly reverses it."
+        "# ROLE\n"
+        "You maintain a repository's playbook of code review rules. Each record is one rule: "
+        "'[RULE] <rule>. When: <scope>. Why: <reason>.'\n"
+        "# TASK\n"
+        "For each new rule, compare it with the relevant existing rules and select exactly ONE "
+        "operation: AddMemory, UpdateMemory, or SkipMemory.\n"
+        "# OPERATIONS\n"
+        "1. AddMemory: no existing rule covers the new rule's narrow topic. Store it as its own "
+        "record; never fold it into a rule about a different topic, even a related one, or build "
+        "an umbrella rule covering several topics.\n"
+        "2. UpdateMemory: an existing rule covers the same narrow topic and the new rule refines it "
+        "(an exception, a sharper trigger, a better reason) or contradicts it. Rewrite that one "
+        "record as a single '[RULE] ... When: ... Why: ...' (<= 40 words), keeping valid "
+        "exceptions. On a contradiction the new rule wins: rules arrive in PR order, so it is the "
+        "later decision.\n"
+        "3. SkipMemory: an existing rule already says the same thing, or the new rule is tied to "
+        "one PR's code and will not apply to future changes.\n"
+        "# EXAMPLES\n"
+        "- New: '[RULE] Raise a typed exception to stop the event loop...' Existing: none on "
+        "event-loop stopping -> AddMemory.\n"
+        "- New: '[RULE] Close streams in finally, including on cancellation...' Existing: "
+        "'[RULE] Close streams in finally...' -> UpdateMemory (adds the cancellation case).\n"
+        "- New: '[RULE] Rename tmpHelper to parseChunk...' -> SkipMemory (one PR's code)."
     )
 
 
-def _preference_extraction_prompt(domain_context: str, repo_languages: list[str]) -> str:
+def _preference_extraction_prompt(repo_languages: list[str]) -> str:
     langs_str = ", ".join(repo_languages)
     return (
-        f"Domain context: {domain_context}\n"
+        "Each review's opening turn names its repository and that repository's domain context.\n"
         "Extract ONLY TWO narrow kinds of maintainer signals from USER (trusted reviewer) messages, "
         "and DO NOT extract anything that is a technical standard, API/type contract, bug/concurrency/hook "
         "invariant, security rule, or cross-SDK behavioral parity rule (those belong exclusively in "
@@ -101,17 +116,26 @@ def _preference_extraction_prompt(domain_context: str, repo_languages: list[str]
 
 
 def _preference_consolidation_prompt() -> str:
+    # As _semantic_consolidation_prompt: replaces AgentCore's instructions for the same operations.
     return (
-        "Consolidate maintainer preferences and reviewer waivers into a crisp, atomic, prompt-ready set.\n"
-        "1. Merge ONLY true duplicates of the SAME narrow topic into one '[PREFER]' or '[WAIVER]' entry "
-        "(<= 40 words). NEVER combine multiple unrelated preferences or cross-SDK rules into a single "
-        "broad umbrella/grab-bag record (e.g., do not bundle metering, hooks, streaming, and interrupts together).\n"
-        "2. Elevate patterns reinforced across multiple PRs or stated by senior engineers.\n"
-        "3. Conflict & superseding tie-breaker (identical to technical standards): on contradiction, "
-        "REPLACE/SUPERSEDE the losing stance instead of keeping both. Newer PR_DATE supersedes older "
-        "stances, EXCEPT an older senior-tier stance is only superseded by a newer senior/high_volume "
-        "decision or an explicit post-dated PR fix that directly reverses it. Always preserve valid "
-        "'[WAIVER]' entries so downstream review judges suppress false-positive nits."
+        "# ROLE\n"
+        "You maintain a repository's maintainer preferences and reviewer waivers. Each record is "
+        "one '[PREFER] <preference>. Context: <when>. Why: <reason>.' or '[WAIVER] <what reviewers "
+        "should not flag>. Context: <when>. Why: <tradeoff>.'\n"
+        "# TASK\n"
+        "For each new record, compare it with the relevant existing records and select exactly ONE "
+        "operation: AddMemory, UpdateMemory, or SkipMemory.\n"
+        "# OPERATIONS\n"
+        "1. AddMemory: no existing record covers the new one's narrow topic. Store it on its own; "
+        "never bundle unrelated preferences into one umbrella record.\n"
+        "2. UpdateMemory: an existing record covers the same narrow topic and the new one refines "
+        "or contradicts it. Rewrite that one record (<= 40 words), keeping its [PREFER] or [WAIVER] "
+        "tag. On a contradiction the new record wins: records arrive in PR order, so it is the "
+        "later stance.\n"
+        "3. SkipMemory: an existing record already says the same thing, or the new one is a "
+        "technical rule rather than a preference or waiver.\n"
+        "Never drop a valid [WAIVER] in favor of a [PREFER]: waivers stop reviewers raising "
+        "false-positive nits."
     )
 
 
@@ -229,7 +253,7 @@ def build_memory_strategies(cfg: AgentCoreMemoryConfig) -> list[dict[str, Any]]:
             "Extracts and consolidates authoritative codebase standards, architectural invariants, "
             "and API rules weighted by maintainer trust and hand-written rationale.",
             "Codebase standards and technical invariants from PR reviews.",
-            _semantic_extraction_prompt(cfg.domain_context, cfg.repo_languages),
+            _semantic_extraction_prompt(cfg.repo_languages),
             _semantic_consolidation_prompt(),
         ))
     if cfg.enable_preference_strategy:
@@ -241,7 +265,7 @@ def build_memory_strategies(cfg: AgentCoreMemoryConfig) -> list[dict[str, Any]]:
             "Captures recurring top-maintainer code style, API design, testing, and PR scoping "
             "preferences plus explicit reviewer waivers from hand-written review feedback.",
             "Maintainer coding and review preferences from PR reviews.",
-            _preference_extraction_prompt(cfg.domain_context, cfg.repo_languages),
+            _preference_extraction_prompt(cfg.repo_languages),
             _preference_consolidation_prompt(),
         ))
     if not specs:
@@ -278,21 +302,32 @@ def build_create_memory_payload(cfg: AgentCoreMemoryConfig) -> dict[str, Any]:
             "Either configure an IAM role ARN (run `pr-review-extractor iam-policy` for the template) "
             "or set memory.strategy_mode='builtin'."
         )
-    payload: dict[str, Any] = {
-        "name": cfg.memory_name,
-        "description": cfg.description,
-        "eventExpiryDuration": cfg.event_expiry_duration_days,
-        "memoryStrategies": build_memory_strategies(cfg),
-    }
+    # The memory's shape is the spec the Strandly CDK app reads; only identity and access differ.
+    payload: dict[str, Any] = {"name": cfg.memory_name, **build_memory_spec(cfg)}
     if cfg.memory_execution_role_arn:
         payload["memoryExecutionRoleArn"] = cfg.memory_execution_role_arn
     if cfg.encryption_key_arn:
         payload["encryptionKeyArn"] = cfg.encryption_key_arn
-    if cfg.enable_metadata_schema:
-        payload["indexedKeys"] = build_indexed_keys()
     if cfg.tags:
         payload["tags"] = dict(cfg.tags)
     return payload
+
+
+def build_memory_spec(cfg: AgentCoreMemoryConfig) -> dict[str, Any]:
+    """The memory's shape (strategies, metadata schema, indexed keys) for an infrastructure stack.
+
+    The CreateMemory fields that depend only on this config: the stack supplies the name, tags and
+    execution role. Written to ``configs/<repo>.memory.json`` by ``memory-spec`` and read by the
+    Strandly CDK app, so the prompts and schema stay defined here only.
+    """
+    spec: dict[str, Any] = {
+        "description": cfg.description,
+        "eventExpiryDuration": cfg.event_expiry_duration_days,
+        "memoryStrategies": build_memory_strategies(cfg),
+    }
+    if cfg.enable_metadata_schema:
+        spec["indexedKeys"] = build_indexed_keys()
+    return spec
 
 
 def build_execution_role_policies(cfg: AgentCoreMemoryConfig, account_id: str = "<AWS_ACCOUNT_ID>") -> dict[str, Any]:

@@ -147,11 +147,13 @@ def test_prepared_events_and_queries_validate_against_botocore_schema() -> None:
     unit = _unit(now)
     report = ScoringReport(repo=unit.repo, generated_at=now, total_prs_scanned=1, total_candidate_units=1,
                            kept_units_count=1, scored_units=[unit])
-    cfg = ExtractorConfig(repo=unit.repo, memory={"module_path_roots": ["src/"]})
+    cfg = ExtractorConfig(repo=unit.repo, ingestion={"module_path_roots": ["src/"], "domain_context": "Agent SDK reviews."})
     events = prepare_memory_events(report, cfg)
     assert len(events) == 1
+    # The shared memory's prompts are generic: each event carries its repository's domain context
+    assert "Domain context: Agent SDK reviews." in events[0].payload[0]["conversational"]["content"]["text"]
     ev = events[0]
-    assert ev.actor_id == "repo:strands-agents/harness-SDK"
+    assert ev.actor_id == "repo:strands-agents/harness-sdk"
     # file src/harness/hooks.py with root "src/" stripped -> module "harness"
     assert ev.session_id == "pr-42-harness"
     assert ev.metadata["module"] == {"stringValue": "harness"}
@@ -164,7 +166,7 @@ def test_prepared_events_and_queries_validate_against_botocore_schema() -> None:
 
     # A PR whose units exceed max_event_chars is chunked into numbered parts
     two = report.model_copy(update={"scored_units": [unit, _unit(now, unit_id="pr42-T2", primary_body="x " * 900)]})
-    small = ExtractorConfig(repo=unit.repo, memory={"module_path_roots": ["src/"]}, ingestion={"max_event_chars": 2000})
+    small = ExtractorConfig(repo=unit.repo, ingestion={"module_path_roots": ["src/"], "max_event_chars": 2000})
     assert [e.session_id for e in prepare_memory_events(two, small)] == ["pr-42-harness", "pr-42-harness-part-2"]
 
     fake = FakeDataClient()

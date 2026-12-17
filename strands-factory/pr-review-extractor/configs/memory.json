@@ -1,0 +1,304 @@
+{
+  "description": "Historical pull request review knowledge extracted from trusted maintainers, weighted by contributor authority and hand-written review substance.",
+  "eventExpiryDuration": 365,
+  "memoryStrategies": [
+    {
+      "customMemoryStrategy": {
+        "name": "pr_review_standards",
+        "description": "Extracts and consolidates authoritative codebase standards, architectural invariants, and API rules weighted by maintainer trust and hand-written rationale.",
+        "namespaceTemplates": [
+          "/review-knowledge/{actorId}/standards/"
+        ],
+        "configuration": {
+          "semanticOverride": {
+            "extraction": {
+              "appendToPrompt": "Each review's opening turn names its repository and that repository's domain context.\nYou are extracting a compact, high-signal playbook of HARD technical engineering standards, architectural invariants, API contracts, error-handling rules, concurrency/bug-prevention rules, and cross-SDK correctness invariants from historical PR reviews.\nWeighting, temporal & scoping rules:\n1. Every review is annotated with PR_DATE (YYYY-MM-DD), DETECTED_LANGUAGES, TRUST_TIER (senior > high_volume > team), AUTHOR_WEIGHT (0.0-1.0), HANDWRITTEN_SCORE (0.0-1.0), and COMBINED_WEIGHT (0.0-1.0).\n2. Treat high-weight, hand-written feedback from senior or high_volume reviewers (COMBINED_WEIGHT >= 0.70) as authoritative repository rules.\n3. In multi-turn debate threads, extract ONLY the final agreed decision or resolved invariant\u2014never emit separate contradictory rules for intermediate questions or rejected proposals.\n4. Generalize one-off PR-local helper/variable names into the underlying architectural pattern unless the symbol is a stable public SDK API.\n5. Language scoping (python, typescript, rust): tag sdk_language with ONLY the specific language(s) a rule applies to; if a rule is language-agnostic or cross-SDK, tag ALL of [python, typescript, rust].\n6. Ignore ephemeral PR-specific trivia, git/branch housekeeping (rebasing or merging main, updating PR description test counts), and leave soft style/process tastes or review waivers to the preference strategy.\n7. Turns marked AUTOMATED_REVIEWER_COMMENT (CONTEXT_ONLY=true) are an AI reviewer's comment shown only so you understand what the trusted human is replying to. NEVER extract a rule from that turn alone; extract only what the trusted human's pushback establishes.\nOutput format (strict & compact so the top rules fit cleanly in a review prompt):\n- Emit 1 concise record per distinct rule using: '[RULE] <clear imperative rule>. When: <trigger/scope>. Why: <concise rationale>.'\n- Target <= 40 words per record; do not pad with PR narrative or generic software platitudes.\n- If the review establishes no durable rule, extract nothing.",
+              "modelId": "global.anthropic.claude-opus-5-5"
+            },
+            "consolidation": {
+              "appendToPrompt": "# ROLE\nYou maintain a repository's playbook of code review rules. Each record is one rule: '[RULE] <rule>. When: <scope>. Why: <reason>.'\n# TASK\nFor each new rule, compare it with the relevant existing rules and select exactly ONE operation: AddMemory, UpdateMemory, or SkipMemory.\n# OPERATIONS\n1. AddMemory: no existing rule covers the new rule's narrow topic. Store it as its own record; never fold it into a rule about a different topic, even a related one, or build an umbrella rule covering several topics.\n2. UpdateMemory: an existing rule covers the same narrow topic and the new rule refines it (an exception, a sharper trigger, a better reason) or contradicts it. Rewrite that one record as a single '[RULE] ... When: ... Why: ...' (<= 40 words), keeping valid exceptions. On a contradiction the new rule wins: rules arrive in PR order, so it is the later decision.\n3. SkipMemory: an existing rule already says the same thing, or the new rule is tied to one PR's code and will not apply to future changes.\n# EXAMPLES\n- New: '[RULE] Raise a typed exception to stop the event loop...' Existing: none on event-loop stopping -> AddMemory.\n- New: '[RULE] Close streams in finally, including on cancellation...' Existing: '[RULE] Close streams in finally...' -> UpdateMemory (adds the cancellation case).\n- New: '[RULE] Rename tmpHelper to parseChunk...' -> SkipMemory (one PR's code).",
+              "modelId": "global.anthropic.claude-opus-5-5"
+            }
+          }
+        },
+        "memoryRecordSchema": {
+          "metadataSchema": [
+            {
+              "key": "review_tag",
+              "type": "STRING",
+              "extractionType": "STRICTLY_CONSISTENT"
+            },
+            {
+              "key": "module",
+              "type": "STRING",
+              "extractionType": "STRICTLY_CONSISTENT"
+            },
+            {
+              "key": "trust_tier",
+              "type": "STRING",
+              "extractionType": "LLM_INFERRED",
+              "extractionConfig": {
+                "llmExtractionConfig": {
+                  "definition": "Highest trust tier of the maintainer(s) backing this memory record.",
+                  "llmExtractionInstruction": "Select the highest TRUST_TIER explicitly cited in the source review feedback.",
+                  "validation": {
+                    "stringValidation": {
+                      "allowedValues": [
+                        "senior",
+                        "high_volume",
+                        "team"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "enforcement",
+              "type": "STRING",
+              "extractionType": "LLM_INFERRED",
+              "extractionConfig": {
+                "llmExtractionConfig": {
+                  "definition": "Enforcement severity: 'blocking' for hard standards/invariants to enforce, 'advisory' for positive maintainer style/process preferences, or 'review_waiver' ONLY for explicit waivers telling reviewers not to flag something.",
+                  "llmExtractionInstruction": "Classify as 'blocking' for '[RULE]' standards, 'advisory' for '[PREFER]' preferences, or 'review_waiver' ONLY for '[WAIVER]' exceptions telling reviewers what NOT to nitpick. Coding rules that say 'Do not use X' are 'blocking' or 'advisory', NOT 'review_waiver'.",
+                  "validation": {
+                    "stringValidation": {
+                      "allowedValues": [
+                        "blocking",
+                        "advisory",
+                        "review_waiver"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "review_area",
+              "type": "STRINGLIST",
+              "extractionType": "LLM_INFERRED",
+              "extractionConfig": {
+                "llmExtractionConfig": {
+                  "definition": "Engineering review domains applicable to this memory record.",
+                  "llmExtractionInstruction": "Assign 1 to 3 relevant review areas from the allowed values.",
+                  "validation": {
+                    "stringListValidation": {
+                      "allowedValues": [
+                        "correctness",
+                        "design-api",
+                        "security-reliability",
+                        "performance",
+                        "testing",
+                        "maintainability"
+                      ],
+                      "maxItems": 3
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "sdk_language",
+              "type": "STRINGLIST",
+              "extractionType": "LLM_INFERRED",
+              "extractionConfig": {
+                "llmExtractionConfig": {
+                  "definition": "Programming language(s)/SDK(s) this memory record applies to.",
+                  "llmExtractionInstruction": "If this rule/preference is specific to one language (e.g., Python asyncio, Rust tokio, TypeScript types), list ONLY that language. If it is general, language-agnostic, or cross-SDK, list ALL of [python, typescript, rust] so single-language queries include it.",
+                  "validation": {
+                    "stringListValidation": {
+                      "allowedValues": [
+                        "python",
+                        "typescript",
+                        "rust"
+                      ],
+                      "maxItems": 3
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "source_prs",
+              "type": "STRINGLIST",
+              "extractionType": "LLM_INFERRED",
+              "extractionConfig": {
+                "llmExtractionConfig": {
+                  "definition": "Pull request numbers whose review feedback supports this memory record.",
+                  "llmExtractionInstruction": "List the PR numbers (digits only, e.g. '6995') from the PR=#N fields of the REVIEW_METADATA headers that support this record, highest-authority first; when consolidating, keep the union up to 5.",
+                  "validation": {
+                    "stringListValidation": {
+                      "maxItems": 5
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "customMemoryStrategy": {
+        "name": "maintainer_preferences",
+        "description": "Captures recurring top-maintainer code style, API design, testing, and PR scoping preferences plus explicit reviewer waivers from hand-written review feedback.",
+        "namespaceTemplates": [
+          "/review-knowledge/{actorId}/preferences/"
+        ],
+        "configuration": {
+          "userPreferenceOverride": {
+            "extraction": {
+              "appendToPrompt": "Each review's opening turn names its repository and that repository's domain context.\nExtract ONLY TWO narrow kinds of maintainer signals from USER (trusted reviewer) messages, and DO NOT extract anything that is a technical standard, API/type contract, bug/concurrency/hook invariant, security rule, or cross-SDK behavioral parity rule (those belong exclusively in `pr_review_standards`\u2014skip them completely here even if phrased as 'I prefer' or 'we should'):\nA) Reviewer waivers / anti-nitpick exceptions ('[WAIVER]', enforcement='review_waiver'): ONLY things maintainers explicitly tell REVIEWERS to leave alone, waive, or accept as an intentional tradeoff (e.g. 'don't over-abstract this', 'intentional duplication', 'don't block on X'). IMPORTANT: Do NOT tag coding prohibitions like 'Do not use X in tests' as a waiver\u2014those are blocking/advisory rules, NOT review waivers.\nB) Soft style & PR-workflow preferences ('[PREFER]', enforcement='advisory'): purely ergonomic naming tastes, PR scoping/title/description habits, docstring/comment style, and test-organization preferences that are NOT hard technical or API invariants. If a review only discusses technical correctness, API design, or cross-SDK parity, extract ZERO preferences from it.\nWeighting, temporal & format rules:\n1. Prioritize hand-written prose (high HANDWRITTEN_SCORE) from senior and high_volume reviewers.\n2. In multi-turn debates, capture only the final resolved maintainer stance\u2014not opening questions.\n3. Language scoping (python, typescript, rust): tag sdk_language with ONLY the specific language(s) it applies to, or ALL of [python, typescript, rust] if language-agnostic/cross-SDK.\n4. Keep each record compact (<= 40 words): '[PREFER] <preference>. Context: <when>. Why: <reason>.' OR '[WAIVER] <what reviewers should NOT flag>. Context: <when>. Why: <intentional tradeoff>.'\n5. Never extract generic truisms ('write clean code') or git/branch housekeeping (rebasing onto main, updating PR description test counts).\n6. Turns marked AUTOMATED_REVIEWER_COMMENT (CONTEXT_ONLY=true) are an AI reviewer's comment shown only for context. When a trusted human rejects that comment as intentional or acceptable, record a '[WAIVER]' in the human's terms; never extract a preference from the automated turn itself.",
+              "modelId": "global.anthropic.claude-opus-5-5"
+            },
+            "consolidation": {
+              "appendToPrompt": "# ROLE\nYou maintain a repository's maintainer preferences and reviewer waivers. Each record is one '[PREFER] <preference>. Context: <when>. Why: <reason>.' or '[WAIVER] <what reviewers should not flag>. Context: <when>. Why: <tradeoff>.'\n# TASK\nFor each new record, compare it with the relevant existing records and select exactly ONE operation: AddMemory, UpdateMemory, or SkipMemory.\n# OPERATIONS\n1. AddMemory: no existing record covers the new one's narrow topic. Store it on its own; never bundle unrelated preferences into one umbrella record.\n2. UpdateMemory: an existing record covers the same narrow topic and the new one refines or contradicts it. Rewrite that one record (<= 40 words), keeping its [PREFER] or [WAIVER] tag. On a contradiction the new record wins: records arrive in PR order, so it is the later stance.\n3. SkipMemory: an existing record already says the same thing, or the new one is a technical rule rather than a preference or waiver.\nNever drop a valid [WAIVER] in favor of a [PREFER]: waivers stop reviewers raising false-positive nits.",
+              "modelId": "global.anthropic.claude-opus-5-5"
+            }
+          }
+        },
+        "memoryRecordSchema": {
+          "metadataSchema": [
+            {
+              "key": "review_tag",
+              "type": "STRING",
+              "extractionType": "STRICTLY_CONSISTENT"
+            },
+            {
+              "key": "module",
+              "type": "STRING",
+              "extractionType": "STRICTLY_CONSISTENT"
+            },
+            {
+              "key": "trust_tier",
+              "type": "STRING",
+              "extractionType": "LLM_INFERRED",
+              "extractionConfig": {
+                "llmExtractionConfig": {
+                  "definition": "Highest trust tier of the maintainer(s) backing this memory record.",
+                  "llmExtractionInstruction": "Select the highest TRUST_TIER explicitly cited in the source review feedback.",
+                  "validation": {
+                    "stringValidation": {
+                      "allowedValues": [
+                        "senior",
+                        "high_volume",
+                        "team"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "enforcement",
+              "type": "STRING",
+              "extractionType": "LLM_INFERRED",
+              "extractionConfig": {
+                "llmExtractionConfig": {
+                  "definition": "Enforcement severity: 'blocking' for hard standards/invariants to enforce, 'advisory' for positive maintainer style/process preferences, or 'review_waiver' ONLY for explicit waivers telling reviewers not to flag something.",
+                  "llmExtractionInstruction": "Classify as 'blocking' for '[RULE]' standards, 'advisory' for '[PREFER]' preferences, or 'review_waiver' ONLY for '[WAIVER]' exceptions telling reviewers what NOT to nitpick. Coding rules that say 'Do not use X' are 'blocking' or 'advisory', NOT 'review_waiver'.",
+                  "validation": {
+                    "stringValidation": {
+                      "allowedValues": [
+                        "blocking",
+                        "advisory",
+                        "review_waiver"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "review_area",
+              "type": "STRINGLIST",
+              "extractionType": "LLM_INFERRED",
+              "extractionConfig": {
+                "llmExtractionConfig": {
+                  "definition": "Engineering review domains applicable to this memory record.",
+                  "llmExtractionInstruction": "Assign 1 to 3 relevant review areas from the allowed values.",
+                  "validation": {
+                    "stringListValidation": {
+                      "allowedValues": [
+                        "correctness",
+                        "design-api",
+                        "security-reliability",
+                        "performance",
+                        "testing",
+                        "maintainability"
+                      ],
+                      "maxItems": 3
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "sdk_language",
+              "type": "STRINGLIST",
+              "extractionType": "LLM_INFERRED",
+              "extractionConfig": {
+                "llmExtractionConfig": {
+                  "definition": "Programming language(s)/SDK(s) this memory record applies to.",
+                  "llmExtractionInstruction": "If this rule/preference is specific to one language (e.g., Python asyncio, Rust tokio, TypeScript types), list ONLY that language. If it is general, language-agnostic, or cross-SDK, list ALL of [python, typescript, rust] so single-language queries include it.",
+                  "validation": {
+                    "stringListValidation": {
+                      "allowedValues": [
+                        "python",
+                        "typescript",
+                        "rust"
+                      ],
+                      "maxItems": 3
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "source_prs",
+              "type": "STRINGLIST",
+              "extractionType": "LLM_INFERRED",
+              "extractionConfig": {
+                "llmExtractionConfig": {
+                  "definition": "Pull request numbers whose review feedback supports this memory record.",
+                  "llmExtractionInstruction": "List the PR numbers (digits only, e.g. '6995') from the PR=#N fields of the REVIEW_METADATA headers that support this record, highest-authority first; when consolidating, keep the union up to 5.",
+                  "validation": {
+                    "stringListValidation": {
+                      "maxItems": 5
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "indexedKeys": [
+    {
+      "key": "review_tag",
+      "type": "STRING"
+    },
+    {
+      "key": "module",
+      "type": "STRING"
+    },
+    {
+      "key": "trust_tier",
+      "type": "STRING"
+    },
+    {
+      "key": "enforcement",
+      "type": "STRING"
+    },
+    {
+      "key": "review_area",
+      "type": "STRINGLIST"
+    },
+    {
+      "key": "sdk_language",
+      "type": "STRINGLIST"
+    }
+  ]
+}

@@ -100,7 +100,11 @@ class DeciderConfig(BaseModel):
 
 
 class AgentCoreMemoryConfig(BaseModel):
-    """Configuration for the Amazon Bedrock AgentCore Memory resource."""
+    """The shared AgentCore Memory every repository ingests into (``configs/memory.yaml``).
+
+    Nothing here is repository-specific: each repository's records live under its own actorId
+    namespaces, and its context (domain, module roots, labels) is in its ``ingestion:`` section.
+    """
 
     memory_name: str = "pr_review_knowledge_memory"
     description: str = (
@@ -113,23 +117,15 @@ class AgentCoreMemoryConfig(BaseModel):
     encryption_key_arn: str | None = None
     event_expiry_duration_days: int = Field(default=365, ge=7, le=3650)
     record_expiry_days: int | None = Field(default=None, ge=1, le=3650)
-    extraction_model_id: str = "global.anthropic.claude-sonnet-4-6"
-    consolidation_model_id: str = "global.anthropic.claude-sonnet-4-6"
+    extraction_model_id: str = "global.anthropic.claude-opus-5-5"
+    consolidation_model_id: str = "global.anthropic.claude-opus-5-5"
     enable_semantic_strategy: bool = True
     enable_preference_strategy: bool = True
     enable_metadata_schema: bool = True
     namespace_prefix: str = "/review-knowledge"
-    # Languages indexed in sdk_language (max 10); general/cross-SDK rules tag all repo languages.
-    repo_languages: list[str] = Field(default_factory=lambda: ["python", "typescript", "rust"])
-    # review_tag (e.g. 'api-bar-raiser') -> PR label names, stored as filterable metadata.
-    priority_labels: dict[str, list[str]] = Field(default_factory=dict)
-    # Prefixes stripped before taking the first directory as `module`, so Python/TS trees and
-    # repo reorganizations map to the same package name.
-    module_path_roots: list[str] = Field(default_factory=list)
-    domain_context: str = (
-        "Software engineering pull request code reviews covering architecture, API contracts, "
-        "correctness, testing, error handling, security, performance, and repository conventions."
-    )
+    # Every language any ingested repository uses, indexed as sdk_language. General rules are
+    # tagged with all of them so one CONTAINS filter finds them, and a record lists at most 5.
+    repo_languages: list[str] = Field(default_factory=lambda: ["python", "typescript", "rust"], max_length=5)
     tags: dict[str, str] = Field(default_factory=lambda: {"Domain": "PRReviewKnowledge", "ManagedBy": "pr-review-extractor"})
 
     @field_validator("memory_name")
@@ -153,6 +149,17 @@ class AgentCoreMemoryConfig(BaseModel):
 
 class IngestionConfig(BaseModel):
     """Controls how weighted historical PR reviews are formatted and ingested."""
+
+    # What the repository is; sent with every event, so the shared memory's prompts stay generic.
+    domain_context: str = (
+        "Software engineering pull request code reviews covering architecture, API contracts, "
+        "correctness, testing, error handling, security, performance, and repository conventions."
+    )
+    # Prefixes stripped before taking the first directory as `module`, so Python/TS trees and
+    # repo reorganizations map to the same package name.
+    module_path_roots: list[str] = Field(default_factory=list)
+    # review_tag (e.g. 'api-bar-raiser') -> PR label names, stored as filterable metadata.
+    priority_labels: dict[str, list[str]] = Field(default_factory=dict)
 
     max_units_per_pr: int = Field(default=15, ge=1, le=100)
     max_prs_to_ingest: int | None = Field(default=None, ge=1)
@@ -197,8 +204,12 @@ class ExtractorConfig(BaseModel):
         return self.repo.split("/", 1)[1]
 
     def resolved_actor_id(self) -> str:
-        """Return an AgentCore-safe actorId for the configured repository."""
-        raw = self.ingestion.actor_id_override or f"repo:{self.owner}/{self.repo_name}"
+        """Return an AgentCore-safe actorId for the configured repository.
+
+        Lowercase, as GitHub repository names are case-insensitive: a reader building
+        ``repo:<owner>/<repo>`` from any spelling of the name finds the same namespaces.
+        """
+        raw = (self.ingestion.actor_id_override or f"repo:{self.owner}/{self.repo_name}").lower()
         sanitized = re.sub(r"[^a-zA-Z0-9\-_/:]", "_", raw)
         if not sanitized or not sanitized[0].isalnum():
             sanitized = f"r{sanitized}"
@@ -206,9 +217,21 @@ class ExtractorConfig(BaseModel):
 
 
 def load_config(path: str | Path) -> ExtractorConfig:
-    """Load and validate an ExtractorConfig from a YAML file."""
-    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    """Load and validate an ExtractorConfig from a YAML file.
+
+    ``memory:`` may name a YAML file (relative to this one) holding the shared memory settings.
+    """
+    path = Path(path)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if isinstance(raw.get("memory"), str):
+        raw["memory"] = load_memory_config(path.parent / raw["memory"])
     return ExtractorConfig.model_validate(raw)
+
+
+def load_memory_config(path: str | Path) -> AgentCoreMemoryConfig:
+    """Load and validate the shared memory settings (``configs/memory.yaml``)."""
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return AgentCoreMemoryConfig.model_validate(raw)
 
 
 def sanitize_memory_name(repo: str, suffix: str = "pr_review_memory") -> str:

@@ -11,7 +11,7 @@ import typer
 from rich.console import Console
 from rich.table import Column, Table
 
-from pr_review_extractor.config import ExtractorConfig, load_config
+from pr_review_extractor.config import ExtractorConfig, load_config, load_memory_config
 from pr_review_extractor.decider import (
     StrandsDeciderClient,
     delete_sagemaker_endpoint_resources,
@@ -26,6 +26,7 @@ from pr_review_extractor.ingestor import (
 from pr_review_extractor.memory_config import (
     build_create_memory_payload,
     build_execution_role_policies,
+    build_memory_spec,
 )
 from pr_review_extractor.models import ScoringReport
 from pr_review_extractor.provisioner import AgentCoreMemoryProvisioner
@@ -64,7 +65,7 @@ def _write(path: Path, text: str) -> None:
 def _resolve_module(cfg: ExtractorConfig, module: str | None, path: str | None) -> str | None:
     if path is None:
         return module
-    if (derived := module_for_path(path, cfg.memory.module_path_roots)) is None:
+    if (derived := module_for_path(path, cfg.ingestion.module_path_roots)) is None:
         raise typer.BadParameter(f"{path!r} maps to no module (general rule); use --general instead.")
     return derived
 
@@ -111,6 +112,20 @@ def iam_policy_cmd(
     """Print minimal IAM trust & permissions policies for custom AgentCore Memory strategies."""
     policies = build_execution_role_policies(load_config(config).memory, account_id=account_id)
     console.print_json(json.dumps(policies, indent=2))
+
+
+@app.command("memory-spec")
+def memory_spec_cmd(
+    memory_config: Annotated[Path, typer.Option("--config", "-c", help="Shared memory YAML (configs/memory.yaml).")],
+    out: Annotated[Path | None, typer.Option("--out", "-o", help="Write the spec here instead of printing it.")] = None,
+) -> None:
+    """Write the memory's strategies, schema and indexed keys for a CDK stack to create it from."""
+    text = json.dumps(build_memory_spec(load_memory_config(memory_config)), indent=2) + "\n"
+    if out is None:
+        console.print_json(text)
+        return
+    _write(out, text)
+    console.print(f"[bold]Wrote memory spec:[/bold] {out}")
 
 
 @app.command("setup-memory")

@@ -20,15 +20,14 @@ decider:
   enabled: true
   region: us-east-1
 
-memory:
-  memory_name: strands_harness_sdk_pr_reviews
-  region: us-east-1
-  strategy_mode: custom
-  memory_execution_role_arn: null
-  repo_languages:
-    - python
-    - typescript
-    - rust
+# The shared PR review memory every repository ingests into, under its own namespaces.
+memory: memory.yaml
+
+ingestion:
+  domain_context: >
+    Pull request code reviews for strands-agents/harness-SDK covering SDK API ergonomics,
+    agent/tool lifecycle invariants, async/streaming correctness, error handling, typing,
+    backwards compatibility, and test rigor.
   # Deterministic `module` key: strip these layout roots, then take the first directory.
   # Python + TS trees and the mid-history src/ -> strands-py/ move map to one package name.
   module_path_roots:
@@ -51,7 +50,3 @@ memory:
       - "api/needs-review"
       - "api/review-complete"
       - "breaking change"
-  domain_context: >
-    Pull request code reviews for strands-agents/harness-SDK covering SDK API ergonomics,
-    agent/tool lifecycle invariants, async/streaming correctness, error handling, typing,
-    backwards compatibility, and test rigor.

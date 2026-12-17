@@ -241,6 +241,15 @@ class Naming:
         return f"{self.under}_memory"
 
     @property
+    def pr_review_memory(self) -> str:
+        """The shared PR review memory (``-c with_pr_review_memory``), e.g. ``strandly_prod_review_memory``.
+
+        Its ids never match ``memory_arn``'s ``<memory>-*`` prefix, so the runtime's grant on the
+        factory Memory does not reach it.
+        """
+        return f"{self.under}_review_memory"
+
+    @property
     def code_interpreter_v2(self) -> str:
         """The Code Interpreter's physical name.
 
