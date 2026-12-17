@@ -113,8 +113,8 @@ class AgentCoreMemoryConfig(BaseModel):
     encryption_key_arn: str | None = None
     event_expiry_duration_days: int = Field(default=365, ge=7, le=3650)
     record_expiry_days: int | None = Field(default=None, ge=1, le=3650)
-    extraction_model_id: str = "global.anthropic.claude-sonnet-4-6"
-    consolidation_model_id: str = "global.anthropic.claude-sonnet-4-6"
+    extraction_model_id: str = "global.anthropic.claude-opus-5-5"
+    consolidation_model_id: str = "global.anthropic.claude-opus-5-5"
     enable_semantic_strategy: bool = True
     enable_preference_strategy: bool = True
     enable_metadata_schema: bool = True

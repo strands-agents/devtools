@@ -98,8 +98,8 @@ def test_execution_role_may_only_invoke_the_spec_models(backend):
             "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
             "Effect": "Allow",
             "Resource": [
-                "arn:aws:bedrock:*:111111111111:inference-profile/global.anthropic.claude-sonnet-4-6",
-                "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6",
+                "arn:aws:bedrock:*:111111111111:inference-profile/global.anthropic.claude-opus-5-5",
+                "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-5-5",
             ],
         }
     ]
