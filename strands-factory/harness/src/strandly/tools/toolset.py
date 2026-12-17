@@ -67,6 +67,11 @@ def build_tools(
 
         tools.append(make_use_github(config.github))
 
+    if config.github_enabled and spawn_depth > 0:
+        from strandly.tools.pr_picture import make_pr_picture_tools
+
+        tools.extend(tool for tool in make_pr_picture_tools(config.github) if allowed(tool.tool_name))
+
     if spawn_depth > 0 and allowed("computer"):
         from strandly.tools.computer import make_computer_tool
 
