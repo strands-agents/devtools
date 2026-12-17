@@ -70,29 +70,22 @@ def test_retained_in_prod_and_tagged_as_infra(backend):
     assert memory["Properties"]["Tags"] == {"ManagedBy": _NAMING.infra_tag}
 
 
-def test_execution_role_may_only_invoke_the_spec_models(backend):
+def test_execution_role_carries_the_managed_inference_policy_on_the_role(backend):
     memory = _memories(backend)[_NAMING.pr_review_memory]
     role_id = memory["Properties"]["MemoryExecutionRoleArn"]["Fn::GetAtt"][0]
     role = backend.find_resources("AWS::IAM::Role")[role_id]
     (trust,) = role["Properties"]["AssumeRolePolicyDocument"]["Statement"]
     assert trust["Principal"] == {"Service": "bedrock-agentcore.amazonaws.com"}
     assert trust["Condition"]["StringEquals"] == {"aws:SourceAccount": "111111111111"}
-
-    statements = [
-        st
+    assert json.dumps(role["Properties"]["ManagedPolicyArns"]).count(
+        ":iam::aws:policy/AmazonBedrockAgentCoreMemoryBedrockModelInferenceExecutionRolePolicy"
+    ) == 1
+    # CreateMemory checks the role's model access, so no grant may live in a separate policy
+    # resource, which CloudFormation creates in parallel with the Memory.
+    assert not [
+        policy
         for policy in backend.find_resources("AWS::IAM::Policy").values()
         if {"Ref": role_id} in policy["Properties"]["Roles"]
-        for st in policy["Properties"]["PolicyDocument"]["Statement"]
-    ]
-    assert statements == [
-        {
-            "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
-            "Effect": "Allow",
-            "Resource": [
-                "arn:aws:bedrock:*:111111111111:inference-profile/global.anthropic.claude-opus-5-5",
-                "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-5-5",
-            ],
-        }
     ]
 
 
