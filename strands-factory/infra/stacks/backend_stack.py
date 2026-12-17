@@ -472,9 +472,10 @@ class BackendStack(Stack):
         consolidates separately. Its shape comes from ``PR_REVIEW_MEMORY_SPEC``; this method adds
         only the name, the tag and the execution role.
 
-        The custom strategies run their extraction prompts as the execution role, which may invoke
-        only the models the spec names. Nothing here grants anyone access to the records: the
-        extractor runs with its operator's credentials, and a reader is granted separately.
+        The custom strategies run their extraction prompts as the execution role, which carries
+        AgentCore's managed model-inference policy. Nothing here grants anyone access to the
+        records: the extractor runs with its operator's credentials, and a reader is granted
+        separately.
         """
         spec = json.loads(PR_REVIEW_MEMORY_SPEC.read_text())
         role = iam.Role(
@@ -490,16 +491,13 @@ class BackendStack(Stack):
                 },
             ),
             description="Runs the PR review memory's extraction and consolidation prompts.",
-        )
-        role.add_to_policy(
-            iam.PolicyStatement(
-                actions=["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
-                resources=sorted(
-                    arn
-                    for model_id in _strategy_model_ids(spec)
-                    for arn in _model_arns(model_id, self.region, self.account)
-                ),
-            )
+            # On the role, not a separate policy resource: CreateMemory checks the role's model
+            # access, and a separate policy is created in parallel with the Memory.
+            managed_policies=[
+                iam.ManagedPolicy.from_aws_managed_policy_name(
+                    "AmazonBedrockAgentCoreMemoryBedrockModelInferenceExecutionRolePolicy"
+                )
+            ],
         )
         memory = agentcore.CfnMemory(
             self,
@@ -611,23 +609,3 @@ class BackendStack(Stack):
         CfnOutput(self, "DataSourceId", value=data_source.attr_data_source_id)
         CfnOutput(self, "RetiredVectorBucketName", value=naming.vector_bucket)
         CfnOutput(self, "RetiredVectorIndexName", value=naming.vector_index)
-
-
-def _strategy_model_ids(spec: dict) -> set[str]:
-    """Every model id a custom strategy in ``spec`` extracts or consolidates with."""
-    ids: set[str] = set()
-    for wrapper in spec["memoryStrategies"]:
-        configuration = wrapper.get("customMemoryStrategy", {}).get("configuration") or {}
-        for override in configuration.values():
-            ids.update(step["modelId"] for step in override.values() if step.get("modelId"))
-    return ids
-
-
-def _model_arns(model_id: str, region: str, account: str) -> list[str]:
-    """The ARNs invoking ``model_id`` needs: a cross-region profile also needs its model everywhere."""
-    if model_id.startswith(("us.", "eu.", "apac.", "global.")):
-        return [
-            f"arn:aws:bedrock:*:{account}:inference-profile/{model_id}",
-            f"arn:aws:bedrock:*::foundation-model/{model_id.split('.', 1)[1]}",
-        ]
-    return [f"arn:aws:bedrock:{region}::foundation-model/{model_id}"]
