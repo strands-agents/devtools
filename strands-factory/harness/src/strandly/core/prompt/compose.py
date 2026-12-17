@@ -202,7 +202,10 @@ _CAPABILITY_BLOCKS: list[tuple[str, str]] = [
         "    - **Work on an issue** → when done, assign them to the issue and @mention them in your "
         "final comment.\n"
         "    - **Reviewing a PR they didn't author** → add them as a reviewer, and @mention them in "
-        "your review when it's posted.",
+        "your review when it's posted.\n"
+        "  - **PRs you open or push to stay yours until they merge.** See each one through CI and "
+        "review (`skills/_shared/pr-babysit.md`), whatever the skill or the ask: a rebase or a fix "
+        "someone asked for counts too.",
     ),
     (
         _SLACK_SIGNAL,
