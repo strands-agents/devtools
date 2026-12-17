@@ -22,7 +22,9 @@ decider:
 
 memory:
   memory_name: strands_harness_sdk_pr_reviews
-  region: us-east-1
+  # The Strandly CDK app creates this memory (-c pr_review_memories=harness-sdk) from
+  # harness-sdk.memory.json; regenerate that with `memory-spec` after changing anything below.
+  region: us-west-2
   strategy_mode: custom
   memory_execution_role_arn: null
   repo_languages:

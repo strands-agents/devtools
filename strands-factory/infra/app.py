@@ -136,6 +136,9 @@ backend = BackendStack(
     # The Code Interpreter's Bedrock/ABAC execution role. The harness has no Code Interpreter
     # backend (sandbox code gets Bedrock through sandbox_bedrock_grants), so it is opt-in.
     ci_bedrock_role=ctx_bool("ci_bedrock_role", False),
+    # Repositories (comma-separated config keys, e.g. harness-sdk) whose PR review memory
+    # pr-review-extractor fills; unset creates none.
+    pr_review_memories=ctx_list("pr_review_memories"),
     # Languages of audio attachments Amazon Transcribe transcribes (comma-separated codes); unset
     # identifies the language.
     transcribe_languages=ctx_list("transcribe_languages"),

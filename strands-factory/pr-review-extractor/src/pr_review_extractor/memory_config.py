@@ -295,6 +295,23 @@ def build_create_memory_payload(cfg: AgentCoreMemoryConfig) -> dict[str, Any]:
     return payload
 
 
+def build_memory_spec(cfg: AgentCoreMemoryConfig) -> dict[str, Any]:
+    """The memory's shape (strategies, metadata schema, indexed keys) for an infrastructure stack.
+
+    The CreateMemory fields that depend only on this config: the stack supplies the name, tags and
+    execution role. Written to ``configs/<repo>.memory.json`` by ``memory-spec`` and read by the
+    Strandly CDK app, so the prompts and schema stay defined here only.
+    """
+    spec: dict[str, Any] = {
+        "description": cfg.description,
+        "eventExpiryDuration": cfg.event_expiry_duration_days,
+        "memoryStrategies": build_memory_strategies(cfg),
+    }
+    if cfg.enable_metadata_schema:
+        spec["indexedKeys"] = build_indexed_keys()
+    return spec
+
+
 def build_execution_role_policies(cfg: AgentCoreMemoryConfig, account_id: str = "<AWS_ACCOUNT_ID>") -> dict[str, Any]:
     """Return minimal IAM Trust Policy and Permissions Policy for customMemoryStrategy."""
     model_resources: set[str] = set()

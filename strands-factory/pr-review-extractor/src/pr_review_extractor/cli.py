@@ -26,6 +26,7 @@ from pr_review_extractor.ingestor import (
 from pr_review_extractor.memory_config import (
     build_create_memory_payload,
     build_execution_role_policies,
+    build_memory_spec,
 )
 from pr_review_extractor.models import ScoringReport
 from pr_review_extractor.provisioner import AgentCoreMemoryProvisioner
@@ -111,6 +112,20 @@ def iam_policy_cmd(
     """Print minimal IAM trust & permissions policies for custom AgentCore Memory strategies."""
     policies = build_execution_role_policies(load_config(config).memory, account_id=account_id)
     console.print_json(json.dumps(policies, indent=2))
+
+
+@app.command("memory-spec")
+def memory_spec_cmd(
+    config: ConfigOpt,
+    out: Annotated[Path | None, typer.Option("--out", "-o", help="Write the spec here instead of printing it.")] = None,
+) -> None:
+    """Write the memory's strategies, schema and indexed keys for a CDK stack to create it from."""
+    text = json.dumps(build_memory_spec(load_config(config).memory), indent=2) + "\n"
+    if out is None:
+        console.print_json(text)
+        return
+    _write(out, text)
+    console.print(f"[bold]Wrote memory spec:[/bold] {out}")
 
 
 @app.command("setup-memory")

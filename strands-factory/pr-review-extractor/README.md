@@ -38,7 +38,11 @@ C=configs/harness-sdk.yaml
 
 uv run pr-review-extractor scrape -c $C                      # GITHUB_TOKEN or `gh auth token`; needs read:org for trust.senior_team
 uv run pr-review-extractor score  -c $C --decider-endpoint <ENDPOINT>   # or --ephemeral-decider --sagemaker-role-arn <ARN>
-uv run pr-review-extractor setup-memory -c $C   # role: memory.memory_execution_role_arn; --dry-run to preview
+# Strandly creates the memory: list the config key in the deployment profile
+# (context pr_review_memories: harness-sdk) and take <Key>PrReviewMemoryId from the Backend stack.
+# After changing the memory: section, regenerate the spec it is built from:
+uv run pr-review-extractor memory-spec -c $C -o configs/harness-sdk.memory.json
+#   ...or, outside Strandly: setup-memory -c $C (role: memory.memory_execution_role_arn; --dry-run to preview)
 #   ...or add the strategies to an existing memory: --attach-to <MEMORY_ID>
 uv run pr-review-extractor ingest -c $C --memory-id <MEMORY_ID>
 #   rebuild in place (same memory ID; deletes only this repo's records + events): --replace

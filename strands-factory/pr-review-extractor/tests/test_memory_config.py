@@ -99,3 +99,26 @@ def test_sanitize_memory_name_produces_valid_identifier() -> None:
     assert len(name) <= 48
     # Validate via pydantic field validator
     AgentCoreMemoryConfig(memory_name=name)
+
+
+def test_checked_in_memory_spec_matches_config() -> None:
+    # The Strandly CDK app creates the memory from this file, so it must match the config's prompts
+    # and schema. Regenerate: pr-review-extractor memory-spec -c configs/harness-sdk.yaml -o configs/harness-sdk.memory.json
+    import json
+
+    from pr_review_extractor.memory_config import build_memory_spec
+
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    expected = build_memory_spec(load_config(configs / "harness-sdk.yaml").memory)
+    assert json.loads((configs / "harness-sdk.memory.json").read_text()) == expected
+
+
+def test_memory_spec_is_a_valid_create_memory_payload() -> None:
+    from pr_review_extractor.memory_config import build_memory_spec
+
+    cfg = load_config(Path(__file__).resolve().parents[1] / "configs" / "harness-sdk.yaml").memory
+    _validate_create_memory_params({
+        "name": "strandly_prod_review_memory",
+        "memoryExecutionRoleArn": "arn:aws:iam::123456789012:role/ReviewMemoryRole",
+        **build_memory_spec(cfg),
+    })
