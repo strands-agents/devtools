@@ -50,7 +50,7 @@ def test_off_by_default():
 
 
 def test_a_second_memory_beside_the_factory_one(backend):
-    assert _NAMING.pr_review_memory == "example_agent_prod_pr_reviews"
+    assert _NAMING.pr_review_memory == "example_agent_prod_review_memory"
     assert sorted(_memories(backend)) == sorted([_NAMING.memory, _NAMING.pr_review_memory])
     assert "PrReviewMemoryId" in backend.find_outputs("*")
 

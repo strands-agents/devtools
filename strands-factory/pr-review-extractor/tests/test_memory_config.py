@@ -83,7 +83,7 @@ def test_payload_requires_role_for_custom_and_at_least_one_strategy() -> None:
 def test_preset_yaml_configs_load_cleanly() -> None:
     harness_cfg = load_config(Path(__file__).resolve().parent.parent / "configs" / "harness-sdk.yaml")
     assert harness_cfg.repo == "strands-agents/harness-SDK"
-    assert harness_cfg.memory.memory_name == "strands_pr_reviews"
+    assert harness_cfg.memory.memory_name == "strands_review_memory"
     assert "harness-SDK" in harness_cfg.ingestion.domain_context
     # Lowercase: GitHub names are case-insensitive, so any spelling finds the same namespaces
     assert harness_cfg.resolved_actor_id() == "repo:strands-agents/harness-sdk"
@@ -149,7 +149,7 @@ def test_memory_spec_is_a_valid_create_memory_payload() -> None:
 
     cfg = load_config(Path(__file__).resolve().parents[1] / "configs" / "harness-sdk.yaml").memory
     _validate_create_memory_params({
-        "name": "strandly_prod_pr_reviews",
+        "name": "strandly_prod_review_memory",
         "memoryExecutionRoleArn": "arn:aws:iam::123456789012:role/ReviewMemoryRole",
         **build_memory_spec(cfg),
     })
