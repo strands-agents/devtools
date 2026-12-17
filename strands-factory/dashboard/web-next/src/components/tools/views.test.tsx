@@ -114,6 +114,32 @@ describe("edit detail", () => {
   });
 });
 
+describe("clipped calls", () => {
+  const raw = (name: string, input: string, result?: ToolResult) => {
+    const view = toolView(name, input);
+    if (!view) throw new Error(`no view for ${name}`);
+    return text(renderToString(<MantineProvider>{view.detail(result)}</MantineProvider>));
+  };
+
+  it("says the command and result were clipped", () => {
+    const t = raw("shell", '{"command": "cd /r && python3 - <<\'EOF\'\\nimport re\\nx = 1…', ok('{"output": "a\\nb…'));
+    expect(t).toContain("Directory/r");
+    expect(t).toContain("import re");
+    expect(t).toContain("The command was clipped before it reached the portal");
+    expect(t).toContain("The result was clipped");
+    expect(t).not.toContain("exit"); // unknown, not shown as 0
+  });
+
+  it("shows a clipped write's start and an edit with no new_str as what it replaces", () => {
+    expect(raw("write", '{"path": "/w/a.md", "content": "# A\\nbody…')).toContain("The rest of the file was clipped");
+    const t = raw("edit", '{"path": "/e/a.ts", "old_str": "const a = 1;\\nkeep();…');
+    expect(t).toContain("Replaces");
+    expect(t).toContain("const a = 1;");
+    expect(t).toContain("The edit was clipped");
+    expect(t).not.toContain("−const"); // no misleading all-removed diff
+  });
+});
+
 describe("ToolLine", () => {
   const render = (row: ToolRow, defaultOpen = false) =>
     text(renderToString(<MantineProvider><ToolLine row={row} streaming={false} defaultOpen={defaultOpen} /></MantineProvider>));

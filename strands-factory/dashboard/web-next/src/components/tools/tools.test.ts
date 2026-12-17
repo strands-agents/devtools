@@ -14,11 +14,79 @@ import {
   previewWrite,
   readRange,
 } from "./files";
-import { clipLines, CODE_MAX_LINES, lineCount, shortPath, TOOL_PARSE_MAX } from "./parse";
+import { clipLines, CODE_MAX_LINES, lineCount, parseToolObject, shortPath, TOOL_PARSE_MAX } from "./parse";
 import { toolView } from "./registry";
 import { parseShellCall, parseShellResult, previewShell, splitLeadingCd } from "./shell";
 
 const FILE = "/mnt/workspace/harness-sdk/harness-rs/strands-harness/src/models.rs";
+
+/** What dashboard/api/handler.py `_clip` does to a long tool input or result. */
+const serverClip = (text: string, limit: number) => (text.length <= limit ? text : text.slice(0, limit - 1) + "…");
+
+describe("clipped tool input", () => {
+  it("keeps complete fields and the partial last string", () => {
+    const json = JSON.stringify({ path: "/w/a.md", content: "# Title\n" + "body line\n".repeat(100) });
+    const out = parseToolObject(serverClip(json, 600));
+    expect(out?.clipped).toBe("content");
+    expect(out?.obj.path).toBe("/w/a.md");
+    expect(String(out?.obj.content).startsWith("# Title\nbody line\n")).toBe(true);
+    expect(String(out?.obj.content).length).toBeLessThan(600);
+  });
+
+  it("decodes escapes and stops cleanly inside one", () => {
+    expect(parseToolObject('{"command": "echo \\"hi\\"\\n\\u00e9x…')).toEqual({ obj: { command: 'echo "hi"\néx' }, clipped: "command" });
+    expect(parseToolObject('{"command": "a\\…')).toEqual({ obj: { command: "a" }, clipped: "command" });
+    expect(parseToolObject('{"command": "a\\u00…')).toEqual({ obj: { command: "a" }, clipped: "command" });
+  });
+
+  it("names where the cut fell between and inside other values", () => {
+    expect(parseToolObject('{"command": "ls", "timeout": 6…')).toEqual({ obj: { command: "ls" }, clipped: "timeout" });
+    expect(parseToolObject('{"command": "ls", "tim…')).toEqual({ obj: { command: "ls" }, clipped: "" });
+    expect(parseToolObject('{"command": "ls", …')).toEqual({ obj: { command: "ls" }, clipped: "" });
+    expect(parseToolObject('{"a": {"b": [1, "}"]}, "c": "d…')).toEqual({ obj: { a: { b: [1, "}"] }, c: "d" }, clipped: "c" });
+  });
+
+  it("refuses text that is not cut-off JSON", () => {
+    expect(parseToolObject('{"command": "cd /x && l')).toBeNull(); // streaming partial: no clip mark
+    expect(parseToolObject("plain text…")).toBeNull();
+    expect(parseToolObject('{"a": nope, "b": "x…')).toBeNull();
+    expect(parseToolObject('{"a": "\\q…')).toBeNull();
+  });
+
+  it("gives a clipped shell call and result their views", () => {
+    const command = "cd /repo && python3 - <<'EOF'\nimport re\n" + "x = 1\n".repeat(200) + "EOF";
+    const call = parseShellCall(serverClip(JSON.stringify({ command }), 600));
+    expect(call?.cwd).toBe("/repo");
+    expect(call?.clipped).toBe(true);
+    expect(call && previewShell(call)).toBe("python3 · import re …");
+    const result = parseShellResult(serverClip(JSON.stringify({ output: "ok\n".repeat(1000), error: "", exit_code: 0 }), 1500));
+    expect(result?.clipped).toBe(true);
+    expect(result?.exitCode).toBeNull(); // exit_code comes last, so a clip loses it
+    expect(result?.output.startsWith("ok\nok\n")).toBe(true);
+  });
+
+  it("gives a clipped write and edit their views, but not a cut path", () => {
+    const write = parseWriteCall(serverClip(JSON.stringify({ path: "/w/a.md", content: "line\n".repeat(200) }), 600));
+    expect(write?.clipped).toBe(true);
+    expect(write && previewWrite(write)).toMatch(/^\/w\/a\.md · \d+\+ lines$/);
+    const inOld = parseEditCall(serverClip(JSON.stringify({ path: "/e/a.ts", old_str: "a\n".repeat(400), new_str: "b" }), 600));
+    expect(inOld?.newStr).toBeNull();
+    expect(inOld && previewEdit(inOld)).toBe("/e/a.ts · clipped");
+    const inNew = parseEditCall(serverClip(JSON.stringify({ path: "/e/a.ts", old_str: "a", new_str: "b\n".repeat(400) }), 600));
+    expect(inNew?.newStr?.startsWith("b\nb\n")).toBe(true);
+    expect(parseReadCall(serverClip(JSON.stringify({ path: "/" + "d/".repeat(400) + "f.rs" }), 600))).toBeNull();
+    expect(parseEditCall('{"path": "/e/a.ts", "old_str": "a"}')).toBeNull(); // whole but no new_str
+  });
+
+  it("reads a clipped read result, dropping a line cut before its tab", () => {
+    const full = Array.from({ length: 200 }, (_, i) => `${String(i + 1).padStart(6)}\tline ${i + 1}`).join("\n");
+    const out = parseNumbered(serverClip(full, 1500));
+    expect(out?.clipped).toBe(true);
+    expect(out?.lines[0]).toEqual({ no: 1, text: "line 1" });
+    expect(out?.lines.every((l, i) => l.no === i + 1)).toBe(true);
+    expect(parseNumbered("     1\tok\n    …")).toEqual({ lines: [{ no: 1, text: "ok" }], note: null, clipped: true });
+  });
+});
 
 describe("tool view registry", () => {
   it("binds a view for known tools with readable input", () => {
@@ -71,7 +139,7 @@ describe("shell", () => {
   });
 
   it("previews a heredoc as the program and the script's first line", () => {
-    const p = (command: string) => previewShell({ cwd: null, command, extra: [] });
+    const p = (command: string) => previewShell({ cwd: null, command, extra: [], clipped: false });
     expect(p("python3 - <<'EOF'\n\n  import re\nprint(1)\nEOF")).toBe("python3 · import re …");
     expect(p('cat <<"EOF" > out.txt\nhello\nEOF')).toBe("cat > out.txt · hello");
     expect(p("bash <<-END\n\techo hi\n\tEND\nls")).toBe("bash · echo hi …"); // the command after the terminator counts as more
@@ -88,15 +156,15 @@ describe("shell", () => {
   });
 
   it("previews a one-line command as is and clips a long one", () => {
-    expect(previewShell({ cwd: null, command: "  git   log -3 ", extra: [] })).toBe("git log -3");
-    expect(previewShell({ cwd: null, command: "y".repeat(200), extra: [] }, 10)).toBe("yyyyyyyyy…");
+    expect(previewShell({ cwd: null, command: "  git   log -3 ", extra: [], clipped: false })).toBe("git log -3");
+    expect(previewShell({ cwd: null, command: "y".repeat(200), extra: [], clipped: false }, 10)).toBe("yyyyyyyyy…");
   });
 
   it("parses a result into output, error and exit code", () => {
-    expect(parseShellResult('{"output": "ok\\n", "error": "", "exit_code": 0}')).toEqual({ output: "ok\n", error: "", exitCode: 0 });
-    expect(parseShellResult('{"output": "", "error": "boom", "exit_code": 2}')).toEqual({ output: "", error: "boom", exitCode: 2 });
-    expect(parseShellResult('{"output": "x"}')).toEqual({ output: "x", error: "", exitCode: null });
-    expect(parseShellResult('{"exit_code": 3}')).toEqual({ output: "", error: "", exitCode: 3 });
+    expect(parseShellResult('{"output": "ok\\n", "error": "", "exit_code": 0}')).toEqual({ output: "ok\n", error: "", exitCode: 0, clipped: false });
+    expect(parseShellResult('{"output": "", "error": "boom", "exit_code": 2}')).toEqual({ output: "", error: "boom", exitCode: 2, clipped: false });
+    expect(parseShellResult('{"output": "x"}')).toEqual({ output: "x", error: "", exitCode: null, clipped: false });
+    expect(parseShellResult('{"exit_code": 3}')).toEqual({ output: "", error: "", exitCode: 3, clipped: false });
     expect(parseShellResult("plain text")).toBeNull();
     expect(parseShellResult('{"status": "ok"}')).toBeNull();
   });
@@ -147,8 +215,9 @@ describe("read", () => {
         { no: 764, text: "}" },
       ],
       note: "[Showing lines 762-764 of 1204. Use offset/limit to read more.]",
+      clipped: false,
     });
-    expect(parseNumbered("     1\tonly")).toEqual({ lines: [{ no: 1, text: "only" }], note: null });
+    expect(parseNumbered("     1\tonly")).toEqual({ lines: [{ no: 1, text: "only" }], note: null, clipped: false });
   });
 
   it("leaves text that is not numbered file lines alone", () => {
@@ -156,6 +225,14 @@ describe("read", () => {
     expect(parseNumbered("FileNotFoundError: /x")).toBeNull();
     expect(parseNumbered("     1\tok\nnot numbered")).toBeNull();
     expect(parseNumbered("     1 no tab")).toBeNull();
+    expect(parseNumbered("     1\tcrlf\r\n     2\tend\r")).toEqual({
+      lines: [
+        { no: 1, text: "crlf\r" },
+        { no: 2, text: "end\r" },
+      ],
+      note: null,
+      clipped: false,
+    });
     expect(parseNumbered(undefined)).toBeNull();
     expect(parseNumbered("     1\t" + "x".repeat(TOOL_PARSE_MAX))).toBeNull(); // left to the clipped generic block
   });
@@ -169,9 +246,9 @@ describe("read", () => {
 describe("write", () => {
   it("parses the call and counts its lines", () => {
     const call = parseWriteCall(JSON.stringify({ path: "/w/notes.md", content: "# Title\n\nBody\n" }));
-    expect(call).toEqual({ path: "/w/notes.md", content: "# Title\n\nBody\n", extra: [] });
+    expect(call).toEqual({ path: "/w/notes.md", content: "# Title\n\nBody\n", extra: [], clipped: false });
     expect(previewWrite(call!)).toBe("/w/notes.md · 3 lines");
-    expect(previewWrite({ path: "/e", content: "", extra: [] })).toBe("/e · 0 lines");
+    expect(previewWrite({ path: "/e", content: "", extra: [], clipped: false })).toBe("/e · 0 lines");
     expect(parseWriteCall(JSON.stringify({ path: "/w" }))).toBeNull();
   });
 });
@@ -181,7 +258,7 @@ describe("edit", () => {
     const call = parseEditCall(
       JSON.stringify({ path: FILE, old_str: "fn a() {\n    old();\n}", new_str: "fn a() {\n    new();\n    more();\n}" }),
     );
-    expect(editDiff(call!)).toEqual([
+    expect(editDiff({ oldStr: call!.oldStr, newStr: call!.newStr! })).toEqual([
       { type: "ctx", text: "fn a() {" },
       { type: "del", text: "    old();" },
       { type: "add", text: "    new();" },
@@ -198,6 +275,8 @@ describe("edit", () => {
       { type: "del", text: "a" },
       { type: "add", text: "b" },
     ]);
+    expect(editCounts({ oldStr: "a", newStr: "a\n" })).toEqual({ del: 0, add: 1 }); // only a newline added
+    expect(editCounts({ oldStr: "a\n", newStr: "a" })).toEqual({ del: 1, add: 0 });
     expect(splitLines("")).toEqual([]);
     expect(splitLines("a\n\n")).toEqual(["a", ""]);
   });

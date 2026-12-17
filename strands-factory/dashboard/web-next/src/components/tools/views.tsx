@@ -99,6 +99,11 @@ export function CodeLines({ lines, language }: { lines: CodeLine[]; language: st
   );
 }
 
+/** Says the server cut this part short, so nobody reads a partial script or file as the whole thing. */
+function Clipped({ what }: { what: string }) {
+  return <span className={classes.dim}>… {what} was clipped before it reached the portal</span>;
+}
+
 const ctxLines = (text: string, from?: number): CodeLine[] =>
   text.split("\n").map((t, i) => ({ type: "ctx", text: t, no: from === undefined ? undefined : from + i }));
 
@@ -121,6 +126,7 @@ export function ShellDetail({ call, result }: ToolDetailProps<ShellCall>) {
       {call.cwd ? <PathRow label="Directory" path={call.cwd} /> : null}
       <Label>Command</Label>
       <CodeLines lines={command} language="bash" />
+      {call.clipped ? <Clipped what="The command" /> : null}
       <Extra fields={call.extra} />
       {result && parsed ? (
         <>
@@ -135,6 +141,7 @@ export function ShellDetail({ call, result }: ToolDetailProps<ShellCall>) {
               <pre className={chat.pre}>{clipDetail(parsed.error)}</pre>
             </>
           ) : null}
+          {parsed.clipped ? <Clipped what="The result" /> : null}
         </>
       ) : result ? (
         <ResultBlock result={result} />
@@ -157,6 +164,7 @@ export function ReadDetail({ call, result }: ToolDetailProps<ReadCall>) {
         <>
           <CodeLines lines={lines} language={langOf(call.path)} />
           {parsed.note ? <span className={classes.dim}>{parsed.note}</span> : null}
+          {parsed.clipped ? <Clipped what="The rest of the result" /> : null}
         </>
       ) : result ? (
         <ResultBlock result={result} />
@@ -169,11 +177,13 @@ export function ReadDetail({ call, result }: ToolDetailProps<ReadCall>) {
 export function WriteDetail({ call, result }: ToolDetailProps<WriteCall>) {
   const lines = useMemo(() => ctxLines(call.content.replace(/\n$/, ""), 1), [call.content]);
   const n = lineCount(call.content);
+  const count = call.clipped ? `${n}+ lines` : `${n} line${n === 1 ? "" : "s"}`;
   return (
     <div className={chat.detail}>
-      <PathRow label="File" path={call.path} note={`${n} line${n === 1 ? "" : "s"}`} />
+      <PathRow label="File" path={call.path} note={count} />
       <Extra fields={call.extra} />
       {call.content ? <CodeLines lines={lines} language={langOf(call.path)} /> : <span className={classes.dim}>(empty file)</span>}
+      {call.clipped ? <Clipped what="The rest of the file" /> : null}
       <FailureOnly result={result} />
     </div>
   );
@@ -181,12 +191,16 @@ export function WriteDetail({ call, result }: ToolDetailProps<WriteCall>) {
 
 /** The file edited and `old_str` → `new_str` as a diff (shared first and last lines as context). */
 export function EditDetail({ call, result }: ToolDetailProps<EditCall>) {
-  const lines = useMemo(() => editDiff(call), [call]);
+  const { oldStr, newStr } = call;
+  // With no new_str (clipped away) there is no diff to draw: show what was being replaced.
+  const lines = useMemo(() => (newStr === null ? ctxLines(oldStr) : editDiff({ oldStr, newStr })), [oldStr, newStr]);
   return (
     <div className={chat.detail}>
       <PathRow label="File" path={call.path} />
       <Extra fields={call.extra} />
+      {newStr === null ? <Label>Replaces</Label> : null}
       <CodeLines lines={lines} language={langOf(call.path)} />
+      {call.clipped ? <Clipped what={newStr === null ? "The edit" : "The new text"} /> : null}
       <FailureOnly result={result} />
     </div>
   );

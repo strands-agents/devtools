@@ -220,6 +220,10 @@ const CRATE = `${REPO}/harness-rs/strands-harness`;
 const shellIn = (command: string, extra: Record<string, unknown> = {}) => JSON.stringify({ command, ...extra });
 const shellOut = (output: string, exit_code = 0, error = "") => JSON.stringify({ output, error, exit_code });
 const lines = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join("\n") + "\n";
+// The dashboard API's clips (`_TOOL_INPUT_LIMIT`, `_TOOL_RESULT_LIMIT` in dashboard/api/handler.py) and how it clips.
+const INPUT_CLIP = 600;
+const RESULT_CLIP = 1_500;
+const serverClip = (limit: number, text: string) => (text.length <= limit ? text : text.slice(0, limit - 1) + "…");
 
 /** One model step of the bulky run: optional narration, its tool calls, and their results. */
 interface BulkyStep {
@@ -379,7 +383,8 @@ const BULKY_TURN: BulkyStep[] = [
     calls: [
       {
         name: "shell",
-        input: shellIn(
+        // Clipped like the dashboard API clips a stored transcript (the production case).
+        input: serverClip(INPUT_CLIP, shellIn(
           `cd ${REPO} && python3 - <<'EOF'\n` +
             "p='harness-rs/strands-harness/src/models.rs'\n" +
             "s=open(p).read()\n" +
@@ -389,7 +394,7 @@ const BULKY_TURN: BulkyStep[] = [
             "open(p,'w').write(s)\n" +
             "EOF\n" +
             "cargo fmt; for f in --all-features --no-default-features; do cargo clippy -q -p strands-harness $f -- -D warnings; echo \"CLIPPY $f exit=$?\"; done",
-        ),
+        )),
         result: shellOut("CLIPPY --all-features exit=0\nCLIPPY --no-default-features exit=0\n"),
       },
       {
@@ -410,13 +415,14 @@ const BULKY_TURN: BulkyStep[] = [
       {
         name: "shell",
         input: shellIn(`cd ${REPO} && cargo test -q -p strands-harness --all-features 2>&1 | tail -40`, { timeout: 900 }),
-        result: shellOut(
+        // A result over the API's limit arrives clipped, exit code included (it comes last).
+        result: serverClip(RESULT_CLIP, shellOut(
           "\nrunning 64 tests\n" +
             lines(60, (i) => `test models::tests::${["ollama", "litellm", "openai", "bedrock"][i % 4]}_${["resolves_env", "defaults", "explicit_config_wins", "no_key", "chat_api"][i % 5]}_${i} ... ok`) +
             "test models::tests::compatible_endpoint_dead_code_gate ... ok\ntest agent::tests::builder_no_printer ... ok\n" +
             "test agent::tests::streams_tool_events ... ok\ntest tools::tests::shell_timeout ... ok\n\n" +
             "test result: ok. 64 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.42s\n",
-        ),
+        )),
       },
       {
         name: "write",

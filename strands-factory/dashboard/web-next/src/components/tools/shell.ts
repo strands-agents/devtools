@@ -2,7 +2,7 @@
  * The `shell` tool's call and result shapes — PURE (no React). Input `{"command": "...", ...}`,
  * result `{"output", "error", "exit_code"}` (the harness's shell tool).
  */
-import { extraFields, parseObject, str } from "./parse";
+import { extraFields, parseToolObject, str } from "./parse";
 
 /** A shell call split for display. */
 export interface ShellCall {
@@ -12,14 +12,18 @@ export interface ShellCall {
   command: string;
   /** The input's other fields (e.g. `timeout: 300`), in order. */
   extra: string[];
+  /** The server clipped the command: what is shown is its start. */
+  clipped: boolean;
 }
 
 /** A shell result split for display. */
 export interface ShellResult {
   output: string;
   error: string;
-  /** Null when the result does not say. */
+  /** Null when the result does not say (a clipped result loses it: `exit_code` comes last). */
   exitCode: number | null;
+  /** The server clipped the result: output or error is cut short. */
+  clipped: boolean;
 }
 
 /**
@@ -43,19 +47,22 @@ export function splitLeadingCd(command: string): { cwd: string | null; command: 
 
 /** A shell tool call as directory + command, or null to keep the generic view. */
 export function parseShellCall(input: string | undefined): ShellCall | null {
-  const obj = parseObject(input);
+  const parsed = parseToolObject(input);
+  const obj = parsed?.obj;
   if (!obj || typeof obj.command !== "string") return null;
-  return { ...splitLeadingCd(obj.command), extra: extraFields(obj, ["command"]) };
+  return { ...splitLeadingCd(obj.command), extra: extraFields(obj, ["command"]), clipped: parsed.clipped !== null };
 }
 
 /** A shell tool result as output / error / exit code, or null to show the text as is. */
 export function parseShellResult(text: string | undefined): ShellResult | null {
-  const obj = parseObject(text);
+  const parsed = parseToolObject(text);
+  const obj = parsed?.obj;
   if (!obj || !("output" in obj || "exit_code" in obj)) return null;
   return {
     output: str(obj.output),
     error: str(obj.error),
     exitCode: typeof obj.exit_code === "number" ? obj.exit_code : null,
+    clipped: parsed.clipped !== null,
   };
 }
 
@@ -85,7 +92,7 @@ export function previewShell(call: ShellCall, max = 96): string {
     }
   }
   const line = first.trim().replace(/\s+/g, " ");
-  const more = rest.some((l) => l.trim());
+  const more = call.clipped || rest.some((l) => l.trim());
   if (line.length > max - (more ? 2 : 0)) return line.slice(0, max - 1) + "…";
   return more ? `${line} …` : line;
 }

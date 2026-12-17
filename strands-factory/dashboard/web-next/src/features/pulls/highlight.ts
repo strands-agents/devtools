@@ -112,7 +112,8 @@ export function tokenizeLines(lines: DiffLine[], lang: string | null): (Token[] 
     if (l.type === "ctx" || l.type === "add") newIdx.push(i);
   });
   const side = (idx: number[]) => (idx.length ? highlightLines(idx.map((i) => lines[i].text).join("\n"), lang) : null);
-  const oldT = side(oldIdx);
+  // The old side only colors `del` lines, so skip it when there are none (plain code, a pure add).
+  const oldT = lines.some((l) => l.type === "del") ? side(oldIdx) : null;
   const newT = side(newIdx);
   if (!oldT && !newT) return null;
   const out: (Token[] | null)[] = lines.map(() => null);
