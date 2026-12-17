@@ -198,6 +198,6 @@ def test_priority_labels_map_to_deterministic_review_tag() -> None:
         prs,
         {"senior-eng": 50, "author": 5},
         trust={"senior_engineers": ["senior-eng"]},
-        memory={"priority_labels": {"api-bar-raiser": ["api/needs-review", "api/review-complete"]}},
+        ingestion={"priority_labels": {"api-bar-raiser": ["api/needs-review", "api/review-complete"]}},
     )
     assert {u.pr_number: u.review_tag for u in report.scored_units} == {301: "api-bar-raiser", 302: "standard"}

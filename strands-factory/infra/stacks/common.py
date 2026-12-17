@@ -17,8 +17,6 @@ if TYPE_CHECKING:
 
 # --- fixed provisioning choices (mirror strandly.core.constants) ---
 MEMORY_EVENT_EXPIRY_DAYS = 90
-# AgentCore's Memory name limit (``^[a-zA-Z][a-zA-Z0-9_]{0,47}$``).
-MAX_MEMORY_NAME = 48
 MEMORY_FACTS_STRATEGY = "facts"
 MEMORY_FACTS_NAMESPACE_TEMPLATE = "/facts/{actorId}/"
 MEMORY_PREFERENCES_STRATEGY = "preferences"
@@ -242,22 +240,14 @@ class Naming:
     def memory(self) -> str:
         return f"{self.under}_memory"
 
-    def pr_review_memory(self, key: str) -> str:
-        """The PR review memory for ``key`` (``-c pr_review_memories``), e.g. ``strandly_prod_harness_sdk_prs``.
+    @property
+    def pr_review_memory(self) -> str:
+        """The shared PR review memory (``-c with_pr_review_memory``), e.g. ``strandly_prod_pr_reviews``.
 
         Its ids never match ``memory_arn``'s ``<memory>-*`` prefix, so the runtime's grant on the
         factory Memory does not reach it.
-
-        Raises:
-            ValueError: ``key`` is not lowercase words joined by hyphens, or the name would pass
-                AgentCore's 48-character limit (a 32-character stem leaves 11 for the key).
         """
-        if not re.fullmatch(r"[a-z][a-z0-9]*(-[a-z0-9]+)*", key):
-            raise ValueError(f"pr_review_memories: {key!r} is not lowercase words joined by hyphens")
-        name = f"{self.under}_{key.replace('-', '_')}_prs"
-        if len(name) > MAX_MEMORY_NAME:
-            raise ValueError(f"pr_review_memories: {name!r} is over {MAX_MEMORY_NAME} characters; shorten {key!r}")
-        return name
+        return f"{self.under}_pr_reviews"
 
     @property
     def code_interpreter_v2(self) -> str:

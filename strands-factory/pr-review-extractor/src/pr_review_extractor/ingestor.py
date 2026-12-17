@@ -81,11 +81,15 @@ def _turn(role: str, text: str) -> dict[str, Any]:
     return {"conversational": {"role": role, "content": {"text": text}}}
 
 
-def _format_assistant_context(unit: ScoredReviewUnit) -> str:
-    """Format the PR/code context presented as ASSISTANT turn before maintainer feedback."""
+def _format_assistant_context(unit: ScoredReviewUnit, domain_context: str) -> str:
+    """Format the PR/code context presented as ASSISTANT turn before maintainer feedback.
+
+    Carries the repository's domain context: the shared memory's prompts are repository-agnostic.
+    """
     lines = [
         f"Pull Request #{unit.pr_number} ({unit.pr_state}): {unit.pr_title}",
         f"Repository: {unit.repo}",
+        f"Domain context: {' '.join(domain_context.split())}",
     ]
     if unit.file_path:
         loc = f"{unit.file_path}:{unit.line}" if unit.line else unit.file_path
@@ -112,7 +116,7 @@ def _review_header(unit: ScoredReviewUnit, author: str, trust_tier: str, author_
     )
 
 
-def _build_turns_for_unit(unit: ScoredReviewUnit) -> list[dict[str, Any]]:
+def _build_turns_for_unit(unit: ScoredReviewUnit, domain_context: str) -> list[dict[str, Any]]:
     """Convert one ScoredReviewUnit into conversational turns for AgentCore CreateEvent.
 
     Role mapping:
@@ -120,7 +124,7 @@ def _build_turns_for_unit(unit: ScoredReviewUnit) -> list[dict[str, Any]]:
       - USER: Trusted maintainer hand-written review feedback (so UserPreferenceOverride
         and SemanticOverride extract maintainer preferences & authoritative standards natively)
     """
-    turns = [_turn("ASSISTANT", _format_assistant_context(unit))]
+    turns = [_turn("ASSISTANT", _format_assistant_context(unit, domain_context))]
 
     if len(unit.turns) <= 1:
         assessment = unit.decider_assessment
@@ -214,14 +218,14 @@ def prepare_memory_events(report: ScoringReport, config: ExtractorConfig) -> lis
         # AgentCore partitions extraction + consolidation by their values.
         by_module: dict[str | None, list[ScoredReviewUnit]] = defaultdict(list)
         for unit in pr_units:
-            by_module[module_for_path(unit.file_path, config.memory.module_path_roots)].append(unit)
+            by_module[module_for_path(unit.file_path, config.ingestion.module_path_roots)].append(unit)
         for module, units in by_module.items():
             # Chunk turns into one or more events if a PR exceeds max_event_chars
             chunk_turns: list[dict[str, Any]] = []
             chunk_units: list[ScoredReviewUnit] = []
             part = 1
             for unit in units:
-                unit_turns = _build_turns_for_unit(unit)
+                unit_turns = _build_turns_for_unit(unit, config.ingestion.domain_context)
                 if chunk_turns and _payload_char_len(chunk_turns) + _payload_char_len(unit_turns) > icfg.max_event_chars:
                     events.append(_make_event(config, pr_num, module, part, chunk_units, chunk_turns))
                     part += 1

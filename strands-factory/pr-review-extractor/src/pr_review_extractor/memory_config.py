@@ -19,10 +19,10 @@ ENFORCEMENT_VALUES: list[str] = ["blocking", "advisory", "review_waiver"]
 DEFAULT_LANGUAGE_VALUES: list[str] = ["python", "typescript", "rust", "go", "java", "cross-sdk"]
 
 
-def _semantic_extraction_prompt(domain_context: str, repo_languages: list[str]) -> str:
+def _semantic_extraction_prompt(repo_languages: list[str]) -> str:
     langs_str = ", ".join(repo_languages)
     return (
-        f"Domain context: {domain_context}\n"
+        "Each review's opening turn names its repository and that repository's domain context.\n"
         "You are extracting a compact, high-signal playbook of HARD technical engineering standards, "
         "architectural invariants, API contracts, error-handling rules, concurrency/bug-prevention rules, "
         "and cross-SDK correctness invariants from historical PR reviews.\n"
@@ -82,10 +82,10 @@ def _semantic_consolidation_prompt() -> str:
     )
 
 
-def _preference_extraction_prompt(domain_context: str, repo_languages: list[str]) -> str:
+def _preference_extraction_prompt(repo_languages: list[str]) -> str:
     langs_str = ", ".join(repo_languages)
     return (
-        f"Domain context: {domain_context}\n"
+        "Each review's opening turn names its repository and that repository's domain context.\n"
         "Extract ONLY TWO narrow kinds of maintainer signals from USER (trusted reviewer) messages, "
         "and DO NOT extract anything that is a technical standard, API/type contract, bug/concurrency/hook "
         "invariant, security rule, or cross-SDK behavioral parity rule (those belong exclusively in "
@@ -253,7 +253,7 @@ def build_memory_strategies(cfg: AgentCoreMemoryConfig) -> list[dict[str, Any]]:
             "Extracts and consolidates authoritative codebase standards, architectural invariants, "
             "and API rules weighted by maintainer trust and hand-written rationale.",
             "Codebase standards and technical invariants from PR reviews.",
-            _semantic_extraction_prompt(cfg.domain_context, cfg.repo_languages),
+            _semantic_extraction_prompt(cfg.repo_languages),
             _semantic_consolidation_prompt(),
         ))
     if cfg.enable_preference_strategy:
@@ -265,7 +265,7 @@ def build_memory_strategies(cfg: AgentCoreMemoryConfig) -> list[dict[str, Any]]:
             "Captures recurring top-maintainer code style, API design, testing, and PR scoping "
             "preferences plus explicit reviewer waivers from hand-written review feedback.",
             "Maintainer coding and review preferences from PR reviews.",
-            _preference_extraction_prompt(cfg.domain_context, cfg.repo_languages),
+            _preference_extraction_prompt(cfg.repo_languages),
             _preference_consolidation_prompt(),
         ))
     if not specs:

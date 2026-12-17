@@ -343,7 +343,7 @@ def score_repository_reviews(
         review_tag = next(
             (
                 tag
-                for tag, labels in config.memory.priority_labels.items()
+                for tag, labels in config.ingestion.priority_labels.items()
                 if pr_labels_lower & {lbl.strip().lower() for lbl in labels}
             ),
             "standard",

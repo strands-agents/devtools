@@ -228,6 +228,7 @@ def test_cli_dedup_reports_and_logs(tmp_path: Path, fakes: list, monkeypatch: py
     cfg_file = tmp_path / "cfg.yaml"
     raw = yaml.safe_load(HARNESS_CONFIG.read_text(encoding="utf-8"))
     raw["scrape"]["cache_dir"] = str(tmp_path)
+    raw["memory"] = str(HARNESS_CONFIG.with_name(raw["memory"]))
     cfg_file.write_text(yaml.safe_dump(raw), encoding="utf-8")
     monkeypatch.setattr(cli, "dedup_memory_records", lambda ing, threshold, apply: {"standards": [{"delete": ["a", "b"]}]})
     res = runner.invoke(app, ["dedup", "-c", str(cfg_file), "--memory-id", "mem-1"])
