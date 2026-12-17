@@ -1197,6 +1197,33 @@ def test_task_store_event_buffer_is_bounded():
     assert events[0]["seq"] == 25  # a poller that fell behind skips the trimmed window
 
 
+def test_task_store_event_buffer_is_bounded_in_size():
+    """Max-size tool events can't grow the buffer (and a catch-up poll) past the size bound; the
+    newest event always stays."""
+    import json
+
+    import strandly.serve.agentcore_app as ac
+    from strandly.serve.agentcore_app import _TaskStore
+
+    store = _TaskStore()
+    store.start("t1")
+    big = "x" * ac._EVENT_CLIP
+    for i in range(400):
+        store.emit("t1", {"kind": "tool_result", "data": {"content": [{"text": big}], "i": i}})
+    events, next_seq = store.events_since("t1", 0)
+    assert len(json.dumps(events)) <= ac._MAX_EVENT_CHARS_PER_TASK + len(events) * 2
+    assert len(events) < 400 and next_seq == 400
+    assert events[-1]["data"]["i"] == 399
+    # Only as many as needed are dropped: one more (older) event would not have fit.
+    one_more = len(json.dumps(events[0])) + sum(len(json.dumps(e)) for e in events)
+    assert one_more > ac._MAX_EVENT_CHARS_PER_TASK
+    assert [e["seq"] for e in events] == list(range(400 - len(events), 400))
+
+    store.start("t2")
+    store.emit("t2", {"kind": "text", "text": "y" * (ac._MAX_EVENT_CHARS_PER_TASK + 1)})
+    assert len(store.events_since("t2", 0)[0]) == 1  # one oversized event is still delivered
+
+
 def test_event_dict_clips_bulky_payloads():
     # Tool inputs and tool_result text blocks are clipped for the live channel; the durable copy
     # (Memory/CloudWatch) keeps the full data.
@@ -1218,7 +1245,20 @@ def test_event_dict_clips_bulky_payloads():
     )
     out2 = ac._event_dict(ev2)
     assert len(out2["data"]["content"][0]["text"]) == ac._EVENT_CLIP
-    assert out2["data"]["content"][1] == {"text": '{"k": 1}'}  # dumped, as the transcript shows it
+    assert out2["data"]["content"][1] == {"text": "…"}  # the clip is for the whole result, not per block
+
+    ev3 = SimpleNamespace(
+        kind="tool_result", text=None, tool="shell", tool_use_id="tu1",
+        data={"status": "success", "content": [{"text": "ok"}, {"json": {"k": 1}}]},
+    )
+    assert ac._event_dict(ev3)["data"]["content"] == [{"text": "ok"}, {"text": '{"k": 1}'}]  # json dumped
+
+    many = SimpleNamespace(
+        kind="tool_result", text=None, tool="shell", tool_use_id="tu1",
+        data={"status": "success", "content": [{"text": "y" * ac._EVENT_CLIP}] * 400},
+    )
+    blocks = ac._event_dict(many)["data"]["content"]
+    assert sum(len(b["text"]) for b in blocks) <= ac._EVENT_CLIP + 1 and len(blocks) == 2
 
 
 def test_event_dict_names_media_blocks_instead_of_sending_their_bytes():
@@ -1296,8 +1336,8 @@ def test_a_tail_cursor_attaches_at_the_live_head_without_the_backlog():
     A client that joins a run already in flight (the dashboard sending a message into a session whose
     run started before the page loaded) has the earlier turns from the durable transcript already.
     Replaying them redrew a finished answer as a new bubble, and a full buffer
-    (``_MAX_EVENTS_PER_TASK`` × ``_EVENT_CLIP``) is megabytes that a Lambda-mediated poll cannot even
-    return. The cursor it hands back must be the live head, so the very next poll is incremental.
+    (up to ``_MAX_EVENT_CHARS_PER_TASK``) is megabytes that a Lambda-mediated poll should not
+    carry on every attach. The cursor it hands back must be the live head, so the very next poll is incremental.
     """
     from strandly.serve.agentcore_app import TAIL_CURSOR, _TaskStore, poll_result
 

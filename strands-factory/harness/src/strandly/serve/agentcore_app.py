@@ -139,11 +139,13 @@ def _install_sigterm_handler() -> None:
 # SSE attach). Per instance; not durable (the session store is the durable channel — see the module
 # docstring). Bounded so a long-lived instance can't grow it without limit (oldest entries drop).
 _MAX_TASKS = 256
-# Per-task live-event buffer bound. Text deltas dominate (a long answer streams as thousands of
-# small chunks); with tool payloads clipped to _EVENT_CLIP the buffer stays modest per task, and a
-# poller on a ~1–2s cadence never falls behind. Oldest events drop first — the buffer is a live
-# view, not the archive (the session store/CloudWatch are).
+# Per-task live-event buffer bounds: an event count and a serialized size. Text deltas dominate the
+# count (a long answer streams as thousands of small chunks); tool payloads clipped to _EVENT_CLIP
+# dominate the size. A poller on a ~1–2s cadence never falls behind. Oldest events drop first — the
+# buffer is a live view, not the archive (the session store/CloudWatch are).
 _MAX_EVENTS_PER_TASK = 3000
+# A catch-up poll returns the whole buffer through a 6 MB Lambda response that can double it in escaping.
+_MAX_EVENT_CHARS_PER_TASK = 2_500_000
 # The "attach at the live head" cursor: a poll with a negative ``since`` gets no backlog, only the
 # next sequence number (see :meth:`_TaskStore.events_since`).
 TAIL_CURSOR = -1
@@ -152,8 +154,9 @@ TAIL_CURSOR = -1
 POLL_ISSUED_ONLY_KEY = "issuedTaskOnly"
 POLL_ISSUED_KEY = "issued"
 # Clip bulky event payloads (a tool call's input, a tool result's text) on the live channel: it
-# exists for *watching* a run; the full data is durable elsewhere.
-_EVENT_CLIP = 2000
+# exists for *watching* a run; the full data is durable elsewhere. Large enough that typical calls
+# arrive whole for the portal's tool views.
+_EVENT_CLIP = 16_000
 
 
 class _TaskStore:
@@ -163,6 +166,8 @@ class _TaskStore:
         self._receipt_keys: dict[str, str] = {}
         self._receipt_settled: set[str] = set()
         self._events: dict[str, list[dict[str, Any]]] = {}
+        self._event_sizes: dict[str, list[int]] = {}  # each buffered event's serialized length
+        self._event_chars: dict[str, int] = {}  # their sum
         self._next_seq: dict[str, int] = {}
         self._subs: dict[str, list[asyncio.Queue[dict[str, Any] | None]]] = {}
         self._sessions: dict[str, str | None] = {}
@@ -173,6 +178,8 @@ class _TaskStore:
         self._tasks[task_id] = {"status": "running"}
         self._sessions[task_id] = session
         self._events[task_id] = []
+        self._event_sizes[task_id] = []
+        self._event_chars[task_id] = 0
         self._next_seq[task_id] = 0
         self._subs.setdefault(task_id, [])
         self._order.append(task_id)
@@ -183,6 +190,8 @@ class _TaskStore:
             self._receipt_keys.pop(dropped, None)
             self._receipt_settled.discard(dropped)
             self._events.pop(dropped, None)
+            self._event_sizes.pop(dropped, None)
+            self._event_chars.pop(dropped, None)
             self._next_seq.pop(dropped, None)
             for q in self._subs.pop(dropped, []):
                 q.put_nowait(None)  # end any live attachment to the evicted task
@@ -222,10 +231,20 @@ class _TaskStore:
         ev = _json_safe_event(event, task_id)
         ev["seq"] = self._next_seq[task_id]
         self._next_seq[task_id] += 1
-        buf = self._events[task_id]
+        buf, sizes = self._events[task_id], self._event_sizes[task_id]
         buf.append(ev)
-        if len(buf) > _MAX_EVENTS_PER_TASK:
-            del buf[: len(buf) - _MAX_EVENTS_PER_TASK]
+        sizes.append(len(json.dumps(ev)))
+        total = self._event_chars[task_id] + sizes[-1]
+        # Trim the oldest past either bound, always keeping the newest event.
+        drop = 0
+        while drop < len(buf) - 1 and (
+            len(buf) - drop > _MAX_EVENTS_PER_TASK or total > _MAX_EVENT_CHARS_PER_TASK
+        ):
+            total -= sizes[drop]
+            drop += 1
+        if drop:
+            del buf[:drop], sizes[:drop]
+        self._event_chars[task_id] = total
         for q in list(self._subs.get(task_id, [])):
             q.put_nowait(ev)
 
@@ -237,8 +256,8 @@ class _TaskStore:
         has been going for a while — a dashboard panel sending a message into a session whose run
         started before the page was loaded. Replaying the backlog there redraws turns the client
         already has from the durable transcript (the reported symptom: an answer appearing twice),
-        and a full buffer (:data:`_MAX_EVENTS_PER_TASK` × :data:`_EVENT_CLIP`) is megabytes that a
-        Lambda-mediated poll cannot carry anyway.
+        and a full buffer (up to :data:`_MAX_EVENT_CHARS_PER_TASK`) is megabytes that a
+        Lambda-mediated poll should not carry on every attach.
 
         Events older than the buffer bound are gone — a poller that falls very far behind skips
         them silently (the durable transcript lives in the session store, not here).
@@ -712,6 +731,23 @@ def _live_block(block: Any) -> Any:
     return {"text": f"[{next((k for k in _MEDIA_KEYS if k in block), 'content')}]"}
 
 
+def _live_content(content: list[Any]) -> list[Any]:
+    """A tool result's blocks as display text, :data:`_EVENT_CLIP` for the whole result, not per block."""
+    out: list[Any] = []
+    room = _EVENT_CLIP
+    for block in content:
+        live = _live_block(block)
+        text = live.get("text") if isinstance(live, dict) else None
+        if isinstance(text, str):
+            if room <= 1:
+                out.append({"text": "…"})  # one marker for every block past the budget
+                break
+            live = {"text": _clip(text, room)}
+            room -= len(live["text"])
+        out.append(live)
+    return out
+
+
 def _event_dict(ev: Any) -> dict[str, Any]:
     """Serialize a HarnessEvent for the live channel (the SSE stream and the poll event buffer).
 
@@ -733,7 +769,7 @@ def _event_dict(ev: Any) -> dict[str, Any]:
         data["input"] = _clip(inp)
     content = data.get("content")
     if isinstance(content, list):
-        data["content"] = [_live_block(b) for b in content]
+        data["content"] = _live_content(content)
     return {
         "kind": ev.kind,
         "text": ev.text,
