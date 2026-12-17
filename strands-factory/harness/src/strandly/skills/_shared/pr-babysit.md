@@ -1,18 +1,23 @@
 # PR babysitting (CI + reviews)
 
-`implement`, `port`, and `test-simplify` don't stop at "PR opened": they see it through CI and
-review without keeping a run alive. Pushing fixes to the PR's branch and replying on its threads
-are part of the original ask; any other write still needs confirmation.
+Every PR you open or push to is seen through CI and review without keeping a run alive, whatever
+the skill or the ask: a port, a rebase, a fix someone asked for, a follow-up PR. Pushing fixes to
+the PR's branch and replying on its threads are part of the original ask; any other write still
+needs confirmation.
 
 **Arm a check job, then end the turn.** Right after opening the PR, `schedule(action="create",
-name="<repo>#<n>", check=<the check below>)` (every 5 min, 3 days, 10 wake-ups by default), say
-what you're waiting on, and stop. Each wake-up is a new turn in this conversation, with its own
-8-hour budget, whatever happened in between: CI finishing, the automated review, a human comment
-days later. One check job per PR; it stays armed across your pushes and ends itself when the PR is
-merged or closed. Only the top-level agent has `schedule`: a subagent that opens a PR returns its
-URL and says it needs babysitting per this file. No `schedule` tool (a local run), or a run with no
-person behind it (a scheduled or message-started one: a check job acts as a person, never the
-team)? Fall back to a background `shell` `sleep 300` as a timer and check on wake.
+name="<repo>#<n>", check=<the check below>, max_fires=50, expires_at=<now + 14 days>)`, say what
+you're waiting on, and stop. Don't take the defaults (3 days, 10 wake-ups): every settled CI run
+and every comment from someone else can use a wake-up, so a PR with a rebase or a second review
+round runs out, and the comments after that go unanswered. Each wake-up is a new turn in this
+conversation, with its own 8-hour budget, whatever happened in between: CI finishing, the automated
+review, a human comment days later. One check job per PR; it stays armed across your pushes and
+ends itself when the PR is merged or closed. Pushing to a PR in a run that didn't open it (a rebase
+or a fix someone asked for)? Run `schedule(action="list")` first, and arm a job the same way when
+no `<repo>#<n>` job is active. Only the top-level agent has `schedule`: a subagent that opens a PR
+returns its URL and says it needs babysitting per this file. No `schedule` tool (a local run), or a
+run with no person behind it (a scheduled or message-started one: a check job acts as a person,
+never the team)? Fall back to a background `shell` `sleep 300` as a timer and check on wake.
 
 ```python
 pr = await pr_status("OWNER/REPO", NUMBER)
@@ -76,6 +81,9 @@ The sandbox may be fresh on a wake-up: re-clone your branch before editing; neve
 someone else's commits. Stop pushing after 3 fix rounds on the same failure and hand it to the
 requester.
 
-**Report once** when the head is green (policy checks aside) and every finding is fixed, disputed
-or handed back: CI status, findings fixed / disputed / open, what needs a human. Leave the check
-job armed for later feedback. No status comments on the PR beyond that report.
+**Done means no loose ends:** the head is green (policy checks aside), and every review thread and
+comment has your answer: fixed (reply with the SHA), disputed (reply with the reason), or handed to
+the requester (an @mention with the exact choice). Their answer to one you handed back is new
+activity: act on it. **Report once** when you get there: CI status, findings fixed / disputed /
+open, what needs a human. Leave the check job armed for later feedback. No status comments on the
+PR beyond that report.
