@@ -228,7 +228,7 @@ def _publisher(answer: Any = None) -> FakeGitHub:
         ("acme/tool", "abc1234", PICTURE_ARTIFACT_NAME),
         ("acme/tool", HEAD.upper(), PICTURE_ARTIFACT_NAME),
         ("acme/tool", HEAD, "../../issues/1/comments"),
-        ("acme/tool", HEAD, " PR picture"),
+        ("acme/tool", HEAD, " PR Picture"),
         ("acme/tool", HEAD, ""),
     ],
 )
@@ -258,7 +258,7 @@ def test_uploads_a_cleaned_page_tied_to_the_commit_when_it_publishes() -> None:
 
     upload = github.calls[-1]
     assert upload["method"] == "PUT"
-    assert upload["path"] == "/repos/acme/tool/pulls/7/artifacts/Strands%20PR%20picture"
+    assert upload["path"] == "/repos/acme/tool/pulls/7/artifacts/PR%20Picture"
     assert upload["api_version"] == ARTIFACT_API_VERSION
     assert upload["body"]["type"] == "embedded_html"
     assert upload["body"]["commit_oid"] == HEAD

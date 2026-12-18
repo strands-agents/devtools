@@ -31,7 +31,7 @@ Skills live in `harness/src/strandly/skills/`. The set is curated in code; an op
 
 ### PR pictures
 
-`pr-picture` starts an artist subagent and does not wait for it. The artist reads the pull request, draws one HTML page of what it changes, and publishes it as the `Strands PR picture` [pull request artifact](https://blog.github.com/changelog/2026-12-15-pull-request-artifacts-public-preview/) of the head commit. An artist that finds that artifact already on the head commit stops without drawing. You hear back only when it fails.
+`pr-picture` starts an artist subagent and does not wait for it. The artist reads the pull request, draws one HTML page of what it changes, and publishes it as the `PR Picture` [pull request artifact](https://blog.github.com/changelog/2026-12-15-pull-request-artifacts-public-preview/) of the head commit. An artist that finds that artifact already on the head commit stops without drawing. You hear back only when it fails.
 
 A repository can add its own picture rules in `.agents/skills/pr-picture/SKILL.md`, for example a second page for API changes. The artist reads that file from the PR's base branch, so a PR cannot change the rules that draw it. Pull request artifacts are in public preview: to see the tab, turn on the preview under Feature preview in your GitHub settings.
 
