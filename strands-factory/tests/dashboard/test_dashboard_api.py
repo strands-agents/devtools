@@ -560,10 +560,113 @@ def test_injected_and_summary_blocks_are_context_blocks_kept_out_of_the_text():
     ]
 
 
-def test_injected_text_is_clipped_like_a_tool_result():
-    long = "x" * (handler._TOOL_RESULT_LIMIT + 50)
+def test_injected_text_is_clipped_to_the_context_limit():
+    long = "x" * (handler._CONTEXT_LIMIT + 50)
     [block] = handler._parse_content([{"injected": {"source": "s", "text": long}}])["blocks"]
-    assert len(block["text"]) < len(long)
+    assert len(block["text"]) == handler._CONTEXT_LIMIT
+
+
+def test_typical_tool_calls_arrive_whole():
+    """A few-KB heredoc and its few-KB output are not clipped, so the portal can parse the JSON."""
+    script = "cat <<'EOF' > run.py\n" + "print('hello')\n" * 300 + "EOF"
+    output = "line of output\n" * 300
+    blocks = handler._parse_content([
+        {"toolUse": {"name": "shell", "input": {"command": script}}},
+        {"toolResult": {"status": "success", "content": [{"text": output}]}},
+    ])["blocks"]
+    assert json.loads(blocks[0]["input"]) == {"command": script}
+    assert blocks[1]["text"] == output
+
+
+def test_fit_response_clips_the_oldest_tool_blocks_past_the_budget():
+    """The worst case: every message carries several max-size tool blocks. The serialized response
+    stays under the budget, the newest message keeps its full tool call, and prose is never cut."""
+    big = {"blob": "x" * (handler._TOOL_INPUT_LIMIT - 20)}  # just under the per-block limit
+    content = [{"text": "narration"}] + [{"toolUse": {"name": "write", "input": big}}] * 4
+    messages = handler._store_messages(
+        [(str(i), {"role": "assistant", "content": content}, None) for i in range(200)]
+    )
+    detail = {"session_id": "s", "messages": messages}
+    assert len(json.dumps(detail)) > handler._RESPONSE_BUDGET  # per-block limits alone don't fit
+    handler._fit_response(detail)
+    assert len(json.dumps(detail)) <= handler._RESPONSE_BUDGET
+    oldest, newest = detail["messages"][0], detail["messages"][-1]
+    assert len(oldest["blocks"][1]["input"]) == handler._TOOL_INPUT_FALLBACK_LIMIT
+    assert len(oldest["tools"][0]["input"]) == handler._TOOL_INPUT_FALLBACK_LIMIT
+    assert json.loads(newest["blocks"][1]["input"]) == big
+    assert all(m["text"] == "narration" for m in detail["messages"])
+
+
+def test_tool_block_limits_are_the_documented_numbers():
+    """Pinned as numbers, not via the constants, so a regression to a small limit fails here."""
+    assert (handler._TOOL_INPUT_LIMIT, handler._TOOL_RESULT_LIMIT, handler._CONTEXT_LIMIT) == (16_000, 16_000, 1_500)
+    blocks = handler._parse_content([
+        {"toolUse": {"name": "write", "input": "a" * 15_999}},
+        {"toolResult": {"status": "success", "content": [{"text": "b" * 16_001}]}},
+        {"injected": {"source": "s", "text": "c" * 1_501}},
+    ])["blocks"]
+    assert blocks[0]["input"] == "a" * 15_999  # under the limit: whole
+    assert len(blocks[1]["text"]) == 16_000 and blocks[1]["text"].endswith("…")
+    assert len(blocks[2]["text"]) == 1_500
+
+
+def _big_result_messages(n: int) -> list[dict]:
+    """``n`` assistant messages, each a tool call followed by four near-max tool results."""
+    content = [{"text": "narration"}, {"toolUse": {"name": "shell", "input": {"command": "ls"}}}] + [
+        {"toolResult": {"status": "success", "content": [{"text": "r" * (handler._TOOL_RESULT_LIMIT - 20)}]}}
+    ] * 4
+    return handler._store_messages([(str(i), {"role": "assistant", "content": content}, None) for i in range(n)])
+
+
+def test_fit_response_clips_results_oldest_first_with_one_boundary():
+    detail = {"session_id": "s", "messages": _big_result_messages(150)}
+    handler._fit_response(detail)
+    assert len(json.dumps(detail, cls=handler._DecimalEncoder)) <= handler._RESPONSE_BUDGET
+    clipped = [all(len(r["text"]) <= handler._TOOL_RESULT_FALLBACK_LIMIT for r in m["tool_results"])
+               and all(len(b["text"]) <= handler._TOOL_RESULT_FALLBACK_LIMIT
+                       for b in m["blocks"] if b["kind"] == "result")
+               for m in detail["messages"]]
+    assert clipped[0] and not clipped[-1]
+    first_whole = clipped.index(False)
+    assert all(clipped[:first_whole]) and not any(clipped[first_whole:])  # every clipped one is older
+
+
+def test_session_detail_routes_keep_the_response_under_budget():
+    """Both production paths call the guard: a page (``?limit=``) and the whole transcript."""
+    content = [{"text": "narration"}] + [
+        {"toolUse": {"name": "write", "input": {"blob": "x" * (handler._TOOL_INPUT_LIMIT - 20)}}}
+    ] * 4
+    events = [{**_mem_ev("assistant", content, i, seq=f"{i:020d}-{i:06d}"), "eventId": f"e{i:04d}"}
+              for i in range(200)]
+    memory = _tx_memory(_PagedMemClient(events))
+    status, page = _session_page(FakeReader(SESSION_ROWS), memory, limit="200")
+    assert status == 200 and len(page["messages"]) == 200
+    assert len(json.dumps(page, cls=handler._DecimalEncoder)) <= handler._RESPONSE_BUDGET
+    assert len(page["messages"][0]["blocks"][1]["input"]) == handler._TOOL_INPUT_FALLBACK_LIMIT
+
+    whole = handler._store_messages([(str(i), {"role": "assistant", "content": content}, None) for i in range(200)])
+    status, body = handler.route(
+        _evt("/api/sessions/s1", params={"id": "s1"}), FakeReader(SESSION_ROWS), None, FakeMemory(messages=whole)
+    )
+    assert status == 200
+    assert len(json.dumps(body, cls=handler._DecimalEncoder)) <= handler._RESPONSE_BUDGET
+    assert len(body["messages"][0]["tools"][0]["input"]) == handler._TOOL_INPUT_FALLBACK_LIMIT
+
+
+def test_response_body_is_ascii_so_the_guard_measures_bytes():
+    """The guard counts chars; that equals the bytes sent only because the body is ASCII-escaped."""
+    assert handler._RESPONSE_BUDGET == 2_500_000
+    body = handler._body_json({"t": "界 é 🙂"})
+    assert body.isascii() and handler._json_len({"t": "界 é 🙂"}) == len(body.encode())
+
+
+def test_fit_response_leaves_a_page_under_budget_alone():
+    messages = handler._store_messages([("0", {"role": "assistant", "content": [
+        {"toolUse": {"name": "write", "input": {"blob": "x" * 10_000}}}]}, None)])
+    detail = {"messages": messages}
+    before = json.dumps(detail)
+    handler._fit_response(detail)
+    assert json.dumps(detail) == before
 
 
 def test_store_messages_drop_messages_with_neither_text_nor_tools():

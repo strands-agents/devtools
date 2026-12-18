@@ -102,8 +102,9 @@ To add a view for a tool:
    → the collapsed line. Pure functions; test them in `tools.test.ts`. `parse` returns null for
    input it can't read (still streaming, another shape, over `TOOL_PARSE_MAX`), and the row keeps the
    generic view, so a view never renders something it doesn't understand.
-   **Real input is usually clipped**: the server cuts tool inputs at 600 chars and results at 1 500
-   (see the limits table), so a long call arrives as cut-off JSON ending in `…`. Parse with
+   **Real input can be clipped**: the server cuts very long tool inputs and results, and cuts older
+   ones harder in a large transcript (see the limits table), so a call can arrive as cut-off JSON
+   ending in `…`. Parse with
    `parseToolObject`, which reads it and names the cut field, show a clipped field as far as it got
    with a note, and test with clipped input (`serverClip` in `tools.test.ts`), not only whole JSON.
 2. In `views.tsx`, write the `Detail` component (`{ call, result? }`). Use the shared pieces there:
@@ -138,7 +139,7 @@ an unbounded set; every list is a fixed page or a window of what was fetched.
 | Strandly's take / review card | `GET /api/workproducts?session_id=…&limit=20` (newest-first; handler clamps to 100) | newest draft only |
 | Chat polling | `GET /api/chat?since=<seq>` deltas | never refetches the transcript |
 | Tool rows in chat | — | collapsed preview reads ≤ 2 KB → 96 chars; expanded detail clipped at 32 KB with a size note; rows are `React.memo` |
-| Tool input/result text (server-side) | the dashboard API clips each stored tool input at **600 chars** and each result at **1 500** (`_TOOL_INPUT_LIMIT` / `_TOOL_RESULT_LIMIT` in `dashboard/api/handler.py`); the live stream clips at **2 000** (`_EVENT_CLIP` in `harness/src/strandly/serve/agentcore_app.py`). Each clip keeps the start and appends `…` | tool views read the cut JSON (`parseToolObject`) and say "… was clipped before it reached the portal"; the generic row shows the cut text as is |
+| Tool input/result text (server-side) | the dashboard API clips each stored tool input and result at **16 000 chars** (`_TOOL_INPUT_LIMIT` / `_TOOL_RESULT_LIMIT` in `dashboard/api/handler.py`); once a transcript response passes **2.5 MB**, the oldest messages' tool blocks are clipped back to **600** / **1 500** (`_fit_response`). The live stream clips at **16 000** per tool input and per tool result (`_EVENT_CLIP` in `harness/src/strandly/serve/agentcore_app.py`), but a result over about 6 000 chars usually reaches it already shortened by the SDK's context manager to a `[Truncated: …]` preview (not JSON); the stored transcript has it whole. Each clip keeps the start and appends `…` | tool views read the cut JSON (`parseToolObject`) and say "… was clipped before it reached the portal"; the generic row shows the cut text as is |
 
 No virtualization dependency: a 50–300 row window with memoized rows is fine; add one only with a
 measured need.

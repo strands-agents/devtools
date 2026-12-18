@@ -205,9 +205,16 @@ SESSION_MESSAGES_MAX_LIMIT = 200
 RUNS_DEFAULT_LIMIT = 50
 RUNS_MAX_LIMIT = 100
 _DESCRIPTION_LIMIT = 280  # clip the prompt shown as a session's description in the list view
-# The portal's tool views parse this JSON and read it when clipped (web-next components/tools).
-_TOOL_INPUT_LIMIT = 600  # clip a tool use's input JSON shown in the transcript
-_TOOL_RESULT_LIMIT = 1_500  # clip a tool result's text shown in the transcript
+# Large enough that typical tool calls arrive whole: the portal's tool views parse this JSON
+# (web-next components/tools), and read it when it is clipped.
+_TOOL_INPUT_LIMIT = 16_000
+_TOOL_RESULT_LIMIT = 16_000
+_CONTEXT_LIMIT = 1_500  # clip a context block (injected, summary, attachment lines)
+# Body budget: the HTTP API envelope re-escapes the body (up to 2x), and a Lambda response caps at 6 MB.
+_RESPONSE_BUDGET = 2_500_000
+# What _fit_response clips the oldest tool blocks back to once a response passes the budget.
+_TOOL_INPUT_FALLBACK_LIMIT = 600
+_TOOL_RESULT_FALLBACK_LIMIT = 1_500
 
 def _memory_session_id(raw: str) -> str:
     """``memory_session_id`` under the ``raw=`` keyword this module's callers use."""
@@ -863,8 +870,8 @@ def _tool_result_text(block: dict[str, Any]) -> str:
 
 
 def _context_text(block: dict[str, Any]) -> str:
-    """An ``injected`` or ``summary`` block's text, clipped to :data:`_TOOL_RESULT_LIMIT`."""
-    return _clip(block.get("text"), _TOOL_RESULT_LIMIT) or ""
+    """An ``injected`` or ``summary`` block's text, clipped to :data:`_CONTEXT_LIMIT`."""
+    return _clip(block.get("text"), _CONTEXT_LIMIT) or ""
 
 
 def _tool_use_id(block: dict[str, Any]) -> dict[str, str]:
@@ -894,12 +901,12 @@ def _parse_content(content: Any, role: str = "") -> dict[str, Any]:
         # The runtime's line of attached-file paths on a stored ask (never its first block).
         if (role == "user" and blocks and isinstance(b.get("text"), str)
                 and b["text"].startswith(ATTACHED_NOTE_PREFIX)):
-            blocks.append({"kind": "context", "source": "attachments", "text": _clip(b["text"], _TOOL_RESULT_LIMIT) or ""})
+            blocks.append({"kind": "context", "source": "attachments", "text": _clip(b["text"], _CONTEXT_LIMIT) or ""})
         # Its lines for audio attachments, and the text it sends for a message of files alone.
         elif role == "user" and isinstance(b.get("text"), str) and (
                 (blocks and b["text"].startswith(AUDIO_NOTE_PREFIXES)) or b["text"] == ATTACHMENTS_ONLY_MESSAGE):
             blocks.append({"kind": "context", "source": "audio" if blocks else "attachments",
-                           "text": _clip(b["text"], _TOOL_RESULT_LIMIT) or ""})
+                           "text": _clip(b["text"], _CONTEXT_LIMIT) or ""})
         elif "text" in b:
             blocks.append({"kind": "text", "text": str(b["text"] if b["text"] is not None else "")})
         elif isinstance(b.get("injected"), dict):
@@ -979,6 +986,54 @@ def _clip(text: Any, limit: int) -> str | None:
         return None
     s = str(text)
     return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
+def _body_json(value: Any) -> str:
+    """The response body as sent: ASCII-only JSON, so its length in chars is its length in bytes."""
+    return json.dumps(value, cls=_DecimalEncoder, ensure_ascii=True)
+
+
+def _json_len(value: Any) -> int:
+    """Bytes ``value`` takes in the response body (see :func:`_body_json`)."""
+    return len(_body_json(value))
+
+
+def _clip_tool_blocks(message: dict[str, Any]) -> None:
+    """Clip ``message``'s tool inputs and results, in place, to the fallback limits."""
+    for b in message.get("blocks") or []:
+        if b.get("kind") == "tool":
+            b["input"] = _clip(b["input"], _TOOL_INPUT_FALLBACK_LIMIT) or ""
+        elif b.get("kind") == "result":
+            b["text"] = _clip(b["text"], _TOOL_RESULT_FALLBACK_LIMIT) or ""
+    for t in message.get("tools") or []:
+        t["input"] = _clip(t["input"], _TOOL_INPUT_FALLBACK_LIMIT) or ""
+    for r in message.get("tool_results") or []:
+        r["text"] = _clip(r["text"], _TOOL_RESULT_FALLBACK_LIMIT) or ""
+
+
+def _fit_response(detail: dict[str, Any]) -> None:
+    """Keep a transcript response under :data:`_RESPONSE_BUDGET` by clipping tool blocks harder.
+
+    While the serialized ``detail`` is over budget, the oldest message's tool blocks are clipped
+    back to the fallback limits, so the newest messages (the ones a reader is looking at) keep
+    their full tool calls. This is best effort: prose is never cut, and tool blocks stop at the
+    fallback limits, so a long enough transcript can stay over budget (as on the old limits).
+    """
+    messages = detail.get("messages") or []
+    sizes = [_json_len(m) for m in messages]
+    # + the `"messages": [...]` key, brackets and the ", " between items and fields.
+    overhead = len('"messages": [], ') + 2 * len(messages)
+    total = _json_len({k: v for k, v in detail.items() if k != "messages"}) + sum(sizes) + overhead
+    clipped = 0
+    for i, message in enumerate(messages):
+        if total <= _RESPONSE_BUDGET:
+            break
+        _clip_tool_blocks(message)
+        new_size = _json_len(message)
+        total += new_size - sizes[i]
+        clipped += new_size != sizes[i]
+    if clipped:
+        logger.info("transcript response over budget: clipped tool blocks in %d messages", clipped)
 
 
 def _sessions(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1150,6 +1205,7 @@ def _paginated_session_detail(
         {k: v for k, v in turn.items() if k not in ("prompt", "result", "error")}
         for turn in detail["turns"]
     ]
+    _fit_response(detail)
     return 200, detail
 
 
@@ -1656,6 +1712,7 @@ def route(
             detail["source"] = "memory"
     if detail["runs"] or detail.get("messages"):
         detail["title"] = _read_title(titles, sid)
+        _fit_response(detail)
         return 200, detail
     return 404, {"error": "session not found", "session_id": sid}
 
@@ -1865,5 +1922,5 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
             "content-type": "application/json",
             "cache-control": "no-store",
         },
-        "body": json.dumps(body, cls=_DecimalEncoder),
+        "body": _body_json(body),  # the same encoding _fit_response measures
     }

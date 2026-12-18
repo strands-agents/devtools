@@ -220,7 +220,7 @@ const CRATE = `${REPO}/harness-rs/strands-harness`;
 const shellIn = (command: string, extra: Record<string, unknown> = {}) => JSON.stringify({ command, ...extra });
 const shellOut = (output: string, exit_code = 0, error = "") => JSON.stringify({ output, error, exit_code });
 const lines = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join("\n") + "\n";
-// The dashboard API's clips (`_TOOL_INPUT_LIMIT`, `_TOOL_RESULT_LIMIT` in dashboard/api/handler.py) and how it clips.
+// The dashboard API's clips for older tool blocks in a large transcript (`_TOOL_*_FALLBACK_LIMIT`), and how it clips.
 const INPUT_CLIP = 600;
 const RESULT_CLIP = 1_500;
 const serverClip = (limit: number, text: string) => (text.length <= limit ? text : text.slice(0, limit - 1) + "…");
