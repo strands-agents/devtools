@@ -219,10 +219,10 @@ def make_review_rules_tool(config: Config) -> Any:
             return _result(
                 "error", "Could not search the review rules right now; review without them."
             )
-        unfiltered, by_module = (
-            found[: len(REVIEW_KINDS)],
-            found[len(REVIEW_KINDS) :] or [None, None],
-        )
+        unfiltered = found[: len(REVIEW_KINDS)]
+        by_module: list[list[dict[str, Any]] | None] = [*found[len(REVIEW_KINDS) :]]
+        if not label:
+            by_module = [None] * len(REVIEW_KINDS)
         merged = dict(zip(REVIEW_KINDS, map(merge, unfiltered, by_module), strict=True))
 
         sections = [
