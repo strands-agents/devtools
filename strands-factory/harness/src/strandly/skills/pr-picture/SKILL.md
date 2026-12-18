@@ -22,7 +22,7 @@ own work at once. The artist draws the page and publishes it itself.
 3. Go on with the rest of the request. Do not wait for the artist, and do not poll it.
 
 For a schedule that asks for pictures of many PRs, start one artist for each open PR that is not a
-draft. An artist stops at once when its PR already has a `Strands PR picture` for the head commit.
+draft. An artist stops at once when its PR already has a `PR Picture` for the head commit.
 
 ## When the artist reports
 
