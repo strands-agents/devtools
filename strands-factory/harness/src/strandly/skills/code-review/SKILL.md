@@ -94,10 +94,7 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
   change, paraphrased. Keep it in mind as ideas about where to look. Expect a few useful hits per
   call, and treat "Nothing in the memory looks related" as a signal to move on. A good match never
   proves the memory covers everything.
-- **Raise a point only when this PR's own code shows it** at `file:line`, so the finding would
-  stand without the rule; then cite the rule as context ("maintainers have asked for X"). A rule
-  never raises a finding's tier or stands in for its evidence, and one that only might apply stays
-  out of the review or becomes a question.
+- **Soft signals:** a rule never blocks or raises a finding on its own; only the PR's code does.
 - **Check a rule against today's code before citing it.** Rules can be stale: when two disagree,
   the newer (`from=`) wins, and the current code or `AGENTS.md` beats both.
 - **Waivers** (`[WAIVER]`): drop a style, scope or nit finding one covers. Drop a correctness or
