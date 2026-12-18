@@ -205,7 +205,8 @@ SESSION_MESSAGES_MAX_LIMIT = 200
 RUNS_DEFAULT_LIMIT = 50
 RUNS_MAX_LIMIT = 100
 _DESCRIPTION_LIMIT = 280  # clip the prompt shown as a session's description in the list view
-# Large enough that typical tool calls arrive whole: the portal's tool views parse this JSON.
+# Large enough that typical tool calls arrive whole: the portal's tool views parse this JSON
+# (web-next components/tools), and read it when it is clipped.
 _TOOL_INPUT_LIMIT = 16_000
 _TOOL_RESULT_LIMIT = 16_000
 _CONTEXT_LIMIT = 1_500  # clip a context block (injected, summary, attachment lines)

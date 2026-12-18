@@ -99,8 +99,12 @@ export function highlightLines(code: string, language: string): Token[][] | null
  * null when the whole file stays plain. Old-side tokens go to `del` lines, new-side to `ctx` + `add`.
  */
 export function tokenizeDiff(lines: DiffLine[], path: string | undefined): (Token[] | null)[] | null {
-  const lang = path ? languageForPath(path) : null;
-  if (!lang || lines.some((l) => l.type !== "hunk" && l.text.length > MAX_LINE_CHARS)) return null;
+  return tokenizeLines(lines, path ? languageForPath(path) : null);
+}
+
+/** `tokenizeDiff` for a grammar named directly (e.g. "bash" for a shell command, which has no path). */
+export function tokenizeLines(lines: DiffLine[], lang: string | null): (Token[] | null)[] | null {
+  if (!lang || !lowlight.registered(lang) || lines.some((l) => l.type !== "hunk" && l.text.length > MAX_LINE_CHARS)) return null;
   const oldIdx: number[] = [];
   const newIdx: number[] = [];
   lines.forEach((l, i) => {
@@ -108,7 +112,8 @@ export function tokenizeDiff(lines: DiffLine[], path: string | undefined): (Toke
     if (l.type === "ctx" || l.type === "add") newIdx.push(i);
   });
   const side = (idx: number[]) => (idx.length ? highlightLines(idx.map((i) => lines[i].text).join("\n"), lang) : null);
-  const oldT = side(oldIdx);
+  // The old side only colors `del` lines, so skip it when there are none (plain code, a pure add).
+  const oldT = lines.some((l) => l.type === "del") ? side(oldIdx) : null;
   const newT = side(newIdx);
   if (!oldT && !newT) return null;
   const out: (Token[] | null)[] = lines.map(() => null);

@@ -243,6 +243,7 @@ Set these in the profile's `context` or pass them with `-c key=value`.
 |---|---|---|
 | `with_kb` | `false` | Keeps the retired Bedrock knowledge base in the Backend stack. A deployment that already has it sets `true` so its data survives |
 | `ci_bedrock_role` | `false` | Attaches a Bedrock execution role to the Code Interpreter. The agent does not use the Code Interpreter. A deployment that already has the role sets `true` to keep it |
+| `with_pr_review_memory` | `false` | Creates the PR review memory: a second AgentCore Memory that `pr-review-extractor` fills with review rules from repositories' past PR reviews, one namespace per repository (stack output `PrReviewMemoryId`). See [pr-review-extractor](../pr-review-extractor/README.md) |
 | `monitoring_enabled` | `true` | Creates the Monitoring stack's alarms |
 | `audit_enabled` | `true` | Creates the GitHub write-audit job; needs the config secret |
 | `schedules_enabled` | `true` | Enables scheduled jobs and session messages; cancelling a session works either way |

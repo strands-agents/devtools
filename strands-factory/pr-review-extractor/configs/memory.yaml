@@ -1,0 +1,13 @@
+# The shared PR review memory: every repository config points here (`memory: memory.yaml`) and
+# ingests under its own namespaces, /review-knowledge/repo:<owner>/<repo>/. The Strandly CDK app
+# creates it (-c with_pr_review_memory=true) from memory.json; after changing anything here, run
+#   uv run pr-review-extractor memory-spec -c configs/memory.yaml -o configs/memory.json
+memory_name: strands_review_memory  # used by setup-memory outside Strandly; CDK names it per deployment
+region: us-west-2
+strategy_mode: custom
+memory_execution_role_arn: null
+# Every language across the repositories ingested here (at most 5).
+repo_languages:
+  - python
+  - typescript
+  - rust

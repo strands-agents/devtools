@@ -87,6 +87,31 @@ Feature modules own their GitHub queries (`features/<area>/data.ts` on `client.g
   (≤ 5 min) like any file, and a message may carry only attachments. The agent hears it if its
   model accepts audio; otherwise the runtime gives it an Amazon Transcribe transcript.
 
+## Tool views
+
+A tool call in the chat is a one-line row (`name · preview · ✓`) that expands into its detail. By
+default the preview is the input JSON as `key: value` pairs and the detail is the raw input and
+result. A tool with a **view** in `src/components/tools/registry.ts` gets its own preview and detail
+instead: `shell` shows the directory of a leading `cd … &&` and the command as highlighted shell
+with real newlines, plus the decoded output and exit code; `read` shows the file with its real line
+numbers and colors; `edit` shows `old_str` → `new_str` as a diff; `write` shows the file written.
+
+To add a view for a tool:
+
+1. In `src/components/tools/<tool>.ts`, write `parse(input)` → the call's shape, and `preview(call)`
+   → the collapsed line. Pure functions; test them in `tools.test.ts`. `parse` returns null for
+   input it can't read (still streaming, another shape, over `TOOL_PARSE_MAX`), and the row keeps the
+   generic view, so a view never renders something it doesn't understand.
+   **Real input can be clipped**: the server cuts very long tool inputs and results, and cuts older
+   ones harder in a large transcript (see the limits table), so a call can arrive as cut-off JSON
+   ending in `…`. Parse with
+   `parseToolObject`, which reads it and names the cut field, show a clipped field as far as it got
+   with a note, and test with clipped input (`serverClip` in `tools.test.ts`), not only whole JSON.
+2. In `views.tsx`, write the `Detail` component (`{ call, result? }`). Use the shared pieces there:
+   `PathRow`, `CodeLines` (syntax colors, line numbers, +/- marks) and `ResultBlock`.
+3. Register it in `TOOL_VIEWS`: `my_tool: defineToolView({ parse, preview, Detail })`.
+4. Add a call to the bulky mock run in `src/api/mock.ts` (`BULKY_TURN`) so `npm run dev` shows it.
+
 ## Strandly context (`invocationContext.userContext`)
 
 Settings → **Strandly context** is free text (≤ 1500 chars, `src/lib/userContext.ts`) stored in
@@ -114,6 +139,7 @@ an unbounded set; every list is a fixed page or a window of what was fetched.
 | Strandly's take / review card | `GET /api/workproducts?session_id=…&limit=20` (newest-first; handler clamps to 100) | newest draft only |
 | Chat polling | `GET /api/chat?since=<seq>` deltas | never refetches the transcript |
 | Tool rows in chat | — | collapsed preview reads ≤ 2 KB → 96 chars; expanded detail clipped at 32 KB with a size note; rows are `React.memo` |
+| Tool input/result text (server-side) | the dashboard API clips each stored tool input and result at **16 000 chars** (`_TOOL_INPUT_LIMIT` / `_TOOL_RESULT_LIMIT` in `dashboard/api/handler.py`); once a transcript response passes **2.5 MB**, the oldest messages' tool blocks are clipped back to **600** / **1 500** (`_fit_response`). The live stream clips at **16 000** per tool input and per tool result (`_EVENT_CLIP` in `harness/src/strandly/serve/agentcore_app.py`). Each clip keeps the start and appends `…` | tool views read the cut JSON (`parseToolObject`) and say "… was clipped before it reached the portal"; the generic row shows the cut text as is |
 
 No virtualization dependency: a 50–300 row window with memoized rows is fine; add one only with a
 measured need.
@@ -183,7 +209,9 @@ CDK: `dataSource`, `apiBase`, Cognito fields) overrides the build-time env
 
 In `mock`, `MockApi` (`src/api/mock.ts`, fixtures in `fixtures.ts`) serves canned sessions, a
 130-message paginated transcript for the fixture sessions, and a streamed canned reply to any chat
-message — so the Strandly tab, windowing and "Load older" all work with no backend. Schedules are
+message — so the Strandly tab, windowing and "Load older" all work with no backend. Mock tool calls
+are mostly whole, unlike live ones (the API clips them; see the limits table); the newest turn's
+long run (`BULKY_TURN`) clips one input and one result the way the API does. Schedules are
 kept in memory. Preview supports daily/weekly presets, rates and one-shots in the job's IANA timezone,
 including DST transitions; the live API validates the full Scheduler expression syntax. Completed
 one-shots stay completed after edits, even when given a future time: save, then explicitly Resume.

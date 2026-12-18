@@ -49,12 +49,14 @@ def test_custom_memory_payload_matches_botocore_schema() -> None:
     assert not any("weight" in k for k in by_key)
     assert "source_prs" in by_key
 
-    # Both consolidation prompts must guard against grab-bag merges and share the PR_DATE/senior tie-breaker
+    # Both consolidation prompts replace AgentCore's instructions, so they must define its three
+    # operations, forbid umbrella merges, and let the later (newer) record win a contradiction
     for strat in strategies:
         conf = strat["configuration"]
         override = conf.get("semanticOverride") or conf.get("userPreferenceOverride")
         cons_prompt = override["consolidation"]["appendToPrompt"]
-        assert "umbrella/grab-bag" in cons_prompt and "PR_DATE" in cons_prompt and "senior" in cons_prompt
+        assert all(op in cons_prompt for op in ("AddMemory", "UpdateMemory", "SkipMemory"))
+        assert "umbrella" in cons_prompt and "new" in cons_prompt and "wins" in cons_prompt
     assert "extract ZERO preferences" in conf["userPreferenceOverride"]["extraction"]["appendToPrompt"]
 
 
@@ -81,8 +83,16 @@ def test_payload_requires_role_for_custom_and_at_least_one_strategy() -> None:
 def test_preset_yaml_configs_load_cleanly() -> None:
     harness_cfg = load_config(Path(__file__).resolve().parent.parent / "configs" / "harness-sdk.yaml")
     assert harness_cfg.repo == "strands-agents/harness-SDK"
-    assert harness_cfg.memory.memory_name == "strands_harness_sdk_pr_reviews"
-    assert harness_cfg.resolved_actor_id() == "repo:strands-agents/harness-SDK"
+    assert harness_cfg.memory.memory_name == "strands_review_memory"
+    assert "harness-SDK" in harness_cfg.ingestion.domain_context
+    # Lowercase: GitHub names are case-insensitive, so any spelling finds the same namespaces
+    assert harness_cfg.resolved_actor_id() == "repo:strands-agents/harness-sdk"
+
+
+def test_repo_languages_fit_one_record() -> None:
+    # General rules are tagged with every language, and a record holds at most 5
+    with pytest.raises(ValueError):
+        AgentCoreMemoryConfig(repo_languages=["python", "typescript", "rust", "go", "java", "kotlin"])
 
 
 def test_iam_policy_builder_includes_inference_profile_and_foundation_model() -> None:
@@ -99,3 +109,47 @@ def test_sanitize_memory_name_produces_valid_identifier() -> None:
     assert len(name) <= 48
     # Validate via pydantic field validator
     AgentCoreMemoryConfig(memory_name=name)
+
+
+_CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+
+
+def test_checked_in_memory_spec_matches_config() -> None:
+    # The Strandly CDK app creates the memory from this file, so it must match memory.yaml and the
+    # prompts. Regenerate: pr-review-extractor memory-spec -c configs/memory.yaml -o configs/memory.json
+    import json
+
+    from pr_review_extractor.config import load_memory_config
+    from pr_review_extractor.memory_config import build_memory_spec
+
+    expected = build_memory_spec(load_memory_config(_CONFIGS / "memory.yaml"))
+    assert json.loads((_CONFIGS / "memory.json").read_text()) == expected
+
+
+@pytest.mark.parametrize("repo_config", sorted(p for p in _CONFIGS.glob("*.yaml") if p.name != "memory.yaml"), ids=lambda p: p.name)
+def test_every_repo_ingests_into_the_shared_memory(repo_config: Path) -> None:
+    from pr_review_extractor.config import load_memory_config
+
+    assert load_config(repo_config).memory == load_memory_config(_CONFIGS / "memory.yaml")
+
+
+def test_setup_memory_creates_the_same_shape_as_the_spec() -> None:
+    # setup-memory (outside Strandly) and the CDK stack must build identical memories.
+    from pr_review_extractor.memory_config import build_memory_spec
+
+    cfg = load_config(_CONFIGS / "harness-sdk.yaml").memory.model_copy(
+        update={"memory_execution_role_arn": "arn:aws:iam::123456789012:role/ReviewMemoryRole"}
+    )
+    payload = build_create_memory_payload(cfg)
+    assert {k: payload[k] for k in build_memory_spec(cfg)} == build_memory_spec(cfg)
+
+
+def test_memory_spec_is_a_valid_create_memory_payload() -> None:
+    from pr_review_extractor.memory_config import build_memory_spec
+
+    cfg = load_config(Path(__file__).resolve().parents[1] / "configs" / "harness-sdk.yaml").memory
+    _validate_create_memory_params({
+        "name": "strandly_prod_review_memory",
+        "memoryExecutionRoleArn": "arn:aws:iam::123456789012:role/ReviewMemoryRole",
+        **build_memory_spec(cfg),
+    })

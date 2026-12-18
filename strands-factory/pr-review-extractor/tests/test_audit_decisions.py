@@ -78,7 +78,7 @@ def _cfg() -> ExtractorConfig:
     return ExtractorConfig(
         repo="strands-agents/harness-SDK",
         trust={"senior_engineers": ["senior-dev", "author-dev"], "exclude_users": ["review-ai"]},
-        memory={"module_path_roots": HARNESS_ROOTS},
+        ingestion={"module_path_roots": HARNESS_ROOTS},
     )
 
 

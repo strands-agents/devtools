@@ -226,12 +226,14 @@
 }
 .toolChevron {
   flex: 0 0 auto;
-  margin-top: 2px;
+  /* centers the 14px icon on the row's first text line (12px × 1.45), measured against the glyphs */
+  margin-top: 1px;
   opacity: 0.6;
 }
 .toolName {
-  flex: 0 1 auto;
-  /* a long MCP tool name must not push the row past 360px — the preview yields first, then this */
+  /* never shrinks for the preview (`shell` must not become `she…`); a long MCP tool name is capped
+     at 60% so it can't push the row past 360px */
+  flex: 0 0 auto;
   max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -314,6 +316,7 @@
   overflow-wrap: anywhere;
   color: var(--mantine-color-text);
 }
+
 .sub {
   display: flex;
   flex-direction: column;
