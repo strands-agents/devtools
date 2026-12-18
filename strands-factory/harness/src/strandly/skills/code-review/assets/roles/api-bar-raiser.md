@@ -1,5 +1,5 @@
 ---
-allowed-tools: shell read web_fetch use_github
+allowed-tools: shell read web_fetch use_github search_review_rules
 ---
 
 # Role: API Design Bar Raiser

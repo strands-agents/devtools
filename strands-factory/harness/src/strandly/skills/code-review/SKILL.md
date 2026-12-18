@@ -36,14 +36,18 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
    link + acceptance criteria), and the changed-file list. Paths, not contents: they read the
    sandbox. Use the same pinned revisions throughout; if the head changes, revalidate the affected
    evidence. Pass the role as `agent_type`; it sets the tool scope, so don't pass `tools`.
+   With `search_review_rules`, tell each pass the repository (`owner/repo`) and to search its
+   rules for 2-3 distinct concerns the change raises and for each draft finding.
    If `subagent` is broken, run the pass yourself after reading its role file
    (`skills/code-review/assets/roles/<role>.md`) and say so.
 
 3. **Dedupe and tier (you, inline).** Merge findings that share a root cause. Drop anything without
    `file:line` + quoted evidence, anything linter-owned, restatements, and speculative hardening.
    Re-check the line numbers and spot-check the riskiest claims against the code — a finding that
-   doesn't hold is dropped, not softened. Then, per finding, ask **would a user actually hit
-   this?** Trace it from the public surface (`Agent`, documented config, an exported API) to the
+   doesn't hold is dropped, not softened. With `search_review_rules`, search each survivor: a
+   finding a `[WAIVER]` covers is dropped (a correctness or safety one only if the waiver names
+   the same code), and a review rule never raises a finding's tier or stands in for its evidence. Then,
+   per finding, ask **would a user actually hit this?** Trace it from the public surface (`Agent`, documented config, an exported API) to the
    failing line with input a real caller would produce. If the only route is a direct call into an
    internal layer, input the public surface can't produce, or a request the upstream API rejects on
    its own, it is unreachable: ⚪ at most, usually just dropped. Unreachable does not demote a 🔴

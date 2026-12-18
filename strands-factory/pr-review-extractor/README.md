@@ -32,6 +32,8 @@ Filter keys: `module` (absent = general rule), `review_tag` (e.g. `api-bar-raise
 
 ## Querying from a review agent
 
+Strandly's agent queries it with its `search_review_rules` tool (the code-review roles say when).
+
 Per touched module, query `standards` with `module = <m>`; once more with `module NOT_EXISTS` for general rules; add `review_tag = api-bar-raiser` for API changes; check drafts against `preferences` with `enforcement = review_waiver`. Take the top 5 per query with **no `min_score` floor** (scores barely separate useful from noise).
 
 ## Usage
