@@ -258,20 +258,11 @@ def test_nothing_back(plane):
     assert _text(_call(repository=_REPO, query="q")) == f"No review rules for {_REPO} came back."
 
 
-def test_one_failed_kind_still_returns_the_other(plane):
+def test_any_failed_search_is_an_error_result_not_an_exception(plane):
     plane.answers = {("standards", False): [_STANDARD], ("preferences", False): RuntimeError("AccessDenied")}
     result = _call(repository=_REPO, query="q")
-    assert result["status"] == "success"
-    assert "Note: Some preferences searches failed; those rules may be missing." in _text(result)
-    assert "Standards:\n1. [RULE] Map provider" in _text(result)
-
-
-def test_a_failure_is_not_reported_as_no_rules(plane):
-    plane.answers = {("preferences", False): RuntimeError("AccessDenied")}
-    assert _text(_call(repository=_REPO, query="q")) == (
-        f"No review rules for {_REPO} came back. Some preferences searches failed; those rules may "
-        "be missing."
-    )
+    assert result["status"] == "error"
+    assert "without them" in _text(result)
 
 
 def test_every_search_failing_is_an_error_result_not_an_exception(plane):
@@ -313,18 +304,23 @@ def test_the_description_names_the_ingested_repositories():
     assert "{repositories}" not in description
 
 
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"repository": "not-a-repo", "query": "q"},
-        {"repository": "o/r/extra", "query": "q"},
-        {"repository": _REPO, "query": "   "},
-        {"repository": _REPO, "query": "q", "module": "__"},
-    ],
-)
-def test_bad_input_is_an_error_without_a_call(plane, kwargs):
-    assert _call(**kwargs)["status"] == "error"
+@pytest.mark.parametrize("repository", ["not-a-repo", "o/r/extra", "strands-agents/other"])
+def test_any_other_repository_gets_no_call(plane, repository):
+    result = _call(repository=repository, query="q")
+    assert result["status"] == "success"
+    assert "only strands-agents/harness-SDK has them" in _text(result)
     assert plane.calls == []
+
+
+def test_an_empty_query_is_an_error_without_a_call(plane):
+    assert _call(repository=_REPO, query="   ")["status"] == "error"
+    assert plane.calls == []
+
+
+def test_a_module_with_no_letters_is_ignored(plane):
+    _call(repository=_REPO, query="q", module="__")
+    assert len(plane.calls) == 2
+    assert all("metadataFilters" not in c["searchCriteria"] for c in plane.calls)
 
 
 def test_render_skips_empty_records_and_numbers_the_rest():
