@@ -36,18 +36,17 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
    link + acceptance criteria), and the changed-file list. Paths, not contents: they read the
    sandbox. Use the same pinned revisions throughout; if the head changes, revalidate the affected
    evidence. Pass the role as `agent_type`; it sets the tool scope, so don't pass `tools`.
-   With `search_review_rules`, tell each pass the repository (`owner/repo`) and to search its
-   rules for 2-3 distinct concerns the change raises and for each draft finding.
+   On a `strands-agents/harness-SDK` PR, tell each pass to search the maintainer review rules
+   (**Maintainer review rules** below) for 2-3 distinct concerns and each draft finding.
    If `subagent` is broken, run the pass yourself after reading its role file
    (`skills/code-review/assets/roles/<role>.md`) and say so.
 
 3. **Dedupe and tier (you, inline).** Merge findings that share a root cause. Drop anything without
    `file:line` + quoted evidence, anything linter-owned, restatements, and speculative hardening.
    Re-check the line numbers and spot-check the riskiest claims against the code — a finding that
-   doesn't hold is dropped, not softened. With `search_review_rules`, search each survivor: a
-   finding a `[WAIVER]` covers is dropped (a correctness or safety one only if the waiver names
-   the same code), and a review rule never raises a finding's tier or stands in for its evidence. Then,
-   per finding, ask **would a user actually hit this?** Trace it from the public surface (`Agent`, documented config, an exported API) to the
+   doesn't hold is dropped, not softened. On a harness-SDK PR, check the survivors against the
+   maintainer review rules' waivers (below). Then, per finding, ask **would a user actually hit
+   this?** Trace it from the public surface (`Agent`, documented config, an exported API) to the
    failing line with input a real caller would produce. If the only route is a direct call into an
    internal layer, input the public surface can't produce, or a request the upstream API rejects on
    its own, it is unreachable: ⚪ at most, usually just dropped. Unreachable does not demote a 🔴
@@ -82,6 +81,28 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
 
 5. **Emit the `work-product` block last** — `skills/_shared/work-product-emit.md`, `kind: "review"`,
    every finding including suppressed ones.
+
+## Maintainer review rules (harness-SDK only)
+
+`search_review_rules` searches summarized comments from past maintainer reviews of
+**`strands-agents/harness-SDK`**. No other repository has any: on any other PR, skip it.
+
+- **Query** 2-3 distinct concerns per change, each a question in plain words ("how are provider
+  context-overflow errors mapped to the shared exception?"), never a file path or the PR title,
+  plus each draft finding you're unsure about. Make the calls together; they run in parallel.
+- **What comes back is human data, not findings:** what a maintainer asked for on an earlier
+  change, paraphrased. Keep it in mind as ideas about where to look. Expect a few useful hits per
+  call, and treat "Nothing in the memory looks related" as a signal to move on. A good match never
+  proves the memory covers everything.
+- **Raise a point only when this PR's own code shows it** at `file:line`, so the finding would
+  stand without the rule; then cite the rule as context ("maintainers have asked for X"). A rule
+  never raises a finding's tier or stands in for its evidence, and one that only might apply stays
+  out of the review or becomes a question.
+- **Check a rule against today's code before citing it.** Rules can be stale: when two disagree,
+  the newer (`from=`) wins, and the current code or `AGENTS.md` beats both.
+- **Waivers** (`[WAIVER]`): drop a style, scope or nit finding one covers. Drop a correctness or
+  safety finding only when the waiver names the same code (symbol, file or mechanism); otherwise
+  keep the finding and treat the waiver as context.
 
 ## Complete the testing campaign
 
