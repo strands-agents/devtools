@@ -300,7 +300,7 @@ def test_the_ingested_list_is_the_extractors_repo_configs():
 def test_the_description_names_the_ingested_repositories():
     tool = make_review_rules_tool(Config(values=_CFG))
     description = tool.tool_spec["description"]
-    assert "Only these repositories have rules: strands-agents/harness-SDK." in description
+    assert "Only these repositories have any: strands-agents/harness-SDK." in description
     assert "{repositories}" not in description
 
 
@@ -376,7 +376,7 @@ def test_each_search_is_logged_for_spot_checks(plane, caplog):
 
 def test_the_description_lets_a_waiver_drop_a_correctness_finding_only_on_the_same_code():
     description = make_review_rules_tool(Config(values=_CFG)).tool_spec["description"]
-    assert "dropped only when the waiver names the same code" in " ".join(description.split())
+    assert "a correctness or safety finding only when it names the same code" in " ".join(description.split())
 
 
 def test_a_context_the_preference_already_states_is_not_repeated():

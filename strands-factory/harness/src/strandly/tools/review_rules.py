@@ -130,60 +130,34 @@ def make_review_rules_tool(config: Config) -> Any:
     async def search_review_rules(
         repository: str, query: str, module: str | None = None
     ) -> dict[str, Any]:
-        """Search a repository's review rules: what its maintainers repeatedly asked for in past PR reviews.
+        """Search past maintainer review comments for a repository.
 
-        Only these repositories have rules: {repositories}. For any other, review without them.
+        Only these repositories have any: {repositories}.
 
-        One search is not enough: a single concern finds the relevant rule about as often as the
-        PR title, and several distinct ones find it far more often. Turn the change into 2-3
-        specific, different concerns, each one question in plain words (e.g. "how are
-        llama.cpp errors such as context overflow mapped to the SDK's shared exception types?"),
-        and search each; never a file path or the PR title alone. Make those calls together in one
-        turn, one concern per call: they run in parallel. Then search again for each draft finding
-        you are unsure about. Each call returns 5 standards and 5 preferences. Pass ``module``
-        (the first folder under the package's source root, e.g. ``event_loop`` for
-        ``strands-py/src/strands/event_loop/x.py``) to give that module's rules 2 of the 5 slots;
-        nothing is filtered out.
+        Each result is a maintainer's comment from an earlier PR review, summarized and merged with
+        similar ones. Treat results as soft signals: a rule never blocks or raises a finding on its
+        own; only the PR's code does.
 
-        Reading the results: these are ideas to keep in mind, not findings.
-        - Each rule is a human data point: what a maintainer of this repository asked for in a real
-          past PR review, summarized by a model and merged with similar comments (``trust_tier``
-          is how established that reviewer is: ``senior``, ``high_volume`` or ``team``). It is
-          their judgement on an earlier change, in a paraphrase, not their words about this one.
-        - A rule tells you what this repository's maintainers have cared about. It shows you where
-          to look; it never proves anything about this change. Raise a point in the review only
-          when the PR's own code clearly shows it, at ``file:line``, so the finding would stand
-          without the rule; then the rule is supporting context ("maintainers have asked for X").
-          Its severity comes from the change, never from the rule's metadata. A rule that only
-          might apply stays out of the review, or at most becomes a question to the author.
-        - 5 rules always come back, related or not. Scores of about 0.55 and up are usually on
-          topic; 0.43-0.5 is a mix, so judge each rule. If even the best is below 0.43, nothing in
-          the memory looks related to this concern (the result says so). A higher score does not
-          mean the relevant rule was found: no search proves coverage. Expect a few useful rules
-          per call, not ten.
-        - ``[RULE]``: an invariant, contract or pitfall the maintainers hold.
-        - ``[PREFER]``: a style or process taste. Never blocking.
-        - ``[WAIVER]``: something the maintainers asked reviewers not to flag. It covers only what
-          its "Applies to" names (often one provider, file or PR). Many record code that looks
-          like a bug but is intentional (an apparent race, a falsy check, a re-run). A style, scope
-          or nit finding it covers is dropped. A correctness or safety finding is dropped only
-          when the waiver names the same code (symbol, file or mechanism) the finding is about;
-          otherwise keep the finding and treat the waiver as context. A waiver and a rule on the
-          same topic can both apply: weigh both.
-        - Rules can be stale or disagree with each other, and a stale one can rank first. Before
-          you cite a rule, check that today's code still follows it (``rg`` for the pattern it
-          names). ``from=`` is the date of the review the rule came from: when two disagree, the
-          newer one wins, and the current code or the repository's AGENTS.md beats both. Example:
-          a 2025 rule says never to match provider error message text, while a 2026 rule and
-          today's code match verified messages.
-        - The same rule can appear under standards and preferences; count it once. PR numbers in a
-          rule's text may be from the older sdk-python repository, and the symbols it names may
-          have moved: they are examples, not current facts.
+        Search 2-3 distinct concerns about the change, one per call, in parallel, each phrased as a
+        question ("how are provider context-overflow errors mapped to the shared exception?").
+        File paths and PR titles make poor queries. Pass ``module`` (the first folder under the
+        package's source root, e.g. ``event_loop``) to reserve 2 of the 5 slots for its rules.
+
+        Each call returns 5 standards and 5 preferences, with a score and the date of the source
+        review:
+        - Expect a few useful hits; judge each. Below 0.43 nothing related came back, and the
+          result says so. A good match doesn't mean nothing was missed.
+        - ``[RULE]`` is an invariant or pitfall, ``[PREFER]`` a taste, ``[WAIVER]`` something
+          not to flag.
+        - A waiver drops a style or nit finding it covers, but a correctness or safety finding only
+          when it names the same code.
+        - Rules go stale. Check one against today's code before citing it; when two disagree, the
+          newer one wins.
 
         Args:
-            repository: ``owner/repo``, one of the repositories above.
-            query: One specific reviewer concern, as a question in plain words.
-            module: Optional: the module the change touches, to reserve slots for its rules.
+            repository: ``owner/repo``.
+            query: One concern, as a question.
+            module: Optional: the module the change touches.
         """
         repository = ingested.get(repository.strip().strip("/").lower(), repository)
         if repository not in INGESTED_REPOSITORIES:
