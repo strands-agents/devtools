@@ -36,8 +36,8 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
    link + acceptance criteria), and the changed-file list. Paths, not contents: they read the
    sandbox. Use the same pinned revisions throughout; if the head changes, revalidate the affected
    evidence. Pass the role as `agent_type`; it sets the tool scope, so don't pass `tools`.
-   On a `strands-agents/harness-SDK` PR, tell each pass to search the maintainer review rules
-   (**Maintainer review rules** below) for 2-3 distinct concerns and each draft finding.
+   On a `strands-agents/harness-SDK` PR, tell each pass to use `search_review_rules`
+   (**Maintainer review rules** below).
    If `subagent` is broken, run the pass yourself after reading its role file
    (`skills/code-review/assets/roles/<role>.md`) and say so.
 
@@ -84,22 +84,10 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
 
 ## Maintainer review rules (harness-SDK only)
 
-`search_review_rules` searches summarized comments from past maintainer reviews of
-**`strands-agents/harness-SDK`**. No other repository has any: on any other PR, skip it.
-
-- **Query** 2-3 distinct concerns per change, each a question in plain words ("how are provider
-  context-overflow errors mapped to the shared exception?"), never a file path or the PR title,
-  plus each draft finding you're unsure about. Make the calls together; they run in parallel.
-- **What comes back is human data, not findings:** what a maintainer asked for on an earlier
-  change, paraphrased. Keep it in mind as ideas about where to look. Expect a few useful hits per
-  call, and treat "Nothing in the memory looks related" as a signal to move on. A good match never
-  proves the memory covers everything.
-- **Soft signals:** a rule never blocks or raises a finding on its own; only the PR's code does.
-- **Check a rule against today's code before citing it.** Rules can be stale: when two disagree,
-  the newer (`from=`) wins, and the current code or `AGENTS.md` beats both.
-- **Waivers** (`[WAIVER]`): drop a style, scope or nit finding one covers. Drop a correctness or
-  safety finding only when the waiver names the same code (symbol, file or mechanism); otherwise
-  keep the finding and treat the waiver as context.
+`search_review_rules` has rules only for `strands-agents/harness-SDK`; on any other PR, skip it. Its
+description says how to query and how to read results, so a pass needs only the instruction to use
+it. Your part comes at dedupe: search each surviving finding and apply waivers as that description
+says.
 
 ## Complete the testing campaign
 
