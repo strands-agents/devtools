@@ -1,0 +1,97 @@
+/* Tool views (registry.ts / views.tsx). The detail frame, labels and plain <pre> blocks come from
+   AgentChat.module.css; this file is the code block (gutter, +/- tints) and the path row. Diff tints
+   are the same values as the PR diff (features/pulls/Pull.module.css). */
+
+.code {
+  --tool-add-bg: rgba(0, 176, 77, 0.12);
+  --tool-del-bg: rgba(220, 38, 38, 0.1);
+  --tool-add-fg: #0a5d2a;
+  --tool-del-fg: #9f1d1d;
+  margin: 0;
+  padding: 6px 0;
+  max-height: 280px;
+  overflow: auto;
+  border-radius: var(--mantine-radius-md);
+  background: var(--portal-surface-2);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1.45;
+  color: var(--mantine-color-text);
+}
+[data-mantine-color-scheme="dark"] .code {
+  --tool-add-bg: rgba(19, 226, 113, 0.1);
+  --tool-del-bg: rgba(248, 81, 73, 0.12);
+  --tool-add-fg: #7ee787;
+  --tool-del-fg: #ffa198;
+}
+.line {
+  display: flex;
+  min-width: 0;
+  padding: 0 10px;
+}
+.add {
+  background: var(--tool-add-bg);
+}
+.del {
+  background: var(--tool-del-bg);
+}
+.ln {
+  flex: 0 0 auto;
+  min-width: 3ch;
+  margin-right: 12px;
+  text-align: right;
+  color: var(--mantine-color-dimmed);
+  user-select: none;
+}
+.mark {
+  flex: 0 0 1.5ch;
+  color: var(--mantine-color-dimmed);
+  user-select: none;
+}
+.add .mark {
+  color: var(--tool-add-fg);
+}
+.del .mark {
+  color: var(--tool-del-fg);
+}
+.text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+.gap {
+  color: var(--mantine-color-dimmed);
+  font-style: italic;
+}
+.more {
+  padding: 4px 10px 0;
+  color: var(--mantine-color-dimmed);
+}
+
+.pathRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  min-width: 0;
+}
+.pathRow code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+}
+.dir {
+  color: var(--mantine-color-dimmed);
+}
+.base {
+  color: var(--mantine-color-text);
+  font-weight: 600;
+}
+.dim {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+}

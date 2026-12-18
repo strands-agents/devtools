@@ -44,6 +44,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -115,6 +116,7 @@ import {
   type ActivityRow,
   type ToolRow,
 } from "./chatView";
+import { toolView } from "./tools/registry";
 import classes from "./AgentChat.module.css";
 
 const POLL_FIRST_MS = 600;
@@ -1153,9 +1155,11 @@ function Chevron({ open }: { open: boolean }) {
  * missing result means the run ended before the tool answered (or the result was never kept), not
  * that it is still running — that reads as a dimmed dash.
  */
-function ToolLine({ row, streaming }: { row: ToolRow; streaming: boolean }) {
-  const [open, setOpen] = useState(false);
+export function ToolLine({ row, streaming, defaultOpen = false }: { row: ToolRow; streaming: boolean; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
   const failed = row.result?.status === "error";
+  // A tool with a view (tools/registry.ts) reads as that view; null keeps the generic row.
+  const view = useMemo(() => toolView(row.name, row.input), [row.name, row.input]);
   return (
     <div>
       <UnstyledButton
@@ -1165,7 +1169,7 @@ function ToolLine({ row, streaming }: { row: ToolRow; streaming: boolean }) {
       >
         <Chevron open={open} />
         <span className={classes.toolName}>{row.name}</span>
-        <span className={classes.toolInput}>{open ? "" : previewInput(row.input)}</span>
+        <span className={classes.toolInput}>{open ? "" : view ? view.preview : previewInput(row.input)}</span>
         {row.result ? (
           <span className={`${classes.toolStatus} ${failed ? classes.err : classes.ok}`}>{failed ? "✗" : "✓"}</span>
         ) : streaming ? (
@@ -1176,7 +1180,9 @@ function ToolLine({ row, streaming }: { row: ToolRow; streaming: boolean }) {
           </span>
         )}
       </UnstyledButton>
-      {open ? (
+      {open && view ? (
+        view.detail(row.result)
+      ) : open ? (
         <div className={classes.detail}>
           <span className={classes.detailLabel}>Input</span>
           <pre className={classes.pre}>{clipDetail(row.input) || "(empty)"}</pre>

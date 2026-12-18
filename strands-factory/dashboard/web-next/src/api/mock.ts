@@ -128,6 +128,30 @@ interface MockChatTask {
 /** Messages in a known mock session's canned transcript — long enough to need several history pages. */
 export const MOCK_TRANSCRIPT_LENGTH = 130;
 
+type ShellExample = [command: string, result: { output: string; error: string; exit_code: number }];
+
+const MOCK_SHELL_LOG: ShellExample = [
+  "cd /mnt/workspace/harness-sdk && git log --oneline -3",
+  { output: "abc123 fix retry\nabc122 docs\nabc121 tests\n", error: "", exit_code: 0 },
+];
+
+const MOCK_SHELL_SCRIPT: ShellExample = [
+  "cd /mnt/workspace/harness-sdk && python3 - <<'EOF'\n" +
+    "p='harness-rs/strands-harness/src/models.rs'\n" +
+    "s=open(p).read()\n" +
+    'a="/// Where an OpenAI-compatible Chat provider\'s base URL and API key come from.\\nstruct CompatibleEndpoint {"\n' +
+    "assert a in s\n" +
+    Array.from({ length: 40 }, (_, i) => `s=s.replace("old_name_${i}(", "new_name_${i}(")  # rename helper ${i}\n`).join("") +
+    "open(p,'w').write(s)\n" +
+    "EOF\n" +
+    "cargo fmt && cargo clippy -q -p strands-harness --all-features -- -D warnings",
+  {
+    output: "",
+    error: "error: unused variable: `api_key`\n  --> harness-rs/strands-harness/src/models.rs:771:9\n",
+    exit_code: 101,
+  },
+];
+
 /**
  * A deterministic canned transcript for a fixture session: alternating user asks and short agent
  * replies, oldest first, each with a stable id so the chat can dedup pages. Every fourth turn is
@@ -160,12 +184,16 @@ function mockTranscript(sessionId: string): ChatMessage[] {
         : `Mock reply ${turn} — nothing new since the previous turn; the finding still holds.`;
     if (turn % 4 === 0) {
       const callId = `${historyId()}-t1`;
+      // Shaped like the harness's shell tool: `{command}` in, `{output, error, exit_code}` out. Every
+      // eighth turn is a heredoc script past 2 KB with a failing exit, the case that used to show
+      // as escaped JSON.
+      const [command, result] = turn % 8 === 0 ? MOCK_SHELL_SCRIPT : MOCK_SHELL_LOG;
       out.push({
         role: "agent",
         text: "Let me check the log.",
         blocks: [
           { kind: "text", text: "Let me check the log." },
-          { kind: "tool", id: callId, name: "shell", input: JSON.stringify({ command: "git log --oneline -3" }) },
+          { kind: "tool", id: callId, name: "shell", input: JSON.stringify({ command }) },
         ],
         timestamp: timestamp(),
         historyId: historyId(),
@@ -173,14 +201,308 @@ function mockTranscript(sessionId: string): ChatMessage[] {
       out.push({
         role: "user",
         text: "",
-        blocks: [{ kind: "result", id: callId, status: "success", text: "abc123 fix retry\nabc122 docs\nabc121 tests" }],
+        blocks: [{ kind: "result", id: callId, status: "success", text: JSON.stringify(result) }],
         timestamp: timestamp(),
         historyId: historyId(),
       });
     }
     out.push({ role: "agent", text, blocks: [{ kind: "text", text }], timestamp: timestamp(), historyId: historyId() });
   }
-  return out.slice(0, MOCK_TRANSCRIPT_LENGTH);
+  // The newest turn is a long agent run (BULKY_TURN), so the first history page shows one.
+  const bulky = mockBulkyTurn(sessionId, MOCK_TRANSCRIPT_LENGTH - BULKY_TURN.length * 2 - 2, base);
+  return [...out.slice(0, MOCK_TRANSCRIPT_LENGTH - bulky.length), ...bulky];
+}
+
+// --- A bulky agent run -----------------------------------------------------------------------------
+
+const REPO = "/mnt/workspace/harness-sdk";
+const CRATE = `${REPO}/harness-rs/strands-harness`;
+const shellIn = (command: string, extra: Record<string, unknown> = {}) => JSON.stringify({ command, ...extra });
+const shellOut = (output: string, exit_code = 0, error = "") => JSON.stringify({ output, error, exit_code });
+const lines = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join("\n") + "\n";
+// The dashboard API's clips (`_TOOL_INPUT_LIMIT`, `_TOOL_RESULT_LIMIT` in dashboard/api/handler.py) and how it clips.
+const INPUT_CLIP = 600;
+const RESULT_CLIP = 1_500;
+const serverClip = (limit: number, text: string) => (text.length <= limit ? text : text.slice(0, limit - 1) + "…");
+
+/** One model step of the bulky run: optional narration, its tool calls, and their results. */
+interface BulkyStep {
+  say?: string;
+  calls: { name: string; input: string; status?: "success" | "error"; result: string }[];
+}
+
+/**
+ * A long run shaped like a real port task: grep, heredoc edits, reads, a failing then passing
+ * clippy, tests, a commit and a GitHub call. Exercises every shell case (leading `cd`, heredoc past
+ * 2 KB, non-zero exit, stderr only, a `timeout` field, no `cd`) next to the generic `read` / `edit`
+ * / `use_github` rows, all in one folded bubble.
+ */
+const BULKY_TURN: BulkyStep[] = [
+  {
+    say: "I'll port the Ollama and LiteLLM providers. First, the workspace lint settings.",
+    calls: [
+      {
+        name: "shell",
+        input: shellIn(`cd ${REPO} && grep -n -A30 '\\[workspace.lints' Cargo.toml | grep -E 'clippy|rust|='`),
+        result: shellOut(
+          "41:[workspace.lints.rust]\n42-unsafe_code = \"forbid\"\n43-missing_docs = \"warn\"\n44-unused_must_use = \"deny\"\n" +
+            "46:[workspace.lints.clippy]\n47-all = { level = \"deny\", priority = -1 }\n48-pedantic = { level = \"warn\", priority = -1 }\n" +
+            "49-module_name_repetitions = \"allow\"\n50-missing_errors_doc = \"allow\"\n51-too_many_lines = \"allow\"\n52-allow_attributes_without_reason = \"deny\"\n",
+        ),
+      },
+      {
+        name: "shell",
+        input: shellIn(`cd ${CRATE} && ls src src/models && wc -l src/models.rs src/models/*.rs`),
+        result: shellOut(
+          "src:\nagent.rs  config.rs  lib.rs  models  models.rs  tools.rs\n\nsrc/models:\nanthropic.rs  bedrock.rs  openai.rs\n\n" +
+            "  1204 src/models.rs\n   388 src/models/anthropic.rs\n   512 src/models/bedrock.rs\n   441 src/models/openai.rs\n  2545 total\n",
+        ),
+      },
+    ],
+  },
+  {
+    calls: [
+      {
+        name: "read",
+        input: JSON.stringify({ offset: 762, limit: 28, path: `${CRATE}/src/models.rs` }),
+        result: lines(28, (i) => {
+          const n = 762 + i;
+          const body = [
+            "/// Where an OpenAI-compatible Chat provider's base URL and API key come from, and their defaults.",
+            "struct CompatibleEndpoint {",
+            "    /// Env var holding the base URL, e.g. `OLLAMA_HOST`.",
+            "    base_url_env: &'static str,",
+            "    /// Used when the env var is unset.",
+            "    default_base_url: &'static str,",
+            "    /// Env var holding the API key, if the provider takes one.",
+            "    api_key_env: Option<&'static str>,",
+            "}",
+            "",
+            "impl CompatibleEndpoint {",
+            "    fn resolve(&self, config: &ModelConfig) -> Result<(String, Option<String>), ConfigError> {",
+            "        let base_url = config",
+            "            .base_url",
+            "            .clone()",
+            "            .or_else(|| std::env::var(self.base_url_env).ok())",
+            "            .unwrap_or_else(|| self.default_base_url.to_owned());",
+            "        let api_key = match self.api_key_env {",
+            "            Some(var) => config.api_key.clone().or_else(|| std::env::var(var).ok()),",
+            "            None => None,",
+            "        };",
+            "        Ok((base_url, api_key))",
+            "    }",
+            "}",
+            "",
+            "fn openai_compatible(endpoint: &CompatibleEndpoint, config: &ModelConfig) -> Result<OpenAIModel, ConfigError> {",
+            "    let (base_url, api_key) = endpoint.resolve(config)?;",
+            "    Ok(OpenAIModel::builder().base_url(base_url).api_key(api_key).api(OpenAIApi::Chat).build())",
+          ][i];
+          return `${String(n).padStart(6)}\t${body}`;
+        }).slice(0, -1) + "\n[Showing lines 762-789 of 1204. Use offset/limit to read more.]",
+      },
+    ],
+  },
+  {
+    say: "Adding the two providers with one script.",
+    calls: [
+      {
+        name: "shell",
+        input: shellIn(
+          `cd ${CRATE} && python3 - <<'EOF'\n` +
+            "import re\n" +
+            "p='src/models.rs'\n" +
+            "s=open(p).read()\n" +
+            "anchor='fn openai_compatible('\n" +
+            "assert anchor in s, 'anchor moved'\n" +
+            "providers = {\n" +
+            "    'ollama': ('OLLAMA_HOST', 'http://localhost:11434/v1', None),\n" +
+            "    'litellm': ('LITELLM_BASE_URL', 'http://localhost:4000/v1', 'LITELLM_API_KEY'),\n" +
+            "}\n" +
+            "blocks = []\n" +
+            "for name, (url_env, url, key_env) in providers.items():\n" +
+            "    key = f'Some(\"{key_env}\")' if key_env else 'None'\n" +
+            "    blocks.append(f'''\n" +
+            "/// The `{name}` provider: an OpenAI-compatible Chat endpoint.\n" +
+            "pub const {name.upper()}: CompatibleEndpoint = CompatibleEndpoint {{\n" +
+            "    base_url_env: \"{url_env}\",\n" +
+            "    default_base_url: \"{url}\",\n" +
+            "    api_key_env: {key},\n" +
+            "}};\n" +
+            "''')\n" +
+            "s = s.replace(anchor, ''.join(blocks) + '\\n' + anchor, 1)\n" +
+            lines(30, (i) => `s = re.sub(r'\\bprovider_${i}\\b', 'Provider::${["Ollama", "LiteLlm", "OpenAi"][i % 3]}${i}', s)  # map legacy id ${i}`) +
+            "open(p,'w').write(s)\n" +
+            "print('patched', len(blocks), 'providers')\n" +
+            "EOF",
+        ),
+        result: shellOut("patched 2 providers\n"),
+      },
+    ],
+  },
+  {
+    calls: [
+      {
+        name: "edit",
+        input: JSON.stringify({
+          path: `${CRATE}/src/models.rs`,
+          old_str: "        api_key: Some(api_key.into()),\n    ),",
+          new_str: "        api_key: api_key.map(Into::into),\n    ),",
+        }),
+        result: `Edited ${CRATE}/src/models.rs.`,
+      },
+      {
+        name: "edit",
+        input: JSON.stringify({
+          path: `${CRATE}/src/lib.rs`,
+          old_str: "pub use models::{AnthropicModel, BedrockModel};",
+          new_str: "pub use models::{AnthropicModel, BedrockModel, LITELLM, OLLAMA};",
+        }),
+        status: "error",
+        result: `Error: old_str did not appear verbatim in ${CRATE}/src/lib.rs.`,
+      },
+      {
+        name: "shell",
+        input: shellIn(`cd ${REPO} && cargo fmt && cargo clippy -q -p strands-harness --all-features -- -D warnings`, { timeout: 600 }),
+        result: shellOut(
+          "",
+          101,
+          "error: field `api_key_env` is never read\n   --> harness-rs/strands-harness/src/models.rs:770:5\n    |\n" +
+            "763 | struct CompatibleEndpoint {\n    |        ------------------ field in this struct\n...\n" +
+            "770 |     api_key_env: Option<&'static str>,\n    |     ^^^^^^^^^^^\n    |\n" +
+            "    = note: `-D dead-code` implied by `-D warnings`\n\n" +
+            "error: this function's return value is unnecessarily wrapped by `Result`\n   --> harness-rs/strands-harness/src/models.rs:774:5\n    |\n" +
+            "774 |     fn resolve(&self, config: &ModelConfig) -> Result<(String, Option<String>), ConfigError> {\n    |     ^\n    |\n" +
+            "    = help: for further information visit https://rust-lang.github.io/rust-clippy/master/index.html#unnecessary_wraps\n\n" +
+            "error: could not compile `strands-harness` (lib) due to 2 previous errors\n",
+        ),
+      },
+    ],
+  },
+  {
+    say: "Clippy flags the key field when the `openai` feature is off. Allowing it there and re-checking both feature sets.",
+    calls: [
+      {
+        name: "shell",
+        // Clipped like the dashboard API clips a stored transcript (the production case).
+        input: serverClip(INPUT_CLIP, shellIn(
+          `cd ${REPO} && python3 - <<'EOF'\n` +
+            "p='harness-rs/strands-harness/src/models.rs'\n" +
+            "s=open(p).read()\n" +
+            "a=\"/// Where an OpenAI-compatible Chat provider's base URL and API key come from, and their defaults.\\nstruct CompatibleEndpoint {\"\n" +
+            "assert a in s\n" +
+            "s=s.replace(a,\"/// Where an OpenAI-compatible Chat provider's base URL and API key come from, and their defaults.\\n#[cfg_attr(not(feature = \\\"openai\\\"), allow(dead_code, reason = \\\"the key is read when the provider is built\\\"))]\\nstruct CompatibleEndpoint {\")\n" +
+            "open(p,'w').write(s)\n" +
+            "EOF\n" +
+            "cargo fmt; for f in --all-features --no-default-features; do cargo clippy -q -p strands-harness $f -- -D warnings; echo \"CLIPPY $f exit=$?\"; done",
+        )),
+        result: shellOut("CLIPPY --all-features exit=0\nCLIPPY --no-default-features exit=0\n"),
+      },
+      {
+        name: "shell",
+        input: shellIn(`cd ${REPO} && rg -n 'printer' strands-rs/strands/src/agent/builder.rs harness-rs/strands-harness/src`),
+        result: shellOut(
+          lines(18, (i) =>
+            i < 9
+              ? `strands-rs/strands/src/agent/builder.rs:${120 + i * 7}:    ${["pub fn printer(mut self, printer: impl Printer + 'static) -> Self {", "self.printer = Some(Box::new(printer));", "/// Disable the default stdout printer.", "pub fn no_printer(mut self) -> Self {", "self.printer = None;", "printer: Option<Box<dyn Printer>>,", "let printer = self.printer.unwrap_or_else(default_printer);", "printer,", "fn default_printer() -> Box<dyn Printer> {"][i]}`
+              : `harness-rs/strands-harness/src/agent.rs:${40 + i * 11}:        .no_printer() // harness streams events itself (${i})`,
+          ),
+        ),
+      },
+    ],
+  },
+  {
+    calls: [
+      {
+        name: "shell",
+        input: shellIn(`cd ${REPO} && cargo test -q -p strands-harness --all-features 2>&1 | tail -40`, { timeout: 900 }),
+        // A result over the API's limit arrives clipped, exit code included (it comes last).
+        result: serverClip(RESULT_CLIP, shellOut(
+          "\nrunning 64 tests\n" +
+            lines(60, (i) => `test models::tests::${["ollama", "litellm", "openai", "bedrock"][i % 4]}_${["resolves_env", "defaults", "explicit_config_wins", "no_key", "chat_api"][i % 5]}_${i} ... ok`) +
+            "test models::tests::compatible_endpoint_dead_code_gate ... ok\ntest agent::tests::builder_no_printer ... ok\n" +
+            "test agent::tests::streams_tool_events ... ok\ntest tools::tests::shell_timeout ... ok\n\n" +
+            "test result: ok. 64 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.42s\n",
+        )),
+      },
+      {
+        name: "write",
+        input: JSON.stringify({
+          path: `${CRATE}/docs/providers.md`,
+          content:
+            "# OpenAI-compatible providers\n\n" +
+            "Ollama and LiteLLM speak the OpenAI Chat API, so they share one client.\n\n" +
+            "| Provider | Base URL env var | Default | API key env var |\n" +
+            "|---|---|---|---|\n" +
+            "| `ollama` | `OLLAMA_HOST` | `http://localhost:11434/v1` | none |\n" +
+            "| `litellm` | `LITELLM_BASE_URL` | `http://localhost:4000/v1` | `LITELLM_API_KEY` |\n\n" +
+            "```toml\n[model]\nprovider = \"ollama\"\nmodel_id = \"llama3.3\"\n```\n\n" +
+            "A `base_url` or `api_key` in the config wins over the env vars.\n",
+        }),
+        result: `Wrote 17 lines to ${CRATE}/docs/providers.md.`,
+      },
+      {
+        name: "shell",
+        input: shellIn(
+          `cd ${REPO} && git add -A && git commit -qm "feat(harness-rs): add Ollama and LiteLLM providers\n\nBoth are OpenAI-compatible Chat endpoints resolved from env vars." && git push -q origin HEAD:agent-tasks/7293 && git log --oneline -1`,
+        ),
+        result: shellOut("9f3c1e2 feat(harness-rs): add Ollama and LiteLLM providers\n"),
+      },
+      {
+        name: "shell",
+        input: shellIn("gh pr view 7293 --json state -q .state"),
+        result: shellOut("", 1, "GraphQL: Could not resolve to a PullRequest with the number of 7293. (repository.pullRequest)\n"),
+      },
+    ],
+  },
+  {
+    say: "No PR yet; opening one.",
+    calls: [
+      {
+        name: "use_github",
+        input: JSON.stringify({
+          rest_method: "POST",
+          rest_path: "/repos/strands-agents/harness-sdk/pulls",
+          rest_body: {
+            head: "strandly-the-agent:agent-tasks/7293",
+            base: "main",
+            title: "feat(harness-rs): add Ollama and LiteLLM providers",
+            body: "Ports the Ollama and LiteLLM providers from the TypeScript harness.\n\nCloses #7293",
+          },
+        }),
+        result: JSON.stringify({ number: 7301, html_url: "https://github.com/strands-agents/harness-sdk/pull/7301", state: "open", draft: false }),
+      },
+    ],
+  },
+];
+
+/** BULKY_TURN as stored messages starting at history index `start`: the ask, each step's call + result messages, the reply. */
+function mockBulkyTurn(sessionId: string, start: number, base: number): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  const next = (m: Omit<ChatMessage, "historyId" | "timestamp">) => {
+    const i = start + out.length;
+    out.push({ ...m, historyId: `${sessionId}#${i}`, timestamp: new Date(base + i * 90_000).toISOString() });
+  };
+  const ask = "Port the Ollama and LiteLLM providers to harness-rs and open a PR (#7293).";
+  next({ role: "user", text: ask, blocks: [{ kind: "text", text: ask }] });
+  BULKY_TURN.forEach((step, s) => {
+    const ids = step.calls.map((_, c) => `${sessionId}-bulky-${s}-${c}`);
+    next({
+      role: "agent",
+      text: step.say ?? "",
+      blocks: [
+        ...(step.say ? [{ kind: "text" as const, text: step.say }] : []),
+        ...step.calls.map((call, c) => ({ kind: "tool" as const, id: ids[c], name: call.name, input: call.input })),
+      ],
+    });
+    next({
+      role: "user",
+      text: "",
+      blocks: step.calls.map((call, c) => ({ kind: "result" as const, id: ids[c], status: call.status ?? "success", text: call.result })),
+    });
+  });
+  const reply = "Opened [#7301](https://github.com/strands-agents/harness-sdk/pull/7301). Clippy passes with and without the `openai` feature, and all 64 tests pass.";
+  next({ role: "agent", text: reply, blocks: [{ kind: "text", text: reply }] });
+  return out;
 }
 
 // --- Scheduled jobs (in memory) --------------------------------------------------------------------
