@@ -1224,6 +1224,33 @@ def test_task_store_event_buffer_is_bounded_in_size():
     assert len(store.events_since("t2", 0)[0]) == 1  # one oversized event is still delivered
 
 
+def test_task_store_event_sizes_stay_in_step_with_mixed_events():
+    """Pinned as numbers; mixed sizes and non-ASCII text, so dropped events and their sizes stay aligned."""
+    import json
+
+    import strandly.serve.agentcore_app as ac
+    from strandly.serve.agentcore_app import _TaskStore
+
+    assert (ac._EVENT_CLIP, ac._MAX_EVENT_CHARS_PER_TASK) == (16_000, 2_500_000)
+    store = _TaskStore()
+    store.start("t1")
+    for i in range(600):
+        text = ("界" if i % 3 else "x") * (50 if i % 7 else ac._EVENT_CLIP)
+        store.emit("t1", {"kind": "tool_result", "data": {"content": [{"text": text}], "i": i}})
+        events, _ = store.events_since("t1", 0)
+        assert store._event_chars["t1"] == sum(len(json.dumps(e)) for e in events)
+        assert store._event_sizes["t1"] == [len(json.dumps(e)) for e in events]
+
+
+def test_live_content_keeps_media_markers_and_skips_empty_text():
+    import strandly.serve.agentcore_app as ac
+
+    big = {"text": "z" * ac._EVENT_CLIP}
+    out = ac._live_content([big, {"text": ""}, {"image": {"format": "png", "source": {"bytes": b"x"}}}])
+    assert out[1:] == [{"text": ""}, {"text": "[image]"}]  # not "…", not "[ima…"
+    assert len(out[0]["text"]) == ac._EVENT_CLIP
+
+
 def test_event_dict_clips_bulky_payloads():
     # Tool inputs and tool_result text blocks are clipped for the live channel; the durable copy
     # (Memory/CloudWatch) keeps the full data.

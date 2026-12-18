@@ -653,6 +653,13 @@ def test_session_detail_routes_keep_the_response_under_budget():
     assert len(body["messages"][0]["tools"][0]["input"]) == handler._TOOL_INPUT_FALLBACK_LIMIT
 
 
+def test_response_body_is_ascii_so_the_guard_measures_bytes():
+    """The guard counts chars; that equals the bytes sent only because the body is ASCII-escaped."""
+    assert handler._RESPONSE_BUDGET == 2_500_000
+    body = handler._body_json({"t": "界 é 🙂"})
+    assert body.isascii() and handler._json_len({"t": "界 é 🙂"}) == len(body.encode())
+
+
 def test_fit_response_leaves_a_page_under_budget_alone():
     messages = handler._store_messages([("0", {"role": "assistant", "content": [
         {"toolUse": {"name": "write", "input": {"blob": "x" * 10_000}}}]}, None)])

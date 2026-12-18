@@ -738,7 +738,9 @@ def _live_content(content: list[Any]) -> list[Any]:
     for block in content:
         live = _live_block(block)
         text = live.get("text") if isinstance(live, dict) else None
-        if isinstance(text, str):
+        # Media markers ("[image]") and empty text are kept whole and don't use the budget.
+        is_payload = isinstance(block, dict) and (isinstance(block.get("text"), str) or "json" in block)
+        if is_payload and isinstance(text, str) and text:
             if room <= 1:
                 out.append({"text": "…"})  # one marker for every block past the budget
                 break

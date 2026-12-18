@@ -988,9 +988,14 @@ def _clip(text: Any, limit: int) -> str | None:
     return s if len(s) <= limit else s[: limit - 1] + "…"
 
 
+def _body_json(value: Any) -> str:
+    """The response body as sent: ASCII-only JSON, so its length in chars is its length in bytes."""
+    return json.dumps(value, cls=_DecimalEncoder, ensure_ascii=True)
+
+
 def _json_len(value: Any) -> int:
-    """Characters ``value`` takes in the response body (``ensure_ascii``, so also its bytes)."""
-    return len(json.dumps(value, cls=_DecimalEncoder))
+    """Bytes ``value`` takes in the response body (see :func:`_body_json`)."""
+    return len(_body_json(value))
 
 
 def _clip_tool_blocks(message: dict[str, Any]) -> None:
@@ -1011,8 +1016,8 @@ def _fit_response(detail: dict[str, Any]) -> None:
 
     While the serialized ``detail`` is over budget, the oldest message's tool blocks are clipped
     back to the fallback limits, so the newest messages (the ones a reader is looking at) keep
-    their full tool calls. Only tool blocks shrink: text the model or the user wrote is never cut
-    here, so a transcript whose prose alone passes the budget stays over it.
+    their full tool calls. This is best effort: prose is never cut, and tool blocks stop at the
+    fallback limits, so a long enough transcript can stay over budget (as on the old limits).
     """
     messages = detail.get("messages") or []
     sizes = [_json_len(m) for m in messages]
@@ -1917,5 +1922,5 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
             "content-type": "application/json",
             "cache-control": "no-store",
         },
-        "body": json.dumps(body, cls=_DecimalEncoder),
+        "body": _body_json(body),  # the same encoding _fit_response measures
     }
