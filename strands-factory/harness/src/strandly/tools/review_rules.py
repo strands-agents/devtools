@@ -144,15 +144,10 @@ def make_review_rules_tool(config: Config) -> Any:
         package's source root, e.g. ``event_loop``) to reserve 2 of the 5 slots for its rules.
 
         Each call returns 5 standards and 5 preferences, with a score and the date of the source
-        review:
-        - Expect a few useful hits; judge each. Below 0.43 nothing related came back, and the
-          result says so. A good match doesn't mean nothing was missed.
-        - ``[RULE]`` is an invariant or pitfall, ``[PREFER]`` a taste, ``[WAIVER]`` something
-          not to flag.
-        - A waiver drops a style or nit finding it covers, but a correctness or safety finding only
-          when it names the same code.
-        - Rules go stale. Check one against today's code before citing it; when two disagree, the
-          newer one wins.
+        review (``from=``). Expect a few useful hits; judge each. Below 0.43 nothing related came
+        back, and the result says so; a good match doesn't mean nothing was missed. ``[RULE]`` is
+        an invariant or pitfall, ``[PREFER]`` a taste, ``[WAIVER]`` something maintainers asked
+        reviewers not to flag.
 
         Args:
             repository: ``owner/repo``.

@@ -374,9 +374,18 @@ def test_each_search_is_logged_for_spot_checks(plane, caplog):
     )
 
 
-def test_the_description_lets_a_waiver_drop_a_correctness_finding_only_on_the_same_code():
-    description = make_review_rules_tool(Config(values=_CFG)).tool_spec["description"]
-    assert "a correctness or safety finding only when it names the same code" in " ".join(description.split())
+def test_the_description_keeps_the_soft_signal_line():
+    description = " ".join(make_review_rules_tool(Config(values=_CFG)).tool_spec["description"].split())
+    assert "a rule never blocks or raises a finding on its own" in description
+
+
+def test_the_code_review_skill_says_how_to_read_the_rules():
+    from strandly.skills import loader
+
+    skill = " ".join((Path(loader.__file__).parent / "code-review" / "SKILL.md").read_text().split())
+    assert "`search_review_rules` has rules only for `strands-agents/harness-SDK`" in skill
+    assert "only when it names the same code" in skill
+    assert "Check one against today's code before citing it" in skill
 
 
 def test_a_context_the_preference_already_states_is_not_repeated():
