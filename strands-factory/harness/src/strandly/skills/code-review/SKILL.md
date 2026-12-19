@@ -36,13 +36,16 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
    link + acceptance criteria), and the changed-file list. Paths, not contents: they read the
    sandbox. Use the same pinned revisions throughout; if the head changes, revalidate the affected
    evidence. Pass the role as `agent_type`; it sets the tool scope, so don't pass `tools`.
+   On a `strands-agents/harness-SDK` PR, tell each pass to use `search_review_rules` and copy
+   the **Maintainer review rules** bullets below into its brief.
    If `subagent` is broken, run the pass yourself after reading its role file
    (`skills/code-review/assets/roles/<role>.md`) and say so.
 
 3. **Dedupe and tier (you, inline).** Merge findings that share a root cause. Drop anything without
    `file:line` + quoted evidence, anything linter-owned, restatements, and speculative hardening.
    Re-check the line numbers and spot-check the riskiest claims against the code — a finding that
-   doesn't hold is dropped, not softened. Then, per finding, ask **would a user actually hit
+   doesn't hold is dropped, not softened. On a harness-SDK PR, search each survivor and apply
+   **Maintainer review rules** (below). Then, per finding, ask **would a user actually hit
    this?** Trace it from the public surface (`Agent`, documented config, an exported API) to the
    failing line with input a real caller would produce. If the only route is a direct call into an
    internal layer, input the public surface can't produce, or a request the upstream API rejects on
@@ -78,6 +81,20 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
 
 5. **Emit the `work-product` block last** — `skills/_shared/work-product-emit.md`, `kind: "review"`,
    every finding including suppressed ones.
+
+## Maintainer review rules (harness-SDK only)
+
+`search_review_rules` has rules only for `strands-agents/harness-SDK`; on any other PR, skip it. Its
+description covers how to query it. How to read what it returns:
+
+- Each rule is a past maintainer comment from another PR, summarized. It's an idea about where to
+  look, not a finding.
+- Soft signals: a rule never blocks or raises a finding on its own; only the PR's code does. A rule
+  that only might apply stays out of the review, or becomes a question.
+- Rules go stale. Check one against today's code before citing it; when two disagree, the newer
+  (`from=`) wins, and the code or `AGENTS.md` beats both.
+- A `[WAIVER]` drops a style or nit finding it covers. It drops a correctness or safety finding
+  only when it names the same code (symbol, file or mechanism); otherwise it's context.
 
 ## Complete the testing campaign
 

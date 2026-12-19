@@ -44,6 +44,9 @@ SANDBOX_TTL_ROLE_ARN = "STRANDLY_SANDBOX_TTL_ROLE_ARN"
 # The AgentCore Memory: transcript events + long-term records (memory/transcript.py,
 # memory/long_term.py).
 MEMORY_ID = "AGENTCORE_MEMORY_ID"
+# The shared PR review memory pr-review-extractor fills (``-c with_pr_review_memory``): review rules
+# per repository, read by the ``search_review_rules`` tool (tools/review_rules.py). Optional.
+PR_REVIEW_MEMORY_ID = "STRANDLY_PR_REVIEW_MEMORY_ID"
 # The per-env S3 bucket holding the short-term session store (memory/session_store.py): snapshots
 # and the context-manager stash. Unset ⇒ local files.
 SESSION_BUCKET = "STRANDLY_SESSION_BUCKET"
@@ -410,6 +413,11 @@ class Config:
     def memory_id(self) -> str | None:
         """The AgentCore Memory id: transcript events and long-term records."""
         return self.get(MEMORY_ID)
+
+    @property
+    def pr_review_memory_id(self) -> str | None:
+        """The PR review memory id (``STRANDLY_PR_REVIEW_MEMORY_ID``): enables ``search_review_rules``."""
+        return self.get(PR_REVIEW_MEMORY_ID)
 
     @property
     def model(self) -> str:

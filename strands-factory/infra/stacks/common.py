@@ -698,6 +698,14 @@ def memory_arn(region: str, account: str, naming: Naming, memory_id: str | None 
     return f"arn:aws:bedrock-agentcore:{region}:{account}:memory/{resource}"
 
 
+def pr_review_memory_arn(region: str, account: str, naming: Naming) -> str:
+    """The ARN of the deployment's PR review memory (``-c with_pr_review_memory``), by name prefix.
+
+    Like ``memory_arn`` without an id: only that Memory's id starts ``<name>_<env>_review_memory-``.
+    """
+    return f"arn:aws:bedrock-agentcore:{region}:{account}:memory/{naming.pr_review_memory}-*"
+
+
 def sandbox_ttl_statements(naming: Naming, region: str, account: str) -> list[iam.PolicyStatement]:
     """The AGENT's grant for the sandbox's sliding session TTL (harness ``sandbox/ttl.py``).
 

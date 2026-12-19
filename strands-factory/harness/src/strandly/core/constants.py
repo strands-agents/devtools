@@ -79,6 +79,7 @@ SUBAGENT_SCOPABLE_TOOLS = frozenset(
         "use_slack",
         "subagent",
         "sessions",
+        "search_review_rules",
     }
 )
 # Names a scope may legally CONTAIN but that the harness does not gate: they come from plugins /
@@ -89,7 +90,15 @@ SUBAGENT_SCOPABLE_TOOLS = frozenset(
 # nothing: `think`, `todo_write`, and the memory write tools `add_memory` / `add_personal_memory`
 # (long-term memory is written only by extraction).
 SUBAGENT_UNGATED_TOOLS = frozenset(
-    {"skills", "todo_write", "search_memory", "think", "add_memory", "add_personal_memory", "web_search"}
+    {
+        "skills",
+        "todo_write",
+        "search_memory",
+        "think",
+        "add_memory",
+        "add_personal_memory",
+        "web_search",
+    }
 )
 # Harness builtins every agent keeps whatever its scope: read-only lookups, like the docs MCP.
 UNSCOPED_BUILTIN_TOOLS = frozenset({"web_search"})

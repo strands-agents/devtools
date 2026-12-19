@@ -5,7 +5,7 @@ The harness provides ``shell``, ``read``, ``write``, ``edit``, ``web_fetch``,
 ``subagent`` (depth 0 only), ``use_github`` (a GitHub token), ``use_slack`` (a Slack token and a
 Slack-triggered run, or the enabled home channel), ``schedule``, ``notify_team`` and ``set_session_title`` (depth 0, unscoped, when their backends are
 configured), ``sessions`` (any depth with a run ledger; send/cancel at depth 0, unscoped, with the
-schedules service), and the MCP tool providers. ``allowed_tools`` narrows the set for a scoped subagent
+schedules service), ``search_review_rules`` (the PR review memory) and the MCP tool providers. ``allowed_tools`` narrows the set for a scoped subagent
 (``constants.SUBAGENT_SCOPABLE_TOOLS``); the read-only lookups (MCP, ``web_search``) stay available.
 """
 
@@ -112,6 +112,13 @@ def build_tools(
 
         providers = build_mcp_clients(config)
     tools.extend(providers)
+
+    # A repository's review rules (the PR review memory): the top agent, and a scoped subagent
+    # whose role lists it (the code-review roles).
+    if config.pr_review_memory_id and allowed("search_review_rules"):
+        from strandly.tools.review_rules import make_review_rules_tool
+
+        tools.append(make_review_rules_tool(config))
 
     # Subagents, only above the depth limit. Children SHARE the parent's sandbox and MCP providers
     # (same session/files, same started clients): a new sandbox is a different, empty workspace,

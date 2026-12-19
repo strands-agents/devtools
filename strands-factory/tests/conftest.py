@@ -98,6 +98,10 @@ def _set_process_env(name: str, value: str) -> None:
 #: home, which ``_real_home_is_never_written`` caught intermittently on CI.
 _SESSION_HOME = tempfile.mkdtemp(prefix="strandly-tests-home-")
 _point_home_at(_SESSION_HOME, _set_process_env)
+# The developer's shell region (e.g. AWS_REGION=us-east-1) would otherwise override the defaults the
+# tests assert (us-west-2); a test that needs a region sets it in its Config or with monkeypatch.
+for _region_var in ("AWS_REGION", "AWS_DEFAULT_REGION"):
+    os.environ.pop(_region_var, None)
 atexit.register(shutil.rmtree, _SESSION_HOME, ignore_errors=True)
 
 

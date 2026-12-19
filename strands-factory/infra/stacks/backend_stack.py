@@ -5,7 +5,8 @@ Every id a deployed runtime needs lands in one Secrets Manager secret, so the ru
 base and data source) stays in the template with ``RETAIN`` until the one-off migration is verified
 (``-c with_kb``, default off; existing deployments set it on). Each repository listed in
 ``-c with_pr_review_memory`` (default off) adds a second Memory of review rules that
-``pr-review-extractor`` fills, one namespace per repository; nothing in the runtime reads it yet.
+``pr-review-extractor`` fills, one namespace per repository; its id reaches the runtime as
+``STRANDLY_PR_REVIEW_MEMORY_ID`` (the ``search_review_rules`` tool).
 """
 
 from __future__ import annotations
@@ -177,7 +178,8 @@ class BackendStack(Stack):
         }
 
         if with_pr_review_memory:
-            self._pr_review_memory(naming)
+            # The agent's `search_review_rules` tool reads it (RuntimeIam grants the retrieve).
+            payload["STRANDLY_PR_REVIEW_MEMORY_ID"] = self._pr_review_memory(naming)
 
         if with_kb:
             # Retired: kept only so its data survives until the migration is verified. Its ids are
@@ -462,8 +464,8 @@ class BackendStack(Stack):
         CfnOutput(self, "CiExecutionRoleArn", value=role.role_arn)
         return role
 
-    def _pr_review_memory(self, naming: Naming) -> None:
-        """Review rules from past PR reviews, filled by ``pr-review-extractor``.
+    def _pr_review_memory(self, naming: Naming) -> str:
+        """Review rules from past PR reviews, filled by ``pr-review-extractor``; returns its id.
 
         Separate from the factory's Memory because every strategy on a Memory extracts from every
         event written to it: shared, the review events would be summarized into session search and
@@ -474,8 +476,8 @@ class BackendStack(Stack):
 
         The custom strategies run their extraction prompts as the execution role, which carries
         AgentCore's managed model-inference policy. Nothing here grants anyone access to the
-        records: the extractor runs with its operator's credentials, and a reader is granted
-        separately.
+        records: the extractor runs with its operator's credentials, and RuntimeIam grants the
+        agent runtime its read.
         """
         spec = json.loads(PR_REVIEW_MEMORY_SPEC.read_text())
         role = iam.Role(
@@ -515,6 +517,7 @@ class BackendStack(Stack):
             RemovalPolicy.RETAIN if naming.env == "prod" else RemovalPolicy.DESTROY
         )
         CfnOutput(self, "PrReviewMemoryId", value=memory.attr_memory_id)
+        return memory.attr_memory_id
 
     def _retired_knowledge_base(self, naming: Naming, embedding_arn: str) -> None:
         """The retired long-term-memory KB (S3-Vectors bucket+index, KB role, KB, CUSTOM data source).
