@@ -104,3 +104,65 @@ def test_the_runtime_grant_on_the_factory_memory_does_not_reach_it():
 def test_the_app_leaves_it_off_by_default():
     source = (Path(__file__).resolve().parents[2] / "infra" / "app.py").read_text()
     assert 'with_pr_review_memory=ctx_bool("with_pr_review_memory", False)' in source
+
+
+# --- the agent's read (`search_memory`) ------------------------------------------------------
+
+
+def _secret_payload(t: Template) -> str:
+    (merge,) = [
+        r for r in t.find_resources("AWS::CloudFormation::CustomResource").values()
+        if "Payload" in r["Properties"]
+    ]
+    return json.dumps(merge["Properties"]["Payload"])
+
+
+def test_the_config_secret_carries_its_id(backend):
+    payload = _secret_payload(backend)
+    (memory_logical_id,) = [
+        k for k, r in backend.find_resources("AWS::BedrockAgentCore::Memory").items()
+        if r["Properties"]["Name"] == _NAMING.pr_review_memory
+    ]
+    assert '\\"STRANDLY_PR_REVIEW_MEMORY_ID\\": \\"' in payload
+    assert json.dumps({"Fn::GetAtt": [memory_logical_id, "MemoryId"]}) in payload
+
+
+def test_no_id_in_the_secret_without_it():
+    assert "STRANDLY_PR_REVIEW_MEMORY_ID" not in _secret_payload(_backend())
+
+
+def _runtime_statements(**kwargs: Any) -> list[dict[str, Any]]:
+    from stacks.runtime_iam_stack import RuntimeIamStack
+
+    stack = RuntimeIamStack(
+        cdk.App(), "RuntimeIam", naming=_NAMING, exec_role_names=["agent-role"], env=_ENV, **kwargs
+    )
+    return [
+        st
+        for policy in Template.from_stack(stack).find_resources("AWS::IAM::Policy").values()
+        for st in policy["Properties"]["PolicyDocument"]["Statement"]
+    ]
+
+
+def test_the_runtime_may_only_retrieve_from_it():
+    (statement,) = [
+        st for st in _runtime_statements(with_pr_review_memory=True)
+        if _NAMING.pr_review_memory in json.dumps(st["Resource"])
+    ]
+    assert statement == {
+        "Action": "bedrock-agentcore:RetrieveMemoryRecords",
+        "Effect": "Allow",
+        "Sid": "PrReviewMemoryRead",
+        "Resource": (
+            f"arn:aws:bedrock-agentcore:us-west-2:111111111111:memory/{_NAMING.pr_review_memory}-*"
+        ),
+    }
+
+
+def test_no_runtime_grant_without_it():
+    assert not [st for st in _runtime_statements() if st.get("Sid") == "PrReviewMemoryRead"]
+
+
+def test_the_app_grants_the_runtime_with_the_same_flag():
+    source = (Path(__file__).resolve().parents[2] / "infra" / "app.py").read_text()
+    assert source.count('with_pr_review_memory=ctx_bool("with_pr_review_memory", False)') == 2

@@ -4,6 +4,11 @@ Enabled by ``AGENTCORE_MEMORY_ID``. Records live in per-actor namespaces (``memo
 are written only by the Memory's extraction strategies; the agent has no write tool. Reads go
 through read-only stores, one per namespace in scope. The actor comes from the ingress payload,
 never from the model, and ``serve.cache.agent_cache_key`` folds it into the cache key.
+
+With ``STRANDLY_PR_REVIEW_MEMORY_ID`` the same ``search_memory`` tool also reads the shared PR review
+memory that ``pr-review-extractor`` fills: a standards and a preferences store per ingested
+repository. They are searched only when asked for by name (the code-review skill says when), never
+recalled into an ask.
 """
 
 from __future__ import annotations
@@ -41,6 +46,32 @@ TEAM_STORE_DESCRIPTION = (
 )
 TEAM_PREFERENCES_STORE_DESCRIPTION = "how the team likes work done, learned from team conversations."
 
+# The PR review memory: pr-review-extractor's namespace templates, under its actor
+# ``repo:<owner>/<repo>`` (lowercase), for its ``configs/<repo>.yaml`` repositories.
+REVIEW_NAMESPACES = {
+    "standards": "/review-knowledge/{actorId}/standards/",
+    "preferences": "/review-knowledge/{actorId}/preferences/",
+}
+REVIEW_REPOSITORIES = ("strands-agents/harness-SDK",)
+REVIEW_MAX_RESULTS = 5
+# Both end with where the records come from: unlike the run's own stores, nothing the agent says
+# reaches them.
+_REVIEW_STORE_SOURCE = (
+    " Read-only: filled from maintainers' PR reviews, never from your conversations. Only for "
+    "reviewing its changes; the code-review skill says how to query and read them."
+)
+REVIEW_STORE_DESCRIPTIONS = {
+    "standards": (
+        "past maintainer review comments on {repository} PRs, summarized: invariants and pitfalls "
+        "([RULE]) and tastes ([PREFER])." + _REVIEW_STORE_SOURCE
+    ),
+    "preferences": (
+        "past maintainer review comments on {repository} PRs, summarized: what maintainers asked "
+        "reviewers not to flag ([WAIVER]) and tastes ([PREFER]); each is JSON whose `context` says "
+        "where it applies." + _REVIEW_STORE_SOURCE
+    ),
+}
+
 # ``RetrieveMemoryRecords`` caps ``searchCriteria.searchQuery`` at 10,000 characters.
 RETRIEVAL_QUERY_MAX_CHARS = 10_000
 
@@ -75,11 +106,25 @@ def memory_client(config: Config) -> Any:
     return _memory_client(config.get("AWS_PROFILE"), config.aws_region)
 
 
+def review_store_name(repository: str, kind: str) -> str:
+    """A review store's name, e.g. ``harness-sdk-review-standards``."""
+    return f"{repository.rsplit('/', 1)[-1].lower()}-review-{kind}"
+
+
+def recall_store_names(ctx: RuntimeContext | None) -> list[str]:
+    """The stores ``MemoryRecall`` searches on each ask: the run's own, never the review rules."""
+    names = [TEAM_STORE_NAME, TEAM_PREFERENCES_STORE_NAME]
+    if personal_actor(ctx):
+        names += [PERSONAL_STORE_NAME, PERSONAL_PREFERENCES_STORE_NAME]
+    return names
+
+
 def build_memory_manager(config: Config, ctx: RuntimeContext | None = None) -> Any | None:
     """A read-only ``MemoryManager`` over the run's namespaces, or ``None`` without a Memory.
 
-    Team facts and preferences always; a Slack DM adds the person's facts and preferences. Its own
-    per-call injection is off: ``core.agent`` pairs it with the ``MemoryRecall`` plugin.
+    Team facts and preferences always; a Slack DM adds the person's facts and preferences, and a
+    configured PR review memory its review rules. Its own per-call injection is off: ``core.agent``
+    pairs it with the ``MemoryRecall`` plugin.
     """
     if not config.use_long_term_memory:
         return None
@@ -92,7 +137,15 @@ def build_memory_manager(config: Config, ctx: RuntimeContext | None = None) -> A
     raw_session = (ctx.session_id or ctx.session_key) if ctx is not None else None
     session_id = memory_session_id(raw_session) if raw_session else "recall"
 
-    def store(actor: str, namespace: str, name: str, description: str) -> Any:
+    def store(
+        actor: str,
+        namespace: str,
+        name: str,
+        description: str,
+        *,
+        memory_id: str = memory_id,
+        max_search_results: int | None = None,
+    ) -> Any:
         return _cap_search_query(
             AgentCoreMemoryStore(
                 memory_id=memory_id,
@@ -102,6 +155,7 @@ def build_memory_manager(config: Config, ctx: RuntimeContext | None = None) -> A
                 name=name,
                 description=description,
                 writable=False,
+                max_search_results=max_search_results,
                 client=client,
             )
         )
@@ -137,6 +191,19 @@ def build_memory_manager(config: Config, ctx: RuntimeContext | None = None) -> A
             )
         )
         logger.info("long-term memory: personal scope %s enabled for this run", actor)
+    if config.pr_review_memory_id:
+        stores += [
+            store(
+                f"repo:{repository.lower()}",
+                namespace,
+                review_store_name(repository, kind),
+                REVIEW_STORE_DESCRIPTIONS[kind].format(repository=repository),
+                memory_id=str(config.pr_review_memory_id),
+                max_search_results=REVIEW_MAX_RESULTS,
+            )
+            for repository in REVIEW_REPOSITORIES
+            for kind, namespace in REVIEW_NAMESPACES.items()
+        ]
     # Recall reaches the model through ``plugins.memory_recall``, which keeps it in history.
     return MemoryManager(stores=stores, add_tool_config=False, injection=False)
 

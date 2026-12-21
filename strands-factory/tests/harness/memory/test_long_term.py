@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -323,3 +324,69 @@ def test_recall_does_not_search_on_the_attached_files_line():
                                        {"text": '[Attached files] ["/mnt/workspace/uploads/x/r.pdf"]'}]}
     asyncio.run(MemoryRecall(Memory())._render(SimpleNamespace(messages=[ask])))
     assert queries == ["summarize the report"]
+
+
+# --- the PR review memory's stores -----------------------------------------------------------------
+
+REVIEW_CFG = Config(values={**CFG.values, "STRANDLY_PR_REVIEW_MEMORY_ID": "review-mem-1"})
+REVIEW_STORES = ["harness-sdk-review-standards", "harness-sdk-review-preferences"]
+REVIEW_NAMESPACES = [
+    "/review-knowledge/repo:strands-agents/harness-sdk/preferences/",
+    "/review-knowledge/repo:strands-agents/harness-sdk/standards/",
+]
+_EXTRACTOR = Path(__file__).resolve().parents[3] / "pr-review-extractor" / "configs"
+
+
+def test_the_review_stores_are_the_extractors_namespaces_and_repositories():
+    import json
+
+    import yaml
+
+    spec = json.loads((_EXTRACTOR / "memory.json").read_text())
+    templates = {t for s in spec["memoryStrategies"] for t in s["customMemoryStrategy"]["namespaceTemplates"]}
+    assert templates == set(long_term.REVIEW_NAMESPACES.values())
+    repos = [yaml.safe_load(c.read_text())["repo"] for c in _EXTRACTOR.glob("*.yaml") if c.name != "memory.yaml"]
+    assert sorted(repos) == sorted(long_term.REVIEW_REPOSITORIES)
+
+
+def test_the_review_stores_join_only_with_the_review_memory_configured(plane):
+    assert [s.name for s in build_memory_manager(CFG, TEAM)._stores] == ["strandly-memory", "team-preferences"]
+    manager = build_memory_manager(REVIEW_CFG, _dm())
+    assert [s.name for s in manager._stores][-2:] == REVIEW_STORES
+    assert all(s.writable is False for s in manager._stores)
+    assert [t.tool_name for t in manager.tools] == ["search_memory"]
+
+
+def test_search_memory_reads_the_review_memory_by_store_name(plane):
+    manager = build_memory_manager(REVIEW_CFG, TEAM)
+    (search,) = manager.tools
+    asyncio.run(search._tool_func(query="how are overflow errors mapped?", stores=REVIEW_STORES))
+    calls = [p for op, p in plane.calls if op == "RetrieveMemoryRecords"]
+    assert sorted(p["namespace"] for p in calls) == REVIEW_NAMESPACES
+    assert {p["memoryId"] for p in calls} == {"review-mem-1"}
+    assert {p["searchCriteria"]["topK"] for p in calls} == {5}
+    description = search.tool_spec["description"]
+    assert "- harness-sdk-review-standards: past maintainer review comments on strands-agents/harness-SDK" in description
+    # The agent is told it cannot add to them: they are filled from PR reviews, not its replies.
+    assert description.count("Read-only: filled from maintainers' PR reviews, never from your conversations.") == 2
+
+
+def test_recall_never_searches_the_review_memory(plane, text_model):
+    from strands import Agent
+
+    for ctx in (TEAM, _dm()):
+        manager = build_memory_manager(REVIEW_CFG, ctx)
+        recall = MemoryRecall(manager, stores=long_term.recall_store_names(ctx))
+        Agent(model=text_model("ok"), plugins=[manager, recall], callback_handler=None)("what does the build use")
+    memory_ids = {p["memoryId"] for op, p in plane.calls if op == "RetrieveMemoryRecords"}
+    assert memory_ids == {MEMORY_ID}
+
+
+def test_the_code_review_skill_says_how_to_query_and_read_the_rules():
+    from strandly.skills import loader
+
+    skill = " ".join((Path(loader.__file__).parent / "code-review" / "SKILL.md").read_text().split())
+    assert '`stores=["harness-sdk-review-standards", "harness-sdk-review-preferences"]`' in skill
+    assert "A best score under 0.43 means nothing related came back" in skill
+    assert "a rule never blocks or raises a finding on its own" in skill
+    assert "only when it names the same code" in skill
