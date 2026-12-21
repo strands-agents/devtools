@@ -33,14 +33,22 @@ class MemoryRecall(Plugin):
 
     name = "memory-recall"
 
-    def __init__(self, memory: MemoryManager, *, max_entries: int = RECALL_MAX_ENTRIES) -> None:
+    def __init__(
+        self,
+        memory: MemoryManager,
+        *,
+        stores: list[str] | None = None,
+        max_entries: int = RECALL_MAX_ENTRIES,
+    ) -> None:
         """Initialize the plugin.
 
         Args:
             memory: The agent's memory manager, built with ``injection=False``.
+            stores: The stores to recall from, by name; all of them when omitted.
             max_entries: The most memories recalled per ask, across all stores.
         """
         self._memory = memory
+        self._stores = stores
         self._max_entries = max_entries
         # The injector writes at most one block per message under its name, so a retried model
         # call neither searches nor writes again. A search that raises is skipped with a warning.
@@ -60,6 +68,8 @@ class MemoryRecall(Plugin):
         if not query:
             return None
         options = MemorySearchOptions(max_search_results=self._max_entries)
+        if self._stores is not None:
+            options["stores"] = self._stores
         entries = (await self._memory.search(query, options))[: self._max_entries]
         return render_memories(entries) if entries else None
 

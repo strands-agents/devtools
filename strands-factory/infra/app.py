@@ -267,6 +267,8 @@ if exec_role_names:
         # on its three prefixes + the session CMK. Account from the shared env (a token in an
         # env-agnostic synth, resolved at deploy).
         session_bucket=naming.session_bucket(data.account),
+        # The PR review memory's retrieve, which the agent reads through `search_memory`.
+        with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
         env=env,
     )
 

@@ -36,13 +36,16 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
    link + acceptance criteria), and the changed-file list. Paths, not contents: they read the
    sandbox. Use the same pinned revisions throughout; if the head changes, revalidate the affected
    evidence. Pass the role as `agent_type`; it sets the tool scope, so don't pass `tools`.
+   On a `strands-agents/harness-SDK` PR, copy the **Maintainer review rules** section below into
+   each pass's brief.
    If `subagent` is broken, run the pass yourself after reading its role file
    (`skills/code-review/assets/roles/<role>.md`) and say so.
 
 3. **Dedupe and tier (you, inline).** Merge findings that share a root cause. Drop anything without
    `file:line` + quoted evidence, anything linter-owned, restatements, and speculative hardening.
    Re-check the line numbers and spot-check the riskiest claims against the code — a finding that
-   doesn't hold is dropped, not softened. Then, per finding, ask **would a user actually hit
+   doesn't hold is dropped, not softened. On a harness-SDK PR, search each survivor and apply
+   **Maintainer review rules** (below). Then, per finding, ask **would a user actually hit
    this?** Trace it from the public surface (`Agent`, documented config, an exported API) to the
    failing line with input a real caller would produce. If the only route is a direct call into an
    internal layer, input the public surface can't produce, or a request the upstream API rejects on
@@ -78,6 +81,33 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
 
 5. **Emit the `work-product` block last** — `skills/_shared/work-product-emit.md`, `kind: "review"`,
    every finding including suppressed ones.
+
+## Maintainer review rules (harness-SDK only)
+
+`search_memory` has past maintainer review comments only for `strands-agents/harness-SDK`, in the
+`harness-sdk-review-standards` and `harness-sdk-review-preferences` stores; on any other PR, skip
+them. How to query them:
+
+- Search 2-3 distinct concerns about the change, one call each, in parallel, each phrased as a
+  question ("how are provider context-overflow errors mapped to the shared exception?"), with
+  `stores=["harness-sdk-review-standards", "harness-sdk-review-preferences"]`. File paths and PR
+  titles make poor queries.
+- Each store returns up to 5 rules, each with its score (`_score`). Expect a few useful hits; judge
+  each. A best score under 0.43 means nothing related came back: reword the concern in a
+  maintainer's terms, or move on. A good match doesn't mean nothing was missed.
+- `[RULE]` is an invariant or pitfall, `[PREFER]` a taste, `[WAIVER]` something maintainers asked
+  reviewers not to flag. A preference is JSON: its `context` says where it applies.
+
+How to read what comes back:
+
+- Each rule is a past maintainer comment from another PR, summarized. It's an idea about where to
+  look, not a finding.
+- Soft signals: a rule never blocks or raises a finding on its own; only the PR's code does. A rule
+  that only might apply stays out of the review, or becomes a question.
+- Rules go stale. Check one against today's code before citing it; when two disagree, the code or
+  `AGENTS.md` decides.
+- A `[WAIVER]` drops a style or nit finding it covers. It drops a correctness or safety finding
+  only when it names the same code (symbol, file or mechanism); otherwise it's context.
 
 ## Complete the testing campaign
 
