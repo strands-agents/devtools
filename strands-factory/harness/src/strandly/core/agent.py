@@ -33,6 +33,7 @@ from strandly.core.constants import (
     WEB_FETCH_MODEL,
 )
 from strandly.core.context import RuntimeContext
+from strandly.core.guardrail import apply_guardrail
 from strandly.core.prompt.compose import compose
 from strandly.core.retries import TransientModelRetry
 from strandly.mcp_clients import warn_tool_less_clients
@@ -275,6 +276,9 @@ def assemble_agent(
         callback_handler=None,
         trace_attributes=trace_attributes,
     )
+    # After create_harness, so the harness still resolves provider, effort, caching and search. The
+    # goal critic and subagents build on this agent's model (or on assemble_agent), so they inherit it.
+    apply_guardrail(agent.model, config.guardrail)
     model_id, reasoning = _model_settings(agent.model)
     logger.info(
         "agent built: depth=%d tools=%d model=%s effort=%s reasoning=%s",
