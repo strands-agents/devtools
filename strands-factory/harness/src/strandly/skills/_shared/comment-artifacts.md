@@ -15,7 +15,7 @@ the point across faster than a sentence would, one per point, and keep the comme
 
 1. Render it and look at it first (`skills/diagrams`).
 2. Commit it to an orphan `review-assets` branch on your own fork of the target repo (fork it with
-   REST `POST /repos/{o}/{r}/forks` if you have none), under `<repo>/<number>/<name>.png`.
+   REST `POST /repos/{o}/{r}/forks` if you have none), under `<number>/<name>.png`.
    Never commit it to the PR's branch or to the target repo.
 3. Embed it with a commit-pinned URL so later pushes can't change it:
    `![what it shows](https://raw.githubusercontent.com/<you>/<repo>/<sha>/<path>)`.
