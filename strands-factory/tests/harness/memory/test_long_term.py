@@ -367,6 +367,8 @@ def test_search_memory_reads_the_review_memory_by_store_name(plane):
     assert {p["searchCriteria"]["topK"] for p in calls} == {5}
     description = search.tool_spec["description"]
     assert "- harness-sdk-review-standards: past maintainer review comments on strands-agents/harness-SDK" in description
+    # The agent is told it cannot add to them: they are filled from PR reviews, not its replies.
+    assert description.count("Read-only: filled from maintainers' PR reviews, never from your conversations.") == 2
 
 
 def test_recall_never_searches_the_review_memory(plane, text_model):

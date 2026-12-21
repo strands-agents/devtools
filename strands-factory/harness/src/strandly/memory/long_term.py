@@ -54,17 +54,21 @@ REVIEW_NAMESPACES = {
 }
 REVIEW_REPOSITORIES = ("strands-agents/harness-SDK",)
 REVIEW_MAX_RESULTS = 5
+# Both end with where the records come from: unlike the run's own stores, nothing the agent says
+# reaches them.
+_REVIEW_STORE_SOURCE = (
+    " Read-only: filled from maintainers' PR reviews, never from your conversations. Only for "
+    "reviewing its changes; the code-review skill says how to query and read them."
+)
 REVIEW_STORE_DESCRIPTIONS = {
     "standards": (
         "past maintainer review comments on {repository} PRs, summarized: invariants and pitfalls "
-        "([RULE]) and tastes ([PREFER]). Only for reviewing its changes; the code-review skill says "
-        "how to query and read them."
+        "([RULE]) and tastes ([PREFER])." + _REVIEW_STORE_SOURCE
     ),
     "preferences": (
         "past maintainer review comments on {repository} PRs, summarized: what maintainers asked "
         "reviewers not to flag ([WAIVER]) and tastes ([PREFER]); each is JSON whose `context` says "
-        "where it applies. Only for reviewing its changes; the code-review skill says how to query "
-        "and read them."
+        "where it applies." + _REVIEW_STORE_SOURCE
     ),
 }
 
