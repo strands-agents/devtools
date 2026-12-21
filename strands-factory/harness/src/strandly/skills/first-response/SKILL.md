@@ -19,7 +19,8 @@ or run the role (`skills/first-response/assets/roles/first-responder.md`) yourse
 use `bug-verify` instead — this skill drafts and doesn't post.
 
 You get back: a ticket (summary, likelihood, repro verdict + output, suspected area, priority for
-confirmed bugs, duplicates, recommended labels), a disposition, and a draft comment.
+confirmed bugs, duplicates, recommended labels), a disposition, and a draft comment. Code,
+diagrams and long output in the draft follow `skills/_shared/comment-artifacts.md`.
 
 End with one `work-product` block (`skills/_shared/work-product-emit.md`, `kind: "first-response"`)
 mapped from the role's output; omit `priority` for any unconfirmed verdict:

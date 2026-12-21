@@ -71,6 +71,8 @@ at a concrete, evidence-grounded problem the author doesn't already know. Precis
    - Inline comments for 🔴 and the top few 🟡 only (a 30-comment review is an ignored review),
      each written per **Write an inline finding** below.
    - Design points as questions ("would it be simpler to…?"); directive only for grounded 🔴.
+   - A Mermaid diagram, image or gist where it makes a finding faster to grasp than prose:
+     `skills/_shared/comment-artifacts.md`.
    - On a PR update, review only the new diff; never re-nag resolved threads — but a thread the
      author resolved themselves isn't decided; re-check it silently.
    - Public API changed and no `api/needs-review` / `api/review-complete` label → say so in the

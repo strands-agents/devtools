@@ -27,7 +27,7 @@ Protocol (oracle, Path A/B, verdicts, urgency, comment templates): `skills/bug-v
    disagree, execution wins the verdict and the tension goes in the report. Score P0–P3 (protocol
    rubric) for Reproduced verdicts only, `N/A` otherwise.
 4. **Report, then at most one comment.** The report (always): verdict, suspected area + mechanism,
-   repro script + output in `<details>`, urgency lines, version-skew note, label recommendations,
+   repro script + output in `<details>` (a gist when long: `skills/_shared/comment-artifacts.md`), urgency lines, version-skew note, label recommendations,
    missing-info list, next steps. Before posting either protocol comment, **re-run the deciding
    script yourself** in a clean shell and check it against the reporter's oracle *and* the suspected
    area — a clean run of the wrong code path proves nothing; never patch the script to make the
