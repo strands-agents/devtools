@@ -154,6 +154,18 @@ Merging code never deploys. Each round is an explicit action, and running two de
 
 To upgrade an existing deployment, deploy the Sandbox stack (round 1) before the AgentRuntime stack (round 2): the agent runtime may depend on what a new sandbox image adds. A sandbox session keeps the image it started with until it ends, so a new runtime can meet an old sandbox. Chat attachments are one such case: until the session ends, its files do not arrive, and the agent says that the sandbox image is older than the runtime. Starting a new session fixes it.
 
+## Local development sandbox
+
+A deployed agent always runs the model's file and shell tools in the sandbox AgentCore Runtime. To develop against the harness on your own machine without deploying the Sandbox stack, you can name a running Docker container instead:
+
+```bash
+docker run -d --name strandly-dev -v "$PWD/work:/work" <image-with-your-tools> sleep infinity
+export STRANDLY_LOCAL_DOCKER_CONTAINER=strandly-dev   # required to opt in
+export STRANDLY_LOCAL_DOCKER_WORKDIR=/work            # optional, default /work
+```
+
+Every file and exec tool then runs through `docker exec` in that container. The harness passes it no credential: the `use_github` token stays in the agent's process, and `STRANDLY_SANDBOX_GIT_TOKEN` is not forwarded, so put nothing secret in the container. `STRANDLY_SANDBOX_RUNTIME_ARN` takes precedence when both are set, and with neither set the harness still refuses to build a sandbox. This is for development only; it has none of the deployed sandbox's isolation, session TTL or per-session filesystems.
+
 ## Configure integrations
 
 Integrations turn on when their credential is in the config secret. The Backend stack keeps its own keys current and never overwrites keys you add, so add these by hand in Secrets Manager:

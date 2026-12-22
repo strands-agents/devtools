@@ -1,7 +1,10 @@
-"""Sandbox selection: the sandbox AgentCore Runtime (``STRANDLY_SANDBOX_RUNTIME_ARN``), always.
+"""Sandbox selection: the sandbox AgentCore Runtime (``STRANDLY_SANDBOX_RUNTIME_ARN``), or, for
+local development only, a named Docker container (``STRANDLY_LOCAL_DOCKER_CONTAINER``).
 
 One instance is injected into every file and exec tool, so all execution shares one isolation
-boundary. There is no local fallback: Strandly runs deployed only.
+boundary. There is still no fallback to the agent's own process: with neither setting, building a
+sandbox fails closed. The Docker option must be chosen explicitly, and the runtime ARN wins when both
+are set.
 """
 
 from __future__ import annotations
@@ -27,6 +30,11 @@ if TYPE_CHECKING:
     from strandly.sandbox.ttl import SessionTtl
 
 logger = logging.getLogger(__name__)
+
+#: Local development: run every file and exec tool in this already-running Docker container.
+LOCAL_DOCKER_CONTAINER_ENV = "STRANDLY_LOCAL_DOCKER_CONTAINER"
+#: Working directory inside that container (default ``/work``).
+LOCAL_DOCKER_WORKDIR_ENV = "STRANDLY_LOCAL_DOCKER_WORKDIR"
 
 
 class SandboxNotConfiguredError(RuntimeError):
@@ -140,10 +148,24 @@ def build_sandbox(config: Config, ctx: RuntimeContext | None = None) -> Sandbox:
             # once, past the longest possible run).
             ttl=_session_ttl(config),
         )
+    container = config.get(LOCAL_DOCKER_CONTAINER_ENV)
+    if container:
+        # Local development only. The container is a separate isolation boundary from the agent's
+        # process: it gets no credential from here (no use_github token, no sandbox git token), so
+        # whatever the model runs there can read only what the operator put in the container.
+        from strands.sandbox.docker import DockerSandbox
+
+        logger.warning(
+            "sandbox: local Docker container %r (%s); for development only, not a deployed setup",
+            container,
+            LOCAL_DOCKER_CONTAINER_ENV,
+        )
+        return DockerSandbox(container, working_dir=config.get(LOCAL_DOCKER_WORKDIR_ENV) or "/work")
     raise SandboxNotConfiguredError(
         f"{AGENTCORE_SANDBOX_RUNTIME_ENV} is not set: refusing to execute the model's shell "
         "commands inside the agent's own container, beside its secrets. Set it to the sandbox "
-        "runtime's ARN (the Sandbox stack's SandboxRuntimeArn output) and redeploy."
+        "runtime's ARN (the Sandbox stack's SandboxRuntimeArn output) and redeploy, or, for local "
+        f"development, set {LOCAL_DOCKER_CONTAINER_ENV} to a running Docker container."
     )
 
 
@@ -169,4 +191,11 @@ def is_unwoken(sandbox: Any) -> bool:
         return False
 
 
-__all__ = ["SandboxNotConfiguredError", "build_sandbox", "is_unwoken", "supports_first_use_hooks"]
+__all__ = [
+    "LOCAL_DOCKER_CONTAINER_ENV",
+    "LOCAL_DOCKER_WORKDIR_ENV",
+    "SandboxNotConfiguredError",
+    "build_sandbox",
+    "is_unwoken",
+    "supports_first_use_hooks",
+]
