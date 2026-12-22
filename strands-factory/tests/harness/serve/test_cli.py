@@ -355,6 +355,13 @@ class _FakePeopleDdb:
     def scan(self, **kw):
         return {"Items": list(self.rows.values())}
 
+    def update_item(self, TableName, Key, UpdateExpression, ConditionExpression, ExpressionAttributeValues=None):
+        row = self.rows[Key["person_id"]["S"]]  # KeyError stands in for the failed condition
+        if UpdateExpression.startswith("SET senior_reviewer"):
+            row["senior_reviewer"] = ExpressionAttributeValues[":t"]
+        else:
+            row.pop("senior_reviewer", None)
+
     def query(self, **kw):
         attr = kw["ExpressionAttributeNames"]["#k"]
         value = kw["ExpressionAttributeValues"][":v"]["S"]
@@ -393,6 +400,38 @@ def test_people_add_list_remove_round_trip(people_ddb, capsys, monkeypatch):
 
     assert main(["people", "remove", "example-maintainer"]) == 0
     assert people_ddb.rows == {}
+
+
+def test_people_add_senior_reviewer_is_set_kept_on_replace_and_cleared(people_ddb, capsys, monkeypatch):
+    import json
+
+    from strandly.serve.cli.main import main
+
+    monkeypatch.setenv("STRANDLY_PEOPLE_TABLE", "strandly-dev-people")
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    assert main(["people", "add", "alice", "--github", "alice", "--senior-reviewer"]) == 0
+    assert json.loads(capsys.readouterr().out)["senior_reviewer"] is True
+    assert main(["people", "add", "alice", "--github", "alice", "--name", "Alice"]) == 0  # no flag: kept
+    assert people_ddb.rows["alice"]["senior_reviewer"] == {"BOOL": True}
+    assert main(["people", "add", "alice", "--github", "alice", "--no-senior-reviewer"]) == 0
+    assert "senior_reviewer" not in people_ddb.rows["alice"]
+
+
+def test_people_set_senior_flags_by_login_and_keeps_the_rest_of_the_row(people_ddb, capsys, monkeypatch):
+    from strandly.serve.cli.main import main
+
+    monkeypatch.setenv("STRANDLY_PEOPLE_TABLE", "strandly-dev-people")
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    assert main(["people", "add", "alice", "--github", "Alice", "--name", "Alice A", "--role", "maintainer"]) == 0
+    assert main(["people", "set-senior", "alice"]) == 0
+    row = people_ddb.rows["alice"]
+    assert row["senior_reviewer"] == {"BOOL": True}
+    assert (row["name"], row["role"]) == ({"S": "Alice A"}, {"S": "maintainer"})
+    assert main(["people", "set-senior", "alice", "--off"]) == 0
+    assert "senior_reviewer" not in people_ddb.rows["alice"]
+    capsys.readouterr()
+    assert main(["people", "set-senior", "alice", "nobody"]) == 1
+    assert "nobody" in capsys.readouterr().err and "senior_reviewer" not in people_ddb.rows["alice"]
 
 
 def test_people_add_rejects_a_person_without_identities(people_ddb, capsys, monkeypatch):

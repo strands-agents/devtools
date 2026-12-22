@@ -514,3 +514,80 @@ def test_direct_invoke_person_refuses_an_ambiguous_login():
     directory = people.PeopleDirectory(FakeDdb(EXAMPLEPERSON, twin), TABLE)
     event = {"headers": {"x-strandly-person": "github:example-maintainer"}}
     assert people.direct_invoke_person(event, directory) is None
+
+
+# ---- senior reviewer (read by workflows for review trust; never authorizes, never introduced) ----
+
+
+def test_senior_reviewer_round_trips_and_is_omitted_when_false():
+    item = people.person_to_item(people.Person("alice", github_login="alice", senior_reviewer=True), now=NOW)
+    assert item["senior_reviewer"] == {"BOOL": True}
+    parsed = people.person_from_item(item)
+    assert parsed is not None and parsed.senior_reviewer
+    assert "senior" not in parsed.introduction().lower()
+    assert "senior_reviewer" not in people.person_to_item(people.Person("bob", github_login="bob"), now=NOW)
+
+
+@pytest.mark.parametrize("stored", [{"S": "true"}, {"BOOL": False}, {"N": "1"}])
+def test_a_hand_written_senior_reviewer_other_than_bool_true_reads_as_false(stored):
+    item = _item("alice", github_login="alice")
+    item["senior_reviewer"] = stored
+    person = people.person_from_item(item)
+    assert person is not None and not person.senior_reviewer
+
+
+def test_senior_github_logins_needs_an_enabled_flagged_row_with_a_login():
+    rows = [
+        people.Person("a", github_login="alice", senior_reviewer=True),
+        people.Person("b", github_login="bob", senior_reviewer=True),
+        people.Person("c", github_login="carol"),
+        people.Person("d", github_login="dave", senior_reviewer=True, enabled=False),
+        people.Person("e", slack_user_id="U0ERIN", senior_reviewer=True),  # no GitHub login
+    ]
+    assert people.senior_github_logins(rows) == ["alice", "bob"]
+
+
+def test_team_github_logins_is_every_enabled_row_with_a_login():
+    rows = [
+        people.Person("a", github_login="alice"),
+        people.Person("b", github_login="bob", senior_reviewer=True),
+        people.Person("c", github_login="carol", enabled=False),
+        people.Person("d", slack_user_id="U0DAVE"),
+    ]
+    assert people.team_github_logins(rows) == ["alice", "bob"]
+
+
+class _UpdateDdb:
+    """``scan`` over fixed rows; records every ``update_item``."""
+
+    def __init__(self, items):
+        self.items, self.updates = items, []
+
+    def scan(self, **_kw):
+        return {"Items": self.items}
+
+    def update_item(self, **kw):
+        self.updates.append(kw)
+
+
+def test_set_senior_reviewer_updates_only_the_flag_on_resolved_rows():
+    ddb = _UpdateDdb([_item("alice-id", github_login="Alice", name="Alice"), _item("bob-id", github_login="bob")])
+    assert people.set_senior_reviewer(ddb, "t", ["@alice", "BOB"], senior=True) == ["alice-id", "bob-id"]
+    assert [u["Key"] for u in ddb.updates] == [{"person_id": {"S": "alice-id"}}, {"person_id": {"S": "bob-id"}}]
+    assert all(u["UpdateExpression"] == "SET senior_reviewer = :t" for u in ddb.updates)
+    assert all(u["ConditionExpression"] == "attribute_exists(person_id)" for u in ddb.updates)
+    ddb.updates.clear()
+    people.set_senior_reviewer(ddb, "t", ["alice"], senior=False)
+    assert ddb.updates[0]["UpdateExpression"] == "REMOVE senior_reviewer"
+
+
+@pytest.mark.parametrize("logins", [["alice", "nobody"], ["carol"]])
+def test_set_senior_reviewer_writes_nothing_unless_every_login_resolves_to_one_row(logins):
+    ddb = _UpdateDdb([
+        _item("alice-id", github_login="alice"),
+        _item("carol-1", github_login="carol"),
+        _item("carol-2", github_login="carol"),
+    ])
+    with pytest.raises(ValueError, match="unresolved"):
+        people.set_senior_reviewer(ddb, "t", logins, senior=True)
+    assert ddb.updates == []

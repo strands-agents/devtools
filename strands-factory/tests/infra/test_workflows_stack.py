@@ -1,0 +1,154 @@
+"""WorkflowsStack: an isolated runtime with scoped grants, a kept run table, direct schedules, no-action alarms."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import aws_cdk as cdk
+import pytest
+from aws_cdk.assertions import Match, Template
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "infra"))
+from stacks.common import Naming  # noqa: E402
+from stacks.workflow_schedules import SCHEDULES, WorkflowSchedule  # noqa: E402
+from stacks.workflows_stack import INVOKE_RUNTIME_TARGET, WorkflowsStack  # noqa: E402
+
+_ENV = cdk.Environment(account="111111111111", region="us-west-2")
+_NAMING = Naming(name="example-agent", env="prod")
+SECRET = "arn:aws:secretsmanager:us-west-2:111111111111:secret:example-agent-prod-config-AbCdEf"
+MEMORY = "example_agent_prod_review_memory-AbCdEfGhIj"
+
+
+def _stack(tmp_path: Path, **kwargs: Any) -> WorkflowsStack:
+    (tmp_path / "main.py").write_text("")
+    args: dict[str, Any] = {
+        "naming": _NAMING, "code_asset_dir": str(tmp_path), "secret_arn": SECRET,
+        "pr_review_memory_id": MEMORY, "pr_review_decider_endpoint": "pr-review-decider-v2",
+        "pr_review_decider_region": "us-east-1", "env": _ENV, **kwargs,
+    }
+    return WorkflowsStack(cdk.App(), "Workflows", **args)
+
+
+@pytest.fixture
+def template(tmp_path: Path) -> Template:
+    return Template.from_stack(_stack(tmp_path))
+
+
+def _flat(value: Any) -> str:
+    """A CloudFormation string with every intrinsic replaced by ``<ref>``."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict) and "Fn::Join" in value:
+        sep, parts = value["Fn::Join"]
+        return sep.join(_flat(p) for p in parts)
+    return "<ref>"
+
+
+def _statements(t: Template, role_logical_prefix: str) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for logical, res in t.find_resources("AWS::IAM::Policy").items():
+        if logical.startswith(role_logical_prefix):
+            for st in res["Properties"]["PolicyDocument"]["Statement"]:
+                out[st.get("Sid") or json.dumps(st["Action"])] = st
+    return out
+
+
+def test_runtime_is_its_own_with_the_workflow_environment(template: Template) -> None:
+    (runtime,) = template.find_resources("AWS::BedrockAgentCore::Runtime").values()
+    props = runtime["Properties"]
+    assert props["AgentRuntimeName"] == "example_agent_prod_workflows"
+    assert props["AgentRuntimeArtifact"]["CodeConfiguration"]["EntryPoint"] == ["main.py"]
+    env = props["EnvironmentVariables"]
+    assert env["STRANDLY_PR_REVIEW_DECIDER_ENDPOINT"] == "pr-review-decider-v2"
+    assert env["STRANDLY_PR_REVIEW_DECIDER_REGION"] == "us-east-1"
+    assert env["STRANDLY_PR_REVIEW_MEMORY_ID"] == MEMORY and env["STRANDLY_SECRETS_ARN"] == SECRET
+    assert env["STRANDLY_PEOPLE_TABLE"] == "example-agent-prod-people"
+    assert env["STRANDLY_WORKFLOWS_METRICS_NAMESPACE"] == "Example-agent-prod/Workflows"
+    assert props["LifecycleConfiguration"]["MaxLifetime"] == 28_800
+
+
+def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None:
+    sts = _statements(template, "ExecRole")
+    mine = {sid: st for sid, st in sts.items() if not sid.startswith("[")}
+    assert {
+        "WorkflowRunTable", "WorkflowMetrics", "PrReviewDecider", "PrReviewMemoryWrite",
+        "ConfigSecretGitHubToken", "PeopleDirectoryRead",
+    } <= set(mine)
+    assert mine["PrReviewDecider"]["Action"] == "sagemaker:InvokeEndpoint"
+    assert _flat(mine["PrReviewDecider"]["Resource"]).endswith(":sagemaker:us-east-1:111111111111:endpoint/pr-review-decider-v2")
+    assert mine["PrReviewMemoryWrite"]["Action"] == ["bedrock-agentcore:CreateEvent", "bedrock-agentcore:ListMemoryRecords"]
+    assert _flat(mine["PrReviewMemoryWrite"]["Resource"]).endswith(f":memory/{MEMORY}")
+    assert mine["PeopleDirectoryRead"]["Action"] == "dynamodb:Scan"
+    assert mine["WorkflowMetrics"]["Condition"] == {"StringEquals": {"cloudwatch:namespace": "Example-agent-prod/Workflows"}}
+    every_action = json.dumps([st["Action"] for st in sts.values()])
+    for forbidden in ("bedrock:InvokeModel", "sagemaker:CreateEndpoint", "iam:PassRole", "DeleteEvent", "DeleteMemoryRecord"):
+        assert forbidden not in every_action
+
+
+def test_run_table_is_kept_forever(template: Template) -> None:
+    template.has_resource("AWS::DynamoDB::Table", {
+        "DeletionPolicy": "Retain",
+        "Properties": Match.object_like({
+            "TableName": "example-agent-prod-workflow-runs",
+            "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
+            "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": True},
+        }),
+    })
+    (table,) = template.find_resources("AWS::DynamoDB::Table").values()
+    assert "TimeToLiveSpecification" not in table["Properties"]
+
+
+def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Template) -> None:
+    schedules = template.find_resources("AWS::Scheduler::Schedule")
+    assert len(schedules) == len(SCHEDULES)
+    (sched,) = schedules.values()
+    props = sched["Properties"]
+    assert props["Name"] == "pr-review-refresh-harness-sdk" and props["State"] == "ENABLED"
+    assert props["ScheduleExpression"] == "cron(0 6 * * ? *)" and props["ScheduleExpressionTimezone"] == "UTC"
+    target = props["Target"]
+    assert target["Arn"] == INVOKE_RUNTIME_TARGET
+    assert target["RetryPolicy"] == {"MaximumEventAgeInSeconds": 3600, "MaximumRetryAttempts": 3}
+    assert "DeadLetterConfig" in target
+    request = json.loads(_flat(target["Input"]))
+    assert request["agentRuntimeArn"] == "<ref>"
+    assert request["runtimeSessionId"] == "strandly-workflow-pr-review-refresh-harness-sdk-<aws.scheduler.execution-id>"
+    assert json.loads(request["payload"]) == {
+        "workflow": "pr-review-refresh", "params": {"repo_config": "harness-sdk"}, "trigger": "schedule",
+        "scheduledTime": "<aws.scheduler.scheduled-time>", "executionId": "<aws.scheduler.execution-id>",
+    }
+
+
+def test_scheduler_role_can_only_invoke_the_workflows_runtime_and_dead_letter(template: Template) -> None:
+    sts = _statements(template, "SchedulerRole")
+    actions = sorted(a for st in sts.values() for a in ([st["Action"]] if isinstance(st["Action"], str) else st["Action"]))
+    assert "bedrock-agentcore:InvokeAgentRuntime" in actions
+    assert all(a == "bedrock-agentcore:InvokeAgentRuntime" or a.startswith("sqs:") for a in actions)
+    roles = template.find_resources("AWS::IAM::Role")
+    trust = next(r for k, r in roles.items() if k.startswith("SchedulerRole"))["Properties"]["AssumeRolePolicyDocument"]
+    cond = trust["Statement"][0]["Condition"]["StringEquals"]
+    assert _flat(cond["aws:SourceArn"]).endswith(":schedule-group/example-agent-prod-workflows")
+
+
+def test_alarms_exist_but_notify_nobody(template: Template) -> None:
+    alarms = template.find_resources("AWS::CloudWatch::Alarm")
+    names = {a["Properties"]["AlarmName"] for a in alarms.values()}
+    assert names == {"example-agent-prod-workflow-pr-review-refresh-failed", "example-agent-prod-workflows-undelivered"}
+    for alarm in alarms.values():
+        assert alarm["Properties"]["ActionsEnabled"] is False
+        assert not alarm["Properties"].get("AlarmActions")
+
+
+def test_schedules_can_be_created_disabled(tmp_path: Path) -> None:
+    t = Template.from_stack(_stack(tmp_path, schedules_enabled=False,
+                                   schedules=[WorkflowSchedule("pr-review-refresh", {"repo_config": "harness-sdk"}, "harness-sdk")]))
+    (sched,) = t.find_resources("AWS::Scheduler::Schedule").values()
+    assert sched["Properties"]["State"] == "DISABLED"
+
+
+@pytest.mark.parametrize("missing", ["secret_arn", "pr_review_memory_id", "pr_review_decider_endpoint"])
+def test_required_inputs(tmp_path: Path, missing: str) -> None:
+    with pytest.raises(ValueError, match=missing):
+        _stack(tmp_path, **{missing: ""})

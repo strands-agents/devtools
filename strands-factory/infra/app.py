@@ -31,6 +31,7 @@ from stacks.runtime_iam_stack import RuntimeIamStack
 from stacks.sandbox_stack import SandboxStack
 from stacks.scheduler_stack import SchedulerStack
 from stacks.slack_stack import SlackStack
+from stacks.workflows_stack import WorkflowsStack
 
 from strandly.core.config import SLACK_HOME_CHANNEL_ENABLED, home_channel_enabled
 from strandly.extensions import apply_deployment_extensions
@@ -361,6 +362,33 @@ if all(_agent_inputs[key] for key in ("secret_arn", "memory_id", "sandbox_runtim
         traces_sampler=ctx("traces_sampler") or DEFAULT_TRACES_SAMPLER,
         traces_sampler_arg=ctx("traces_sampler_arg") or "",
         **_agent_inputs,
+        env=env,
+    )
+
+# Workflows: the isolated workflows runtime, its run table, schedules, DLQ and alarms. Opt-in
+# (-c workflows_enabled=true) and needs the Backend outputs it writes to (SecretArn,
+# PrReviewMemoryId) plus the existing Strands Decider endpoint. The code bundle is REQUIRED once it
+# is enabled (built by infra/scripts/build_workflows_bundle.py, default infra/build/workflows).
+if ctx_bool("workflows_enabled", False):
+    _workflows_asset = Path(
+        ctx("workflows_code_asset") or Path(__file__).resolve().parent / "build" / "workflows"
+    )
+    if not (_workflows_asset / "main.py").is_file():
+        raise SystemExit(
+            f"the Workflows stack needs the workflows bundle at {_workflows_asset} (build it with "
+            "`python infra/scripts/build_workflows_bundle.py --out infra/build/workflows`, or pass "
+            "-c workflows_code_asset=<dir>)."
+        )
+    WorkflowsStack(
+        app,
+        naming.stack("Workflows"),
+        naming=naming,
+        code_asset_dir=str(_workflows_asset),
+        secret_arn=ctx("secret_arn") or "",
+        pr_review_memory_id=ctx("pr_review_memory_id") or "",
+        pr_review_decider_endpoint=ctx("pr_review_decider_endpoint") or "",
+        pr_review_decider_region=ctx("pr_review_decider_region"),
+        schedules_enabled=ctx_bool("workflow_schedules_enabled", True),
         env=env,
     )
 

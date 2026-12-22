@@ -199,8 +199,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="drop the row's portal-user binding (without a --cognito* flag, a replaced row keeps it)",
     )
     p_add.add_argument(
+        "--senior-reviewer",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="their PR review comments count as senior (--no-senior-reviewer clears it); omitted keeps the stored flag",
+    )
+    p_add.add_argument(
         "--disabled", action="store_true", help="store the row but let it authorize nothing"
     )
+    p_senior = people_sub.add_parser(
+        "set-senior", help="flag people as senior PR reviewers by GitHub login (changes nothing else on the row)"
+    )
+    p_senior.add_argument("github_logins", nargs="+", help="GitHub logins of existing rows")
+    p_senior.add_argument("--off", action="store_true", help="clear the flag instead")
     p_remove = people_sub.add_parser("remove", help="delete a person")
     p_remove.add_argument("person_id")
 
@@ -262,6 +273,9 @@ def _people_command(args: argparse.Namespace) -> int:
                 # Replacing a row keeps its portal-user binding, as the people-admin UI does: an
                 # edit of a name or role must not silently move a person's portal runs to team memory.
                 cognito_sub = _stored_cognito_sub(client, table, args.person_id)
+            senior_reviewer = args.senior_reviewer
+            if senior_reviewer is None:  # like the portal binding: a replaced row keeps its flag
+                senior_reviewer = _stored_item(client, table, args.person_id).get("senior_reviewer") == {"BOOL": True}
             stored = people.upsert_person(
                 client,
                 table,
@@ -273,12 +287,21 @@ def _people_command(args: argparse.Namespace) -> int:
                     slack_user_id=args.slack,
                     enabled=not args.disabled,
                     cognito_sub=cognito_sub,
+                    senior_reviewer=senior_reviewer,
                 ),
             )
         except ValueError as e:
             print(f"people add: {e}", file=sys.stderr)
             return 1
         print(json.dumps(vars(stored), indent=2))
+        return 0
+    if args.people_command == "set-senior":
+        try:
+            updated = people.set_senior_reviewer(client, table, args.github_logins, senior=not args.off)
+        except ValueError as e:
+            print(f"people set-senior: {e}", file=sys.stderr)
+            return 1
+        print(json.dumps({"senior_reviewer": not args.off, "person_ids": updated}, indent=2))
         return 0
     people.remove_person(client, table, args.person_id)
     print(f"removed {args.person_id}")
@@ -287,10 +310,20 @@ def _people_command(args: argparse.Namespace) -> int:
 
 def _stored_cognito_sub(client: Any, table: str, person_id: str) -> str:
     """The portal user the existing row ``person_id`` is bound to, or ``""``."""
+    return _stored_attr(client, table, person_id, "cognito_sub")
+
+
+def _stored_item(client: Any, table: str, person_id: str) -> dict[str, Any]:
+    """The existing row ``person_id`` as a low-level item, or ``{}``."""
     got = client.get_item(
         TableName=table, Key={"person_id": {"S": person_id.strip().lower()}}, ConsistentRead=True
     )
-    value = (got.get("Item") or {}).get("cognito_sub", {}).get("S")
+    return got.get("Item") or {}
+
+
+def _stored_attr(client: Any, table: str, person_id: str, attr: str) -> str:
+    """The string attribute ``attr`` of the existing row ``person_id``, or ``""``."""
+    value = _stored_item(client, table, person_id).get(attr, {}).get("S")
     return value if isinstance(value, str) else ""
 
 

@@ -2,11 +2,13 @@
 repo: strands-agents/harness-SDK
 
 scrape:
-  # Optional ISO date cutoff; scrapes all historical MERGED/CLOSED PRs by default
+  # Window on merge/close time: ISO date or a duration back from now (7d, 36h, 2w); --since overrides.
+  # null scrapes all historical MERGED/CLOSED PRs.
   since: null
 
 trust:
-  # Discrete buckets: senior (1.00) / high_volume (0.78) / team (0.65)
+  # Discrete buckets: senior (1.00) / high_volume (0.78) / team (0.65). Automatic tiers come from
+  # OWNER / CODEOWNERS / all-time commits (high_volume >= 40, team >= 3), never the scrape window.
   # Members are fetched at scrape time (token needs read:org).
   senior_team: strands-agents/senior-contributors
   # Logins containing "agent" (e.g. strandly-the-agent) are excluded as bots by default.

@@ -317,6 +317,35 @@ class Naming:
         """The SQS queue every job schedule sends a fire it could not deliver to."""
         return f"{self.hyphen}-schedules-dlq"
 
+    # ---- workflows (WorkflowsStack): their own runtime, role, run table, schedules, DLQ ----
+    @property
+    def workflows_runtime(self) -> str:
+        """The workflows AgentCore Runtime (``strandly_workflows``): every workflow runs here."""
+        return f"{self.under}_workflows"
+
+    @property
+    def workflows_exec_role(self) -> str:
+        return f"{self.hyphen}-workflows-runtime"
+
+    @property
+    def workflow_runs_table(self) -> str:
+        """One row per workflow run plus one lock row per (workflow, key); kept forever."""
+        return f"{self.hyphen}-workflow-runs"
+
+    @property
+    def workflows_schedule_group(self) -> str:
+        return f"{self.hyphen}-workflows"
+
+    @property
+    def workflows_scheduler_role(self) -> str:
+        """The role workflow schedules run as: invoke the workflows runtime, nothing else."""
+        return f"{self.hyphen}-workflows-scheduler"
+
+    @property
+    def workflows_dlq(self) -> str:
+        """Where a workflow schedule sends a fire it could not deliver."""
+        return f"{self.hyphen}-workflows-dlq"
+
     @property
     def watches_table(self) -> str:
         """The retired watcher's watches; the invoker converts any still active into check jobs."""

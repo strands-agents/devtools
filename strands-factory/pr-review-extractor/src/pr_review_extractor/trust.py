@@ -24,12 +24,13 @@ TEAM_ASSOCIATIONS: set[AuthorAssociation] = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 TIER_WEIGHTS: dict[TrustTier, float] = {"senior": 1.00, "high_volume": 0.78, "team": 0.65, "untrusted": 0.00}
 
-# Activity gates for automatic classification of org/repo team members
-HIGH_VOLUME_MIN_MERGES = 50
-HIGH_VOLUME_MIN_REVIEWS = 100
-TEAM_MIN_MERGES = 3
-TEAM_MIN_REVIEWS = 5
-TEAM_MIN_COMMITS = 10
+# Activity gates for automatic classification of org/repo team members. They read only the
+# all-time commit count (`/contributors`, a few requests, independent of the scrape window), so a
+# short-window scrape tiers people the same as a full-history one. Merge/review counts are
+# window-dependent and are reported, not tiered on. On harness-SDK's full history these gates
+# reproduce the earlier merge/review-count tiers for all but one rarely-committing reviewer.
+HIGH_VOLUME_MIN_COMMITS = 40
+TEAM_MIN_COMMITS = 3
 
 DEFAULT_BOT_PATTERNS: tuple[str, ...] = (
     r".*\[bot\]$", r".*[-_]bot$", r"agent",  # any login containing "agent" is automation
@@ -120,22 +121,17 @@ def collect_contributor_stats(scraped: ScrapedRepository) -> dict[str, RepoContr
     return stats
 
 
-def _auto_tier(st: RepoContributorStats) -> TrustTier:
-    """Assign discrete automatic tier for a non-bot, non-override contributor."""
-    if st.best_association not in TEAM_ASSOCIATIONS and not st.in_codeowners:
+def _auto_tier(st: RepoContributorStats, *, on_team: bool = False) -> TrustTier:
+    """Assign discrete automatic tier for a non-bot, non-override contributor.
+
+    Team membership is GitHub's association (OWNER/MEMBER/COLLABORATOR) or ``trust.team_engineers``;
+    CODEOWNERS plays no part (a team handle there is never expanded).
+    """
+    if st.best_association not in TEAM_ASSOCIATIONS and not on_team:
         return "untrusted"
-    if (
-        st.best_association == "OWNER"
-        or st.in_codeowners
-        or st.merged_prs_count >= HIGH_VOLUME_MIN_MERGES
-        or st.reviews_given >= HIGH_VOLUME_MIN_REVIEWS
-    ):
+    if st.best_association == "OWNER" or st.commit_count >= HIGH_VOLUME_MIN_COMMITS:
         return "high_volume"
-    if (
-        st.merged_prs_count >= TEAM_MIN_MERGES
-        or st.reviews_given >= TEAM_MIN_REVIEWS
-        or st.commit_count >= TEAM_MIN_COMMITS
-    ):
+    if st.commit_count >= TEAM_MIN_COMMITS:
         return "team"
     return "untrusted"
 
@@ -144,6 +140,7 @@ def score_contributors(scraped: ScrapedRepository, config: TrustConfig) -> dict[
     """Assign discrete trust buckets (senior / high_volume / team / untrusted) to contributors."""
     all_stats = collect_contributor_stats(scraped)
     senior_set = set(config.senior_engineers) | {login.lower() for login in scraped.senior_team_logins}
+    team_set = set(config.team_engineers)
     # Ensure manually listed users appear even if absent from scraped PR window
     for login in senior_set | set(config.users.keys()):
         all_stats.setdefault(login, RepoContributorStats(login=login))
@@ -190,7 +187,7 @@ def score_contributors(scraped: ScrapedRepository, config: TrustConfig) -> dict[
         elif login in senior_set:
             tier = "senior"
         else:
-            auto = _auto_tier(st)
+            auto = _auto_tier(st, on_team=login in team_set)
             tier = auto if auto != "untrusted" else ("team" if explicit_allow else "untrusted")
         weight = override.weight if (override and override.weight is not None) else TIER_WEIGHTS[tier]
         trusted = tier != "untrusted" and weight > 0.0

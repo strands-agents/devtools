@@ -7,7 +7,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from pr_review_extractor import cli
+from pr_review_extractor import cli, pipeline
 from pr_review_extractor.cli import app
 from pr_review_extractor.models import (
     CodeownersRule,
@@ -152,17 +152,17 @@ class _FakeProvisioner:
 @pytest.fixture
 def fakes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
     _FakeIngestor.calls = []
-    monkeypatch.setattr(cli, "AgentCoreReviewIngestor", _FakeIngestor)
-    monkeypatch.setattr(cli, "AgentCoreMemoryProvisioner", _FakeProvisioner)
+    for module in (cli, pipeline):
+        monkeypatch.setattr(module, "AgentCoreReviewIngestor", _FakeIngestor)
+        monkeypatch.setattr(module, "AgentCoreMemoryProvisioner", _FakeProvisioner)
     return _FakeIngestor.calls
 
 
 def test_cli_lists_expected_commands() -> None:
     res = runner.invoke(app, ["--help"])
     assert res.exit_code == 0, res.output
-    for cmd in ("iam-policy", "setup-memory", "scrape", "score", "decider-cleanup", "ingest", "playbook", "query", "dedup"):
+    for cmd in ("iam-policy", "setup-memory", "scrape", "score", "decider-cleanup", "ingest", "run", "playbook", "query", "dedup"):
         assert cmd in res.output
-    assert " run " not in res.output
 
 
 def test_cli_setup_memory_attach_dry_run(fakes: list) -> None:
@@ -171,25 +171,70 @@ def test_cli_setup_memory_attach_dry_run(fakes: list) -> None:
     assert "UpdateMemory" in res.output and "mem-x" in res.output
 
 
-def test_cli_scrape_writes_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeScraper:
-        def __init__(self, cfg: object, token: str | None) -> None:
-            assert token == "tok"
+class _FakeScraper:
+    configs: list = []
 
-        def __enter__(self) -> "FakeScraper":
-            return self
+    def __init__(self, cfg: object, token: str | None) -> None:
+        assert token == "tok"
+        self.configs.append(cfg)
 
-        def __exit__(self, *_: object) -> None:
-            pass
+    def __enter__(self) -> "_FakeScraper":
+        return self
 
-        def scrape(self) -> ScrapedRepository:
-            return _scraped_repo()
+    def __exit__(self, *_: object) -> None:
+        pass
 
-    monkeypatch.setattr(cli, "GitHubHistoricalScraper", FakeScraper)
+    def scrape(self, *, now: object = None) -> ScrapedRepository:
+        return _scraped_repo()
+
+
+@pytest.fixture
+def fake_scraper(monkeypatch: pytest.MonkeyPatch) -> list:
+    _FakeScraper.configs = []
+    monkeypatch.setattr(pipeline, "GitHubHistoricalScraper", _FakeScraper)
+    return _FakeScraper.configs
+
+
+def test_cli_scrape_writes_snapshot(tmp_path: Path, fake_scraper: list) -> None:
     out = tmp_path / "snap.json"
-    res = runner.invoke(app, ["scrape", "-c", str(HARNESS_CONFIG), "-o", str(out), "--github-token", "tok"])
+    res = runner.invoke(app, ["scrape", "-c", str(HARNESS_CONFIG), "-o", str(out), "--github-token", "tok", "--since", "7d"])
     assert res.exit_code == 0, res.output
     assert out.exists() and "PRs=1" in res.output
+    assert fake_scraper[0].scrape.since == "7d"
+
+
+def test_cli_scrape_rejects_a_malformed_window() -> None:
+    res = runner.invoke(app, ["scrape", "-c", str(HARNESS_CONFIG), "--since", "last week"])
+    assert res.exit_code != 0
+    assert "Invalid time bound" in str(res.exception) + res.output
+
+
+def _isolated_config(tmp_path: Path) -> Path:
+    """harness-sdk.yaml with its cache in tmp_path, the decider off (no SageMaker) and alice senior."""
+    raw = yaml.safe_load(HARNESS_CONFIG.read_text(encoding="utf-8"))
+    raw["scrape"]["cache_dir"] = str(tmp_path)
+    raw["decider"]["enabled"] = False
+    raw["trust"]["senior_engineers"] = ["alice"]  # senior quality bar, so the fixture's comment is kept
+    raw["memory"] = str(HARNESS_CONFIG.with_name(raw["memory"]))
+    cfg_file = tmp_path / "cfg.yaml"
+    cfg_file.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return cfg_file
+
+
+def test_cli_run_scrapes_scores_and_ingests(tmp_path: Path, fakes: list, fake_scraper: list) -> None:
+    cfg_file = _isolated_config(tmp_path)
+    res = runner.invoke(app, ["run", "-c", str(cfg_file), "--since", "7d", "--github-token", "tok"])
+    assert res.exit_code == 0, res.output
+    assert "PRs=1" in res.output and "events=1" in res.output and "memoryId=mem-found" in res.output
+    assert [name for name, _ in fakes] == ["ingest"] and fakes[0][1]["salt"] == ""  # no salt: a plain run keeps stable tokens
+    for kind in ("scraped", "scored", "events"):  # snapshots let `score` / `ingest` resume a failed run
+        assert (tmp_path / f"strands-agents__harness-SDK.{kind}.json").exists()
+
+
+def test_cli_run_dry_run_sends_nothing(tmp_path: Path, fakes: list, fake_scraper: list) -> None:
+    res = runner.invoke(app, ["run", "-c", str(_isolated_config(tmp_path)), "--dry-run", "--github-token", "tok"])
+    assert res.exit_code == 0, res.output
+    assert "DRY RUN" in res.output and fakes == []
 
 
 def test_cli_decider_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,3 +280,13 @@ def test_cli_dedup_reports_and_logs(tmp_path: Path, fakes: list, monkeypatch: py
     assert res.exit_code == 0, res.output
     assert "Would delete 2 record(s)" in res.output
     assert (tmp_path / "strands-agents__harness-SDK.dedup.json").exists()
+
+
+def test_with_seniors_adds_logins_and_can_drop_the_team_lookup() -> None:
+    from pr_review_extractor.config import load_config
+
+    cfg = load_config(HARNESS_CONFIG)
+    assert cfg.trust.senior_team  # the harness config uses the GitHub team (needs read:org)
+    out = pipeline.with_seniors(cfg, ["@Alice", "bob", ""], use_senior_team=False)
+    assert {"alice", "bob"} <= set(out.trust.senior_engineers) and out.trust.senior_team is None
+    assert pipeline.with_seniors(cfg, ["alice"]).trust.senior_team == cfg.trust.senior_team

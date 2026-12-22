@@ -43,6 +43,7 @@ uv sync --extra dev --extra sagemaker
 C=configs/harness-sdk.yaml
 
 uv run pr-review-extractor scrape -c $C                      # GITHUB_TOKEN or `gh auth token`; needs read:org for trust.senior_team
+#   window on merge/close time: --since/--until (ISO date or 36h / 7d / 2w back from now; default: all history)
 uv run pr-review-extractor score  -c $C --decider-endpoint <ENDPOINT>   # or --ephemeral-decider --sagemaker-role-arn <ARN>
 # Strandly creates the memory (context with_pr_review_memory: true; Backend stack output PrReviewMemoryId).
 # A new repository needs only a configs/<repo>.yaml with `memory: memory.yaml`; no deploy.
@@ -56,5 +57,9 @@ uv run pr-review-extractor dedup  -c $C --memory-id <MEMORY_ID> --apply
 uv run pr-review-extractor query "cancellation in tool callbacks" -c $C --memory-id <MEMORY_ID> \
   --path strands-ts/src/tools/tool-caller.ts
 ```
+
+Incremental: `run` does scrape → score → ingest in one go over a half-open window `[since, until)`, e.g. `run -c $C --since 2026-12-01 --until 2026-12-08`. Keep windows from overlapping: a re-sent event reuses its `clientToken`, but AgentCore documents no retention for that deduplication. Each step's snapshot still lands in the cache dir, so `score` / `ingest` can resume a failed run. Hosts call the same thing as a library: `pr_review_extractor.pipeline.run(cfg, ...)`.
+
+Trust tiers read only window-independent signals (senior team/list, OWNER, CODEOWNERS, all-time commit count: high-volume ≥ 40, team ≥ 3), so a 7-day scrape tiers people exactly as a full-history one does. Scheduled runs are the `pr-review-refresh` [workflow](../workflows/README.md): daily, each covering `[end of the last successful window, now)`, with senior reviewers taken from the people directory (rows flagged `senior_reviewer`) instead of `trust.senior_team`, which needs a `read:org` token.
 
 Also: `iam-policy` (execution-role template), `decider-cleanup` (delete a leftover endpoint). Tests: `uv run pytest && uv run ruff check .`
