@@ -22,7 +22,7 @@ sources are confirmed empty (for a bug: expected vs actual, minimal repro, envir
 
 **Commenting.** Add value or don't post: a concrete repro, fix, risk, or the exact info you need.
 One consolidated comment, in the repo's register. Code, diagrams, images and long output:
-`skills/_shared/comment-artifacts.md`.
+`skills/_shared/artifacts.md`.
 
 **Labels** come from `repository.labels`, never invented; recommend them, apply only when the task
 authorises it.

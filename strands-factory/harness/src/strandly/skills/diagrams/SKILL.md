@@ -54,7 +54,7 @@ The sandbox image ships a headless Chromium with its OS libs and fonts:
    nothing clipped or overlapping, arrows meet their boxes, dark mode legible. Fix and re-render
    until clean.
 4. **Ship.** Commit the SVG where the repo keeps assets. For a comment rather than the repo, host
-   the PNG per `skills/_shared/comment-artifacts.md`.
+   the PNG per `skills/_shared/artifacts.md`.
 
 ## Report
 
