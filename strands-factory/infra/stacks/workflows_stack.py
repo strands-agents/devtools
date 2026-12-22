@@ -321,7 +321,7 @@ class WorkflowsStack(Stack):
         role.add_to_policy(
             iam.PolicyStatement(
                 sid="PeopleDirectoryRead",
-                actions=["dynamodb:Scan"],  # senior reviewers: rows flagged senior_reviewer
+                actions=["dynamodb:Scan"],  # team = enabled rows with a GitHub login; seniors = rows flagged senior_plus
                 resources=[dynamodb_table_arn(naming.people_table, region=region, account=account)],
             )
         )

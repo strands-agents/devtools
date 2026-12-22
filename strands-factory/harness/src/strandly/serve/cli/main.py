@@ -199,16 +199,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="drop the row's portal-user binding (without a --cognito* flag, a replaced row keeps it)",
     )
     p_add.add_argument(
-        "--senior-reviewer",
+        "--senior-plus",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="their PR review comments count as senior (--no-senior-reviewer clears it); omitted keeps the stored flag",
+        help="job category senior or above (--no-senior-plus clears it); omitted keeps the stored flag",
     )
     p_add.add_argument(
         "--disabled", action="store_true", help="store the row but let it authorize nothing"
     )
     p_senior = people_sub.add_parser(
-        "set-senior", help="flag people as senior PR reviewers by GitHub login (changes nothing else on the row)"
+        "set-senior-plus", help="flag people as senior or above by GitHub login (changes nothing else on the row)"
     )
     p_senior.add_argument("github_logins", nargs="+", help="GitHub logins of existing rows")
     p_senior.add_argument("--off", action="store_true", help="clear the flag instead")
@@ -273,9 +273,9 @@ def _people_command(args: argparse.Namespace) -> int:
                 # Replacing a row keeps its portal-user binding, as the people-admin UI does: an
                 # edit of a name or role must not silently move a person's portal runs to team memory.
                 cognito_sub = _stored_cognito_sub(client, table, args.person_id)
-            senior_reviewer = args.senior_reviewer
-            if senior_reviewer is None:  # like the portal binding: a replaced row keeps its flag
-                senior_reviewer = _stored_item(client, table, args.person_id).get("senior_reviewer") == {"BOOL": True}
+            senior_plus = args.senior_plus
+            if senior_plus is None:  # like the portal binding: a replaced row keeps its flag
+                senior_plus = _stored_item(client, table, args.person_id).get("senior_plus") == {"BOOL": True}
             stored = people.upsert_person(
                 client,
                 table,
@@ -287,7 +287,7 @@ def _people_command(args: argparse.Namespace) -> int:
                     slack_user_id=args.slack,
                     enabled=not args.disabled,
                     cognito_sub=cognito_sub,
-                    senior_reviewer=senior_reviewer,
+                    senior_plus=senior_plus,
                 ),
             )
         except ValueError as e:
@@ -295,13 +295,13 @@ def _people_command(args: argparse.Namespace) -> int:
             return 1
         print(json.dumps(vars(stored), indent=2))
         return 0
-    if args.people_command == "set-senior":
+    if args.people_command == "set-senior-plus":
         try:
-            updated = people.set_senior_reviewer(client, table, args.github_logins, senior=not args.off)
+            updated = people.set_senior_plus(client, table, args.github_logins, senior=not args.off)
         except ValueError as e:
-            print(f"people set-senior: {e}", file=sys.stderr)
+            print(f"people set-senior-plus: {e}", file=sys.stderr)
             return 1
-        print(json.dumps({"senior_reviewer": not args.off, "person_ids": updated}, indent=2))
+        print(json.dumps({"senior_plus": not args.off, "person_ids": updated}, indent=2))
         return 0
     people.remove_person(client, table, args.person_id)
     print(f"removed {args.person_id}")

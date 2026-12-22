@@ -94,10 +94,10 @@ def test_real_roster_is_enabled_people_rows_with_seniors_flagged(monkeypatch: py
         def scan(self, **kw: Any) -> dict[str, Any]:
             assert kw["TableName"] == "strandly-dev-people"
             return {"Items": [
-                {"person_id": {"S": "a"}, "github_login": {"S": "Alice"}, "senior_reviewer": {"BOOL": True}},
+                {"person_id": {"S": "a"}, "github_login": {"S": "Alice"}, "senior_plus": {"BOOL": True}},
                 {"person_id": {"S": "b"}, "github_login": {"S": "bob"}},
                 {"person_id": {"S": "c"}, "github_login": {"S": "carol"}, "enabled": {"BOOL": False}},
-                {"person_id": {"S": "d"}, "slack_user_id": {"S": "U0DAVE"}, "senior_reviewer": {"BOOL": True}},
+                {"person_id": {"S": "d"}, "slack_user_id": {"S": "U0DAVE"}, "senior_plus": {"BOOL": True}},
             ]}
 
     monkeypatch.setattr(boto3, "client", lambda service, region_name=None: Ddb())

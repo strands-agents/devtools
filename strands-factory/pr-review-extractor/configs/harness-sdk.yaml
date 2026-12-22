@@ -7,9 +7,10 @@ scrape:
   since: null
 
 trust:
-  # Discrete buckets: senior (1.00) / high_volume (0.78) / team (0.65). Automatic tiers come from
-  # OWNER / CODEOWNERS / all-time commits (high_volume >= 40, team >= 3), never the scrape window.
-  # Members are fetched at scrape time (token needs read:org).
+  # Discrete buckets: senior (1.00) / high_volume (0.78) / team (0.65). Team = OWNER / MEMBER /
+  # COLLABORATOR or team_engineers; all-time commits pick high_volume (>= 40) or team (>= 3), never
+  # the scrape window. senior_team members are fetched at scrape time (token needs read:org); the
+  # pr-review-refresh workflow drops it and passes seniors and team from the people table instead.
   senior_team: strands-agents/senior-contributors
   # Logins containing "agent" (e.g. strandly-the-agent) are excluded as bots by default.
   exclude_users: []

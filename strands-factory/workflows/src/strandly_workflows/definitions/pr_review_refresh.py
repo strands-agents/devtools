@@ -5,7 +5,7 @@ each where the last succeeded one ended), so nothing is re-sent and a failed day
 next run. Who is on the team comes from the people directory, not GitHub: the config secret's token
 belongs to an outside collaborator, which GitHub shows no collaborator list, no teams, and private
 org members as CONTRIBUTOR. Every enabled row with a GitHub login is a team member; rows flagged
-``senior_reviewer`` are seniors. The decider is the existing ``STRANDLY_PR_REVIEW_DECIDER_ENDPOINT``,
+``senior_plus`` are seniors. The decider is the existing ``STRANDLY_PR_REVIEW_DECIDER_ENDPOINT``,
 never an ephemeral one.
 """
 
@@ -113,7 +113,7 @@ def pr_review_refresh(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     if not roster.team or not roster.seniors:
         raise RuntimeError(
             f"the people table gave {len(roster.team)} team member(s) and {len(roster.seniors)} senior "
-            "reviewer(s); both must be non-empty (strandly people add / people set-senior)"
+            "reviewer(s); both must be non-empty (strandly people add / people set-senior-plus)"
         )
     cfg = load_config(config_dir() / f"{params.repo_config}.yaml")
     cfg = pipeline.with_seniors(cfg, roster.seniors, use_senior_team=False)

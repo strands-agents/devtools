@@ -225,7 +225,7 @@ strands-factory people list
 
 `--cognito` looks the user up in the pool (`--user-pool-id`, `STRANDLY_COGNITO_USER_POOL_ID`, or the Dashboard stack's `CognitoUserPoolId` output) and stores its `sub`; `--cognito-sub` stores a `sub` directly. One Cognito user binds to at most one person. `people add` replaces the row but keeps its binding unless you pass `--cognito`, `--cognito-sub`, or `--unbind-cognito`. Deploy the Data stack, which adds the `by_cognito` index, before the Dashboard stack: until the index exists, the dashboard API finds no person and runs use team memory.
 
-`--senior-reviewer` marks a person's PR review comments as senior. It never authorizes anyone; the [workflows](../workflows/README.md) runtime reads it, and pr-review-refresh treats enabled flagged people, by their GitHub login, as senior reviewers. `people add` keeps the stored flag unless you pass `--senior-reviewer` or `--no-senior-reviewer`.
+`--senior-plus` records that a person's job category is senior or above. It never authorizes anyone. The [workflows](../workflows/README.md) runtime reads it: pr-review-refresh treats enabled flagged people, by their GitHub login, as senior reviewers. `people add` keeps the stored flag unless you pass `--senior-plus` or `--no-senior-plus`; `people set-senior-plus <github-login>... [--off]` changes only the flag.
 
 The ingresses cache lookups for five minutes, so edits apply within minutes and need no redeploy. The agent has no access to this table; the workflows runtime may only scan it.
 

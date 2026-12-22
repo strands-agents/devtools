@@ -41,7 +41,7 @@ Run rows are kept forever. Metrics go to namespace `Strandly/Workflows`: `Succee
 
 | Name | Key | Window | What it does |
 | :--- | :--- | :--- | :--- |
-| `pr-review-refresh` | `repo_config` (`harness-sdk`) | daily, from 2026-12-17T23:39Z | Scrapes the window's merged/closed PRs, scores them with the existing Strands Decider endpoint, and ingests them into the PR review memory. Senior reviewers are people-table rows flagged `senior_reviewer` (`strandly people add … --senior-reviewer`). Uses the config secret's GitHub token. |
+| `pr-review-refresh` | `repo_config` (`harness-sdk`) | daily, from 2026-12-17T23:39Z | Scrapes the window's merged/closed PRs, scores them with the existing Strands Decider endpoint, and ingests them into the PR review memory. Team members are the enabled people-table rows with a GitHub login; senior reviewers are those flagged `senior_plus` (`strandly people set-senior-plus <login>...`). A run fails if either list is empty. Uses the config secret's GitHub token. |
 
 ## Local use
 
