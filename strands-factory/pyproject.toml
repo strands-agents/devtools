@@ -54,6 +54,7 @@ dependencies = [
     # A uv workspace member built as its own wheel (cli/strandly-mcp). The pin names the workspace
     # release version; the package is not on an index, so install the local wheel alongside.
     "strandly-mcp==0.1.0",
+    "nh3>=0.3,<0.4",
 ]
 
 [project.urls]

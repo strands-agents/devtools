@@ -22,11 +22,18 @@ You ask in plain language. The agent picks a packaged skill when one fits the re
 | `integration-review` | Review an integrations catalog submission |
 | `release-notes` | Draft release notes with a validated example per feature |
 | `brief` | Summarize recent activity across your repositories |
+| `pr-picture` | Draw a pull request as one page in its Artifacts tab, in the background |
 | `diagrams`, `e2e-test`, `test-simplify`, `github` | Draw diagrams, run end-to-end tests, simplify a test suite, and use GitHub |
 
 The agent searches the web with `web_search` (Amazon Bedrock AgentCore Web Search on Bedrock models, the provider's own search on OpenAI, Anthropic, and Gemini models) and reads pages with `web_fetch`. Search results carry no publication date, so name the period you mean ("this week", "November 2026") when recency matters.
 
 Skills live in `harness/src/strandly/skills/`. The set is curated in code; an operator can add skill packs through the profile ([Deploy your own](deploy.md#extend-it)).
+
+### PR pictures
+
+`pr-picture` starts an artist subagent and does not wait for it. The artist reads the pull request, draws one HTML page of what it changes, and publishes it as the `PR Picture` [pull request artifact](https://blog.github.com/changelog/2026-12-15-pull-request-artifacts-public-preview/) of the head commit. An artist that finds that artifact already on the head commit stops without drawing. You hear back only when it fails.
+
+A repository can add its own picture rules in `.agents/skills/pr-picture/SKILL.md`, for example a second page for API changes. The artist reads that file from the PR's base branch, so a PR cannot change the rules that draw it. Pull request artifacts are in public preview: to see the tab, turn on the preview under Feature preview in your GitHub settings.
 
 ### How code reviews test behavior
 
