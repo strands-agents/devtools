@@ -10,7 +10,9 @@ in the DLQ.
 The execution role is the union of what the shipped workflows need, each grant scoped to one
 resource. pr-review-refresh: invoke the existing Strands Decider endpoint, write events to (and
 list records of) the PR review memory, read the config secret's GitHub token, scan the people
-directory for senior reviewers. Alarms have no actions (no paging or ticketing).
+directory for senior reviewers. memory-triage: list the PR review memory's records, call its two
+Bedrock models (and no others) and the Decider, read the config secret's GitHub tokens. Nothing may
+delete memory records. Alarms have no actions (no paging or ticketing).
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from .common import (
     Naming,
     dynamodb_table_arn,
 )
-from .workflow_schedules import SCHEDULES, WorkflowSchedule
+from .workflow_schedules import MEMORY_TRIAGE_MODELS, SCHEDULES, WorkflowSchedule
 
 WORKFLOWS_ENTRYPOINT = ("main.py",)
 #: Scheduler's universal target for InvokeAgentRuntime.
@@ -45,7 +47,7 @@ EXECUTION_ID = "<aws.scheduler.execution-id>"
 
 WORKFLOWS_DESCRIPTION = (
     "Strandly workflows: discrete background procedures started by EventBridge Scheduler, recorded "
-    "in the workflow run table. No model access; scoped grants per workflow."
+    "in the workflow run table. Scoped grants per workflow; Bedrock only for memory-triage's two models."
 )
 
 
@@ -157,6 +159,8 @@ class WorkflowsStack(Stack):
             role, naming=naming, secret_arn=secret_arn, memory_id=pr_review_memory_id,
             decider_endpoint=pr_review_decider_endpoint, decider_region=decider_region,
         )
+
+        self._grant_memory_triage(role)
 
         runtime = agentcore.Runtime(
             self,
@@ -329,5 +333,23 @@ class WorkflowsStack(Stack):
                 sid="PeopleDirectoryRead",
                 actions=["dynamodb:Scan"],  # team = enabled rows with a GitHub login; seniors = rows flagged senior_plus
                 resources=[dynamodb_table_arn(naming.people_table, region=region, account=account)],
+            )
+        )
+
+    def _grant_memory_triage(self, role: iam.Role) -> None:
+        """Its models: the named cross-region inference profiles and the foundation models they route
+        to (any region, which is how a global profile serves). The Decider, the memory listing and the
+        config secret are already granted for pr-review-refresh."""
+        region, account, partition = self.region, self.account, self.partition
+        resources = []
+        for profile in MEMORY_TRIAGE_MODELS:
+            model = profile.split(".", 1)[1]  # global.anthropic.claude-x -> anthropic.claude-x
+            resources += [f"arn:{partition}:bedrock:{region}:{account}:inference-profile/{profile}",
+                          f"arn:{partition}:bedrock:*::foundation-model/{model}*"]
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="MemoryTriageModels",
+                actions=["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+                resources=resources,
             )
         )
