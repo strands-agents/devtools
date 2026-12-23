@@ -44,7 +44,7 @@ export function useSessionPages(api: PortalApi) {
         setData((d) => mergeSessionPages(d ?? [], page.sessions));
         setCursor(page.nextCursor);
       })
-      .catch((e) => setOlderError(message(e)))
+      .catch((e) => current.current === api && setOlderError(message(e)))
       .finally(() => {
         inFlight.current = false;
         setBusy(false);

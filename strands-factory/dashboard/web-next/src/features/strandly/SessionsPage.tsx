@@ -185,13 +185,11 @@ export function SessionsPage() {
   useEffect(() => {
     pendingGrow.current = atEnd && pages.busy;
     if (atEnd && !pages.busy) growIfFull();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [atEnd]);
   useEffect(() => {
     if (pages.busy || !pendingGrow.current) return;
     pendingGrow.current = false;
     if (atEnd) growIfFull();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pages.busy]);
 
   const targets = useMemo(() => itemTargets(query), [query]);
