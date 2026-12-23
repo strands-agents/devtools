@@ -737,7 +737,10 @@ def make_schedule_tool(
             host = check_host()
             first = asyncio.run(run_check(code, dict(state), host))
             if first.error:
-                return _result("error", f"Not armed: the check failed its first run.\n{first.error}"
+                hint = ("\nA 403 on a repository anyone can read means this deployment's sandbox git token "
+                        "(STRANDLY_SANDBOX_GIT_TOKEN) has no access to it. Tell the requester this check isn't armed."
+                        if "GitHub answered 403" in first.error else "")
+                return _result("error", f"Not armed: the check failed its first run.\n{first.error}{hint}"
                                         + (f"\noutput:\n{first.output}" if first.output else ""))
             if first.github_requests and not host.has_github_token:
                 return _result("error", "Not armed: this deployment has no sandbox git token "
