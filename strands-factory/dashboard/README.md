@@ -41,7 +41,7 @@ dashboard/
 | `POST /api/chat/uploads` | portal | `{session_id, name, size, contentType}`: presign one chat attachment; returns `{uploadId, name, key, url, fields}` |
 | `GET /api/chat?task_id&session_id&since` | portal, MCP | Poll the run's live events from cursor `since` |
 | `GET /api/chat?whoami=1` | portal, MCP, CLI | The person bound to the caller |
-| `GET /api/sessions` | portal, MCP, internal site (invokes the Lambda directly) | Recent sessions from the run-ledger, newest-active first |
+| `GET /api/sessions` | portal, MCP, internal site (invokes the Lambda directly) | Recent sessions from the run-ledger, newest-active first; `next_cursor` → `?cursor=` pages older runs |
 | `GET /api/sessions/{id}` | portal, MCP, internal site (invokes the Lambda directly) | A session's transcript (paginated with `limit`/`before`; full form without them) |
 | `PATCH /api/sessions/{id}` | portal | `{"title": string \| null}`: rename the session; empty or `null` clears the title |
 | `GET /api/workproducts?session_id=&kind=` | portal | The work products a session produced |

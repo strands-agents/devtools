@@ -32,6 +32,17 @@ class FakeReader:
         self.recent_limit = limit
         return self._items[:limit]
 
+    def recent_page(self, limit: int, start_key: dict | None = None) -> tuple[list, dict | None]:
+        """The recent GSI's paging: continue after ``start_key``'s row; a real-shaped key back."""
+        self.start_key = start_key
+        ids = [it["task_id"] for it in self._items]
+        start = ids.index(start_key["task_id"]) + 1 if start_key else 0
+        page = self._items[start:start + limit]
+        more = start + limit < len(self._items)
+        last = page[-1] if more else None
+        key = {"task_id": last["task_id"], "gsi_pk": "RUN", "started_at": last["started_at"]} if last else None
+        return page, key
+
 
 def _evt(path: str, method: str = "GET", params: dict | None = None,
          query: dict | None = None) -> dict[str, Any]:
@@ -154,6 +165,55 @@ def test_sessions_groups_and_orders_newest_first():
     # description is the ORIGINATING (oldest) prompt; target carried from whichever row had one.
     assert s1["description"] == "first ask"
     assert s1["target"] == "https://github.com/o/r/issues/9"
+
+
+def test_sessions_cursor_walks_older_pages(monkeypatch):
+    monkeypatch.setattr(handler, "SESSIONS_WINDOW", 2)
+    reader = FakeReader(SESSION_ROWS)
+    status, first = handler.route(_evt("/api/sessions"), reader)
+    assert status == 200 and [s["session_id"] for s in first["sessions"]] == ["s1", "s2"]
+    assert first["sessions"][0]["runs"] == 1  # s1's older run is on the next page
+
+    status, second = handler.route(_evt("/api/sessions", query={"cursor": first["next_cursor"]}), reader)
+    assert status == 200 and reader.start_key == {
+        "task_id": "t2", "gsi_pk": "RUN", "started_at": "2999-01-01T11:00:00+00:00"}
+    assert [(s["session_id"], s["description"]) for s in second["sessions"]] == [("s1", "first ask")]
+    assert second["next_cursor"] is None
+
+
+def test_sessions_last_page_has_null_cursor():
+    _, body = handler.route(_evt("/api/sessions"), FakeReader(SESSION_ROWS))
+    assert body["next_cursor"] is None
+
+
+@pytest.mark.parametrize("cursor", [
+    "not base64!",
+    base64.urlsafe_b64encode(b"[1]").decode(),
+    base64.urlsafe_b64encode(json.dumps({"task_id": "t", "gsi_pk": "OTHER", "started_at": "x"}).encode()).decode(),
+    base64.urlsafe_b64encode(json.dumps({"task_id": "t", "gsi_pk": "RUN"}).encode()).decode(),
+    base64.urlsafe_b64encode(json.dumps({"task_id": 1, "gsi_pk": "RUN", "started_at": "x"}).encode()).decode(),
+    "A" * 2000,
+])
+def test_sessions_rejects_a_bad_cursor(cursor):
+    reader = FakeReader(SESSION_ROWS)
+    status, body = handler.route(_evt("/api/sessions", query={"cursor": cursor}), reader)
+    assert status == 400 and body == {"error": "invalid cursor"}
+    assert not hasattr(reader, "start_key")  # never reached DynamoDB
+
+
+def test_ledger_reader_threads_the_start_key():
+    calls: list[dict] = []
+
+    class Table:
+        def query(self, **kw):
+            calls.append(kw)
+            return {"Items": [{"task_id": "t1"}], "LastEvaluatedKey": {"task_id": "t1"}}
+
+    reader = handler.LedgerReader(Table())
+    assert reader.recent_page(5) == ([{"task_id": "t1"}], {"task_id": "t1"})
+    assert "ExclusiveStartKey" not in calls[0] and calls[0]["Limit"] == 5
+    reader.recent_page(5, {"task_id": "t1"})
+    assert calls[1]["ExclusiveStartKey"] == {"task_id": "t1"}
 
 
 def test_session_detail_is_ordered_transcript():

@@ -7,8 +7,8 @@
  * `firstMessage`). A URL in that draft routes the message to the item's session instead. Free text
  * also searches past sessions server-side (debounced): those matches show above the filtered list.
  */
-import { useEffect, useMemo, useState } from "react";
-import { useDebouncedValue } from "@mantine/hooks";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useDebouncedValue, useIntersection } from "@mantine/hooks";
 import { ActionIcon, Badge, Button, Drawer, Group, SegmentedControl, Stack, Text, Textarea, TextInput, Title, UnstyledButton } from "@mantine/core";
 import { IconArrowRight, IconChevronRight, IconMessagePlus, IconSearch, IconX } from "@tabler/icons-react";
 import { useNavigate } from "react-router-dom";
@@ -25,6 +25,7 @@ import {
   filterSessions,
   itemKindLabel,
   itemTargets,
+  MAX_PAGES_PER_STEP,
   pageWindow,
   primaryLabel,
   SCOPES,
@@ -36,6 +37,7 @@ import {
   type SessionScope,
 } from "./filters";
 import type { SessionNavState } from "./navState";
+import { useSessionPages } from "./useSessionPages";
 import classes from "./strandly.module.css";
 
 function SessionRow({ session, onOpen }: { session: SessionSummary; onOpen: () => void }) {
@@ -139,7 +141,8 @@ export function SessionsPage() {
   const navigate = useNavigate();
   const { viewer } = useGitHub();
   const login = viewer?.login ?? null;
-  const { data, loading, error } = useAsync(() => api.listSessions(), []);
+  const pages = useSessionPages(api);
+  const { data, loading, error } = pages;
 
   // Scope: Mine when we know the viewer; the user's own pick sticks once made — unless it was Mine
   // and the token has since gone (no login → no "mine"; fall back to the default).
@@ -149,12 +152,34 @@ export function SessionsPage() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [draft, setDraft] = useState("");
 
-  // Filter the FULL fetched set, then render a bounded window of the result. Client-side paging:
-  // GET /api/sessions is one fixed recent window (no cursor), so this bounds the DOM, not the fetch.
+  // Filter every fetched page, then render a window of the result. Reaching the window's end grows
+  // it; while the filter finds fewer rows than the window, fetch older pages, a few per step.
   const sessions = useMemo(() => filterSessions(data ?? [], scope, query, login), [data, scope, query, login]);
   const [shown, setShown] = useState(SESSIONS_PAGE_SIZE);
-  useEffect(() => setShown(SESSIONS_PAGE_SIZE), [scope, query, login, data]); // a new result set starts at page one
+  const [budget, setBudget] = useState(MAX_PAGES_PER_STEP);
+  useEffect(() => {
+    setShown(SESSIONS_PAGE_SIZE);
+    setBudget(MAX_PAGES_PER_STEP);
+  }, [scope, query, login]);
   const visible = useMemo(() => pageWindow(sessions, shown), [sessions, shown]);
+  const { loadOlder } = pages;
+  const canGrow = visible.remaining > 0 || pages.hasMore;
+  useEffect(() => {
+    if (pages.busy || pages.olderError || !pages.hasMore || sessions.length >= shown || budget <= 0) return;
+    setBudget((b) => b - 1);
+    loadOlder();
+  }, [pages.busy, pages.olderError, pages.hasMore, sessions.length, shown, budget, loadOlder]);
+  const growWindow = useCallback(() => {
+    setShown((n) => n + SESSIONS_PAGE_SIZE);
+    setBudget(MAX_PAGES_PER_STEP);
+  }, []);
+  const sentinel = useIntersection({ rootMargin: "400px" });
+  const atEnd = !!sentinel.entry?.isIntersecting;
+  useEffect(() => {
+    if (atEnd && canGrow && !pages.busy) growWindow();
+    // Only on reaching the end: a sentinel that stays in view does not keep scanning older pages.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [atEnd]);
 
   const targets = useMemo(() => itemTargets(query), [query]);
   const [debounced] = useDebouncedValue(query, 350);
@@ -244,7 +269,7 @@ export function SessionsPage() {
         <LoadingBlock label="Loading sessions…" />
       ) : error ? (
         <ErrorBlock error={error} />
-      ) : sessions.length === 0 ? (
+      ) : sessions.length === 0 && !canGrow && !pages.busy ? (
         search ? null : (
           <EmptyBlock
             label={
@@ -263,17 +288,28 @@ export function SessionsPage() {
           {visible.rows.map((s) => (
             <SessionRow key={s.session_id} session={s} onOpen={() => navigate(sessionLink(s.session_id))} />
           ))}
-          {visible.remaining > 0 ? (
+          {sessions.length === 0 && !pages.busy ? (
+            <Text size="sm" c="dimmed" ta="center">
+              No matches in the {data?.length ?? 0} most recent sessions.
+            </Text>
+          ) : null}
+          <div ref={sentinel.ref} />
+          {pages.busy ? (
+            <LoadingBlock label="Loading older sessions…" />
+          ) : pages.olderError ? (
+            <ErrorBlock error={pages.olderError} />
+          ) : null}
+          {canGrow && !pages.busy ? (
             <Button
               variant="light"
               color="gray"
               radius="xl"
               h={40}
               mt={4}
-              onClick={() => setShown((n) => n + SESSIONS_PAGE_SIZE)}
+              onClick={pages.olderError ? loadOlder : growWindow}
               style={{ alignSelf: "center" }}
             >
-              Show {visible.nextStep} more · {visible.remaining} not shown
+              {pages.olderError ? "Retry" : visible.remaining > 0 ? `Show ${visible.nextStep} more` : "Load older sessions"}
             </Button>
           ) : null}
         </Stack>

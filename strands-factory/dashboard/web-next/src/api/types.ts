@@ -250,6 +250,12 @@ export interface SessionSummary {
   title?: string | null;
 }
 
+/** One GET /api/sessions page; merge consecutive pages with `mergeSessionPages`. */
+export interface SessionsPage {
+  sessions: SessionSummary[];
+  nextCursor: string | null;
+}
+
 /** One GET /api/sessions/search match (strandly.ops.session_search): best first. */
 export interface SessionSearchHit {
   session_id: string;
@@ -469,10 +475,10 @@ export interface PortalApi {
    */
   loadSession(sessionId: string, query?: SessionHistoryQuery): Promise<SessionSnapshot>;
   /**
-   * Recent sessions (GET /api/sessions), grouped + newest-active-first — the Strandly tab's list.
-   * `limit` clips client-side (the route itself serves a fixed recent window, ≤200).
+   * One page of recent sessions (GET /api/sessions; 200 ledger runs grouped, newest-active-first)
+   * and the cursor for the next, older page (null at the end). A session can span two pages.
    */
-  listSessions(limit?: number): Promise<SessionSummary[]>;
+  listSessions(cursor?: string): Promise<SessionsPage>;
   /**
    * Past sessions matching free text (GET /api/sessions/search): Memory session summaries by
    * meaning, then recent runs by keyword. Rejects with ApiError on a bad query (400).

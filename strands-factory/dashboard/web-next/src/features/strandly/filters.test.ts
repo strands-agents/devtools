@@ -10,6 +10,7 @@ import {
   secondaryText,
   sortByActivity,
   pageWindow,
+  mergeSessionPages,
   SESSIONS_PAGE_SIZE,
   isOwnedBy,
   itemTargets,
@@ -261,5 +262,21 @@ describe("searchQuery", () => {
     expect(searchQuery("https://github.com/strands-agents/sdk-python/pull/12")).toBeNull();
     expect(searchQuery("strands-agents/sdk-python#12")).toBeNull();
     expect(searchQuery("github.com/strands-agents")).toBeNull();
+  });
+});
+
+describe("mergeSessionPages", () => {
+  const row = (session_id: string, extra: Partial<SessionSummary> = {}): SessionSummary =>
+    ({ session_id, runs: 1, tokens_total: 10, ...extra });
+
+  it("appends new sessions and folds a session split across the page boundary", () => {
+    const newer = [row("a", { latest_prompt: "latest", description: "partial", title: "T" }), row("b")];
+    const older = [row("a", { runs: 2, description: "origin", target: "https://x" }), row("c")];
+    const merged = mergeSessionPages(newer, older);
+    expect(merged.map((s) => s.session_id)).toEqual(["a", "b", "c"]);
+    expect(merged[0]).toMatchObject({
+      runs: 3, tokens_total: 20, latest_prompt: "latest", description: "origin", target: "https://x", title: "T",
+    });
+    expect(newer[0].runs).toBe(1); // inputs are not mutated
   });
 });
