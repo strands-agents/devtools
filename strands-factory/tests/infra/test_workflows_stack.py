@@ -152,3 +152,24 @@ def test_schedules_can_be_created_disabled(tmp_path: Path) -> None:
 def test_required_inputs(tmp_path: Path, missing: str) -> None:
     with pytest.raises(ValueError, match=missing):
         _stack(tmp_path, **{missing: ""})
+
+
+def test_the_ci_deploy_role_can_create_every_resource_type_here(template: Template) -> None:
+    """CloudFormation runs as the scoped OIDC deploy role (it cannot assume the CDK bootstrap
+    roles), so a resource type it has no service grant for fails the deploy with AccessDenied."""
+    from stacks.oidc_stack import OidcStack
+
+    oidc = Template.from_stack(OidcStack(cdk.App(), "Oidc", naming=_NAMING, github_repo="example-org/example-repo", env=_ENV))
+    granted = {
+        action
+        for res in oidc.find_resources("AWS::IAM::Policy").values()
+        for st in res["Properties"]["PolicyDocument"]["Statement"]
+        if st.get("Sid") == "DeployServices"
+        for action in st["Action"]
+    }
+    service = {"BedrockAgentCore": "bedrock-agentcore", "CloudWatch": "cloudwatch", "DynamoDB": "dynamodb",
+               "Scheduler": "scheduler", "SQS": "sqs"}  # fmt: skip
+    types = {res["Type"].split("::")[1] for res in template.to_json()["Resources"].values()}
+    types -= {"IAM", "CDK"}  # IAM is its own DeployIam statement; CDK::Metadata is not a resource
+    missing = sorted(t for t in types if f"{service.get(t, t.lower())}:*" not in granted)
+    assert not missing, f"the OIDC deploy role grants nothing for {missing}"

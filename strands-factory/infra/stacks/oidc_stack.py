@@ -164,6 +164,8 @@ class OidcStack(Stack):
                         # (with an optional email subscription). Without this the scoped deploy
                         # role AccessDenies on sns:CreateTopic when those stacks are deployed by CI.
                         "sns:*",
+                        # The Workflows stack's schedule dead-letter queue.
+                        "sqs:*",
                         "sts:GetCallerIdentity",
                     ],
                     resources=["*"],
