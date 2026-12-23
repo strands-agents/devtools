@@ -1101,7 +1101,7 @@ def _decode_sessions_cursor(raw: Any) -> dict[str, str] | None:
     except ValueError:
         return None
     if (not isinstance(key, dict) or set(key) != _SESSIONS_CURSOR_KEYS
-            or not all(isinstance(v, str) for v in key.values()) or key[GSI_PK_ATTR] != GSI_PK_VALUE):
+            or not all(isinstance(v, str) and v for v in key.values()) or key[GSI_PK_ATTR] != GSI_PK_VALUE):
         return None
     return key
 

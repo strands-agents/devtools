@@ -192,6 +192,7 @@ def test_sessions_last_page_has_null_cursor():
     base64.urlsafe_b64encode(json.dumps({"task_id": "t", "gsi_pk": "OTHER", "started_at": "x"}).encode()).decode(),
     base64.urlsafe_b64encode(json.dumps({"task_id": "t", "gsi_pk": "RUN"}).encode()).decode(),
     base64.urlsafe_b64encode(json.dumps({"task_id": 1, "gsi_pk": "RUN", "started_at": "x"}).encode()).decode(),
+    base64.urlsafe_b64encode(json.dumps({"task_id": "", "gsi_pk": "RUN", "started_at": ""}).encode()).decode(),
     "A" * 2000,
 ])
 def test_sessions_rejects_a_bad_cursor(cursor):

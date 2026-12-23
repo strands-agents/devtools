@@ -13,6 +13,8 @@ export function useSessionPages(api: PortalApi) {
   const [busy, setBusy] = useState(false);
   const [olderError, setOlderError] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const current = useRef(api);
+  current.current = api;
 
   useEffect(() => {
     let live = true;
@@ -38,6 +40,7 @@ export function useSessionPages(api: PortalApi) {
     api
       .listSessions(cursor)
       .then((page) => {
+        if (current.current !== api) return;
         setData((d) => mergeSessionPages(d ?? [], page.sessions));
         setCursor(page.nextCursor);
       })

@@ -247,6 +247,30 @@ export function mergeSessionPages(newer: SessionSummary[], older: SessionSummary
   return merged;
 }
 
+/** Fetch an older page unprompted: only while the filter fills less than the window, within budget. */
+export function shouldAutoLoad(s: {
+  busy: boolean;
+  failed: boolean;
+  hasMore: boolean;
+  matched: number;
+  shown: number;
+  budget: number;
+}): boolean {
+  return !s.busy && !s.failed && s.hasMore && s.matched < s.shown && s.budget > 0;
+}
+
+/** The list-end button: reveal loaded rows first, then retry a failed page, then fetch older ones. */
+export function moreButton(
+  remaining: number,
+  nextStep: number,
+  failed: boolean,
+  hasMore: boolean,
+): { label: string; action: "show" | "retry" | "older" } | null {
+  if (remaining > 0) return { label: `Show ${nextStep} more`, action: "show" };
+  if (failed) return { label: "Retry", action: "retry" };
+  return hasMore ? { label: "Load older sessions", action: "older" } : null;
+}
+
 /**
  * The visible window of an already-FILTERED list: the first `shown` rows plus how many more are
  * already loaded. Filtering runs on every fetched page first (see filterSessions); the window

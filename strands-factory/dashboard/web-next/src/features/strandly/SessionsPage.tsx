@@ -7,7 +7,7 @@
  * `firstMessage`). A URL in that draft routes the message to the item's session instead. Free text
  * also searches past sessions server-side (debounced): those matches show above the filtered list.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDebouncedValue, useIntersection } from "@mantine/hooks";
 import { ActionIcon, Badge, Button, Drawer, Group, SegmentedControl, Stack, Text, Textarea, TextInput, Title, UnstyledButton } from "@mantine/core";
 import { IconArrowRight, IconChevronRight, IconMessagePlus, IconSearch, IconX } from "@tabler/icons-react";
@@ -26,12 +26,14 @@ import {
   itemKindLabel,
   itemTargets,
   MAX_PAGES_PER_STEP,
+  moreButton,
   pageWindow,
   primaryLabel,
   SCOPES,
   searchQuery,
   secondaryText,
   SESSIONS_PAGE_SIZE,
+  shouldAutoLoad,
   splitItemDraft,
   viewingFor,
   type SessionScope,
@@ -152,37 +154,47 @@ export function SessionsPage() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [draft, setDraft] = useState("");
 
-  // Filter every fetched page, then render a window of the result. Reaching the window's end grows
-  // it; while the filter finds fewer rows than the window, fetch older pages, a few per step.
+  // Filter every fetched page, then render a window of the result. Reaching the end of a full window
+  // grows it; while the filter finds fewer rows than the window, fetch older pages, a few per step.
   const sessions = useMemo(() => filterSessions(data ?? [], scope, query, login), [data, scope, query, login]);
+  const [debounced] = useDebouncedValue(query, 350);
   const [shown, setShown] = useState(SESSIONS_PAGE_SIZE);
   const [budget, setBudget] = useState(MAX_PAGES_PER_STEP);
-  useEffect(() => {
-    setShown(SESSIONS_PAGE_SIZE);
-    setBudget(MAX_PAGES_PER_STEP);
-  }, [scope, query, login]);
+  useEffect(() => setShown(SESSIONS_PAGE_SIZE), [scope, query, login]);
+  useEffect(() => setBudget(MAX_PAGES_PER_STEP), [scope, debounced, login]);
   const visible = useMemo(() => pageWindow(sessions, shown), [sessions, shown]);
   const { loadOlder } = pages;
-  const canGrow = visible.remaining > 0 || pages.hasMore;
+  const failed = !!pages.olderError;
   useEffect(() => {
-    if (pages.busy || pages.olderError || !pages.hasMore || sessions.length >= shown || budget <= 0) return;
+    if (!shouldAutoLoad({ busy: pages.busy, failed, hasMore: pages.hasMore, matched: sessions.length, shown, budget })) return;
     setBudget((b) => b - 1);
     loadOlder();
-  }, [pages.busy, pages.olderError, pages.hasMore, sessions.length, shown, budget, loadOlder]);
+  }, [pages.busy, failed, pages.hasMore, sessions.length, shown, budget, loadOlder]);
   const growWindow = useCallback(() => {
     setShown((n) => n + SESSIONS_PAGE_SIZE);
     setBudget(MAX_PAGES_PER_STEP);
   }, []);
+  const more = moreButton(visible.remaining, visible.nextStep, failed, pages.hasMore);
+  // Grow once per arrival at the end, and only a full window: one that stays in view never rescans.
   const sentinel = useIntersection({ rootMargin: "400px" });
   const atEnd = !!sentinel.entry?.isIntersecting;
+  const pendingGrow = useRef(false);
+  const growIfFull = () => {
+    if (more && sessions.length >= shown) growWindow();
+  };
   useEffect(() => {
-    if (atEnd && canGrow && !pages.busy) growWindow();
-    // Only on reaching the end: a sentinel that stays in view does not keep scanning older pages.
+    pendingGrow.current = atEnd && pages.busy;
+    if (atEnd && !pages.busy) growIfFull();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [atEnd]);
+  useEffect(() => {
+    if (pages.busy || !pendingGrow.current) return;
+    pendingGrow.current = false;
+    if (atEnd) growIfFull();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pages.busy]);
 
   const targets = useMemo(() => itemTargets(query), [query]);
-  const [debounced] = useDebouncedValue(query, 350);
   const search = searchQuery(query) ? searchQuery(debounced) : null; // cleared text hides at once
   const found = useAsync(() => (search ? api.searchSessions(search, 10) : Promise.resolve([])), [search]);
   const openItem = (item: ParsedItem, firstMessage?: string) => {
@@ -269,7 +281,7 @@ export function SessionsPage() {
         <LoadingBlock label="Loading sessions…" />
       ) : error ? (
         <ErrorBlock error={error} />
-      ) : sessions.length === 0 && !canGrow && !pages.busy ? (
+      ) : sessions.length === 0 && !more && !pages.busy ? (
         search ? null : (
           <EmptyBlock
             label={
@@ -299,17 +311,17 @@ export function SessionsPage() {
           ) : pages.olderError ? (
             <ErrorBlock error={pages.olderError} />
           ) : null}
-          {canGrow && !pages.busy ? (
+          {more && !pages.busy ? (
             <Button
               variant="light"
               color="gray"
               radius="xl"
               h={40}
               mt={4}
-              onClick={pages.olderError ? loadOlder : growWindow}
+              onClick={more.action === "retry" ? loadOlder : growWindow}
               style={{ alignSelf: "center" }}
             >
-              {pages.olderError ? "Retry" : visible.remaining > 0 ? `Show ${visible.nextStep} more` : "Load older sessions"}
+              {more.label}
             </Button>
           ) : null}
         </Stack>

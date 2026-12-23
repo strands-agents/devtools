@@ -11,6 +11,8 @@ import {
   sortByActivity,
   pageWindow,
   mergeSessionPages,
+  moreButton,
+  shouldAutoLoad,
   SESSIONS_PAGE_SIZE,
   isOwnedBy,
   itemTargets,
@@ -278,5 +280,26 @@ describe("mergeSessionPages", () => {
       runs: 3, tokens_total: 20, latest_prompt: "latest", description: "origin", target: "https://x", title: "T",
     });
     expect(newer[0].runs).toBe(1); // inputs are not mutated
+  });
+});
+
+describe("shouldAutoLoad", () => {
+  const base = { busy: false, failed: false, hasMore: true, matched: 3, shown: 50, budget: 5 };
+  it("fetches while the filter underfills the window", () => expect(shouldAutoLoad(base)).toBe(true));
+  it.each([
+    ["a page is in flight", { busy: true }],
+    ["the last page failed", { failed: true }],
+    ["there is no older page", { hasMore: false }],
+    ["the window is full", { matched: 50 }],
+    ["the step's budget is spent", { budget: 0 }],
+  ])("stops when %s", (_, patch) => expect(shouldAutoLoad({ ...base, ...patch })).toBe(false));
+});
+
+describe("moreButton", () => {
+  it("reveals loaded rows before retrying or fetching", () => {
+    expect(moreButton(7, 7, true, true)).toEqual({ label: "Show 7 more", action: "show" });
+    expect(moreButton(0, 0, true, true)).toEqual({ label: "Retry", action: "retry" });
+    expect(moreButton(0, 0, false, true)).toEqual({ label: "Load older sessions", action: "older" });
+    expect(moreButton(0, 0, false, false)).toBeNull();
   });
 });
