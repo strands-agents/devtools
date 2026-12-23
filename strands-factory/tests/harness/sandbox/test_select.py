@@ -76,3 +76,40 @@ def test_the_use_github_token_never_leaks_into_the_sandbox():
     config = Config(values={"STRANDLY_SANDBOX_RUNTIME_ARN": ARN, "STRANDLY_GITHUB_TOKEN": "ghp_full"})
     sandbox = build_sandbox(config)
     assert sandbox._github_token is None  # type: ignore[union-attr]
+
+
+def test_a_local_docker_container_is_used_only_when_named():
+    """Local development: an explicitly named, already-running container becomes the sandbox."""
+    from strands.sandbox.docker import DockerSandbox
+
+    sandbox = build_sandbox(Config(values={"STRANDLY_LOCAL_DOCKER_CONTAINER": "dev-sandbox"}))
+    assert isinstance(sandbox, DockerSandbox)
+    assert sandbox.container == "dev-sandbox"
+    assert sandbox.working_dir == "/work"
+
+
+def test_the_local_docker_working_directory_can_be_set():
+    config = Config(
+        values={
+            "STRANDLY_LOCAL_DOCKER_CONTAINER": "dev-sandbox",
+            "STRANDLY_LOCAL_DOCKER_WORKDIR": "/repo",
+        }
+    )
+    assert build_sandbox(config).working_dir == "/repo"  # type: ignore[union-attr]
+
+
+def test_the_runtime_arn_wins_over_a_local_docker_container():
+    """A deployed setup never drops to the development sandbox because a stray variable is set."""
+    config = Config(
+        values={
+            "STRANDLY_SANDBOX_RUNTIME_ARN": ARN,
+            "STRANDLY_LOCAL_DOCKER_CONTAINER": "dev-sandbox",
+        }
+    )
+    assert isinstance(build_sandbox(config), RuntimeSandbox)
+
+
+def test_the_refusal_names_both_ways_to_configure_a_sandbox():
+    with pytest.raises(SandboxNotConfiguredError) as excinfo:
+        build_sandbox(Config(values={}))
+    assert "STRANDLY_LOCAL_DOCKER_CONTAINER" in str(excinfo.value)
