@@ -31,7 +31,8 @@ def test_agents_md_rule_is_global_not_tool_gated():
     assert "Read the repo's `AGENTS.md` before you work in it." in global_prompt()
     for tools in ([], ["shell"], ["shell", "use_github"]):
         out = compose(tool_names=tools)
-        assert out.count("`AGENTS.md`") == 2  # the rule's title and body only
+        assert out.count("Read the repo's `AGENTS.md`") == 1
+        assert "After cloning, read the repo's" not in out  # the old use_github-only copy
         assert "base branch's copy" in out
 
 
