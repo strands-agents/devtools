@@ -81,6 +81,7 @@ class RawPullRequest(BaseModel):
     author: GitHubUser
     merged_by: GitHubUser | None = None
     created_at: datetime
+    updated_at: datetime | None = None  # absent in snapshots scraped before it was fetched
     merged_at: datetime | None = None
     closed_at: datetime | None = None
     base_ref: str = "main"

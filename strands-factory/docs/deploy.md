@@ -237,7 +237,9 @@ strands-factory people list
 
 `--cognito` looks the user up in the pool (`--user-pool-id`, `STRANDLY_COGNITO_USER_POOL_ID`, or the Dashboard stack's `CognitoUserPoolId` output) and stores its `sub`; `--cognito-sub` stores a `sub` directly. One Cognito user binds to at most one person. `people add` replaces the row but keeps its binding unless you pass `--cognito`, `--cognito-sub`, or `--unbind-cognito`. Deploy the Data stack, which adds the `by_cognito` index, before the Dashboard stack: until the index exists, the dashboard API finds no person and runs use team memory.
 
-The ingresses cache lookups for five minutes, so edits apply within minutes and need no redeploy. The agent has no access to this table.
+`--senior-plus` records that a person's job category is senior or above. It never authorizes anyone. The [workflows](../workflows/README.md) runtime reads it: pr-review-refresh treats enabled flagged people, by their GitHub login, as senior reviewers. `people add` keeps the stored flag unless you pass `--senior-plus` or `--no-senior-plus`; `people set-senior-plus <github-login>... [--off]` changes only the flag.
+
+The ingresses cache lookups for five minutes, so edits apply within minutes and need no redeploy. The agent has no access to this table; the workflows runtime may only scan it.
 
 Only an enabled row admits someone. If the ingress cannot read the directory (no table, an error), the caller is unknown: Slack refuses their DMs and home-channel messages, and GitHub admits them only as a member of `allowed_orgs`. A read error also refuses them in allow-listed channels. There is no fallback list. The old `allowed_users` key in the Slack secret and `STRANDLY_MENTION_ALLOWED_AUTHORS` in the config secret are no longer read: add those people to the directory, then delete the keys.
 
@@ -256,6 +258,11 @@ Set these in the profile's `context` or pass them with `-c key=value`.
 | `with_kb` | `false` | Keeps the retired Bedrock knowledge base in the Backend stack. A deployment that already has it sets `true` so its data survives |
 | `ci_bedrock_role` | `false` | Attaches a Bedrock execution role to the Code Interpreter. The agent does not use the Code Interpreter. A deployment that already has the role sets `true` to keep it |
 | `with_pr_review_memory` | `false` | Creates the PR review memory: a second AgentCore Memory that `pr-review-extractor` fills with review rules from repositories' past PR reviews, one namespace per repository (stack output `PrReviewMemoryId`). The agent reads it through `search_memory`, as review-rule stores: its id goes into the config secret (`STRANDLY_PR_REVIEW_MEMORY_ID`) and the RuntimeIam stack grants the runtime `RetrieveMemoryRecords` on it, so set it for every stack. See [pr-review-extractor](../pr-review-extractor/README.md) |
+| `workflows_enabled` | `false` | Creates the Workflows stack: the isolated workflows runtime, its run table (kept forever), one EventBridge schedule per workflow, a dead-letter queue and alarms without actions. Needs `secret_arn`, `pr_review_memory_id`, `pr_review_decider_endpoint` and the bundle from `python infra/scripts/build_workflows_bundle.py --out infra/build/workflows` (or `-c workflows_code_asset=<dir>`). See [workflows](../workflows/README.md) |
+| `pr_review_memory_id` | unset | The PR review memory pr-review-refresh writes to (Backend output `PrReviewMemoryId`) |
+| `pr_review_decider_endpoint` | unset | The existing Strands Decider SageMaker endpoint pr-review-refresh scores with, such as `pr-review-decider-v2`. The workflows role may only invoke it |
+| `pr_review_decider_region` | the stack's region | The decider endpoint's region, such as `us-east-1` |
+| `workflow_schedules_enabled` | `true` | `false` creates every workflow schedule disabled |
 | `monitoring_enabled` | `true` | Creates the Monitoring stack's alarms |
 | `audit_enabled` | `true` | Creates the GitHub write-audit job; needs the config secret |
 | `schedules_enabled` | `true` | Enables scheduled jobs and session messages; cancelling a session works either way |

@@ -26,6 +26,7 @@ from pr_review_extractor.models import (
     RawReviewThread,
     ScrapedRepository,
 )
+from pr_review_extractor.window import parse_time_bound
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,7 @@ query HistoricalPullRequests(
     ) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title body state isDraft url createdAt mergedAt closedAt baseRefName additions deletions
+        number title body state isDraft url createdAt updatedAt mergedAt closedAt baseRefName additions deletions
         authorAssociation
         author { login __typename }
         mergedBy { login __typename }
@@ -289,6 +290,7 @@ class GitHubHistoricalScraper:
             author=author(node),
             merged_by=_parse_user(merged_by, "COLLABORATOR") if merged_by else None,
             created_at=created_at,
+            updated_at=_parse_iso(node.get("updatedAt")),
             merged_at=_parse_iso(node.get("mergedAt")),
             closed_at=_parse_iso(node.get("closedAt")),
             base_ref=str(node.get("baseRefName") or "main"),
@@ -299,10 +301,16 @@ class GitHubHistoricalScraper:
             reviews=reviews, review_threads=threads, issue_comments=issue_comments,
         )
 
-    def scrape(self) -> ScrapedRepository:
-        """Scrape historical PRs (newest-updated first) + repository trust metadata."""
+    def scrape(self, *, now: datetime | None = None) -> ScrapedRepository:
+        """Scrape PRs merged/closed in ``[since, until)`` (newest-updated first) + repository trust metadata.
+
+        ``since``/``until`` may be relative (``7d``), resolved against ``now``.
+        """
         scrape_cfg = self.config.scrape
-        since_dt, until_dt, max_prs = _parse_iso(scrape_cfg.since), _parse_iso(scrape_cfg.until), scrape_cfg.max_prs
+        now = now or datetime.now(UTC)
+        since_dt = parse_time_bound(scrape_cfg.since, now=now)
+        until_dt = parse_time_bound(scrape_cfg.until, now=now)
+        max_prs = scrape_cfg.max_prs
         codeowners = self.fetch_codeowners()
         contributor_commits = self.fetch_contributor_commits()
         collaborators = self.fetch_collaborators()
@@ -332,16 +340,20 @@ class GitHubHistoricalScraper:
             nodes = pr_conn.get("nodes") or []
             if not nodes:
                 break
+            # Pages are ordered by last update, but the window is on merge/close time. A PR's merge or
+            # close is never after its last update, so only a PR last updated before `since` proves
+            # every later page is out of the window (an old PR with a fresh comment does not).
             reached_before_since = False
             for node in filter(None, nodes):
                 pr = self._parse_pr_node(node)
+                ref_ts = pr.merged_at or pr.closed_at or pr.created_at
+                if since_dt and (pr.updated_at or ref_ts) < since_dt:
+                    reached_before_since = True
                 if scrape_cfg.skip_drafts and pr.is_draft:
                     continue
-                ref_ts = pr.merged_at or pr.closed_at or pr.created_at
-                if until_dt and ref_ts > until_dt:
+                if until_dt and ref_ts >= until_dt:  # half-open [since, until): windows tile
                     continue
                 if since_dt and ref_ts < since_dt:
-                    reached_before_since = True
                     continue
                 pull_requests.append(pr)
                 if max_prs is not None and len(pull_requests) >= max_prs:

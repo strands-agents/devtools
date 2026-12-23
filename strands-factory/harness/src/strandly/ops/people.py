@@ -80,6 +80,9 @@ class Person:
     enabled: bool = True
     # The portal user bound to this person. Authenticates the dashboard caller; never introduced.
     cognito_sub: str = ""
+    # Job category: senior or above. Read by workflows (pr-review-refresh treats these people as
+    # senior reviewers); never introduced, never authorizes anything.
+    senior_plus: bool = False
 
     @property
     def identities(self) -> tuple[str, ...]:
@@ -129,6 +132,8 @@ def person_from_item(item: dict[str, Any]) -> Person | None:
         slack_user_id=_s("slack_user_id"),
         enabled=enabled,
         cognito_sub=_s("cognito_sub").lower(),
+        # Fail-closed like ``enabled``: only exactly ``{"BOOL": true}`` makes someone senior.
+        senior_plus=item.get("senior_plus") == {"BOOL": True},
     )
 
 
@@ -154,6 +159,8 @@ def person_to_item(person: Person, *, now: datetime | None = None) -> dict[str, 
         cleaned = _one_line(value)
         if cleaned:
             item[attr] = {"S": cleaned}
+    if person.senior_plus:  # omitted when false, like the empty identities
+        item["senior_plus"] = {"BOOL": True}
     return item
 
 
@@ -428,6 +435,51 @@ def list_people(client: Any, table: str) -> list[Person]:
             break
         kwargs["ExclusiveStartKey"] = start
     return sorted(people, key=lambda p: p.person_id)
+
+
+def team_github_logins(people: list[Person]) -> list[str]:
+    """GitHub logins (lowercase, sorted) of every enabled person: the team, for review trust."""
+    return sorted({p.github_login for p in people if p.enabled and p.github_login})
+
+
+def senior_github_logins(people: list[Person]) -> list[str]:
+    """GitHub logins (lowercase, sorted) of enabled people flagged ``senior_plus``."""
+    return sorted({p.github_login for p in people if p.enabled and p.github_login and p.senior_plus})
+
+
+def set_senior_plus(client: Any, table: str, github_logins: list[str], *, senior: bool) -> list[str]:
+    """Set (or clear) ``senior_plus`` on the rows of ``github_logins``, touching nothing else.
+
+    Every login is resolved before anything is written, so one unknown or ambiguous login changes
+    no row. Returns the updated ``person_id``s. Raises ``ValueError`` for an unresolved login.
+    """
+    wanted = {login.strip().lower().lstrip("@") for login in github_logins} - {""}
+    if not wanted:
+        raise ValueError("no GitHub logins given")
+    by_login: dict[str, list[str]] = {}
+    for person in list_people(client, table):
+        if person.github_login in wanted:
+            by_login.setdefault(person.github_login, []).append(person.person_id)
+    unknown = sorted(wanted - by_login.keys())
+    ambiguous = sorted(login for login, ids in by_login.items() if len(ids) > 1)
+    if unknown or ambiguous:
+        raise ValueError(f"unresolved GitHub logins: unknown={unknown}, claimed by several rows={ambiguous}")
+    person_ids = sorted(ids[0] for ids in by_login.values())
+    for person_id in person_ids:
+        update = (
+            {"UpdateExpression": "SET senior_plus = :t", "ExpressionAttributeValues": {":t": {"BOOL": True}}}
+            if senior
+            else {"UpdateExpression": "REMOVE senior_plus"}
+        )
+        client.update_item(
+            TableName=table,
+            Key={"person_id": {"S": person_id}},
+            ConditionExpression="attribute_exists(person_id)",  # never creates a row
+            **update,
+        )
+    reset_cache()
+    logger.info("people: senior_plus=%s on %s", senior, ", ".join(person_ids))
+    return person_ids
 
 
 def reset_cache() -> None:

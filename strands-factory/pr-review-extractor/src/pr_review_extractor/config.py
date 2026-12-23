@@ -9,6 +9,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field, field_validator
 
+from pr_review_extractor.window import parse_time_bound
+
 MEMORY_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]{0,47}$")
 
 
@@ -26,12 +28,15 @@ class TrustConfig(BaseModel):
     # GitHub team ('org/team-slug') whose members are senior; fetched at scrape time.
     senior_team: str | None = None
     senior_engineers: list[str] = Field(default_factory=list)  # extra seniors outside the team
+    # Logins that count as team members whatever GitHub shows the token (an outside collaborator's
+    # token sees private org members as CONTRIBUTOR and no collaborator list).
+    team_engineers: list[str] = Field(default_factory=list)
     require_allowlist: bool = False
     users: dict[str, UserTrustOverride] = Field(default_factory=dict)
     exclude_users: list[str] = Field(default_factory=list)
     extra_bot_patterns: list[str] = Field(default_factory=list)
 
-    @field_validator("senior_engineers", "exclude_users", mode="before")
+    @field_validator("senior_engineers", "team_engineers", "exclude_users", mode="before")
     @classmethod
     def _normalize_login_list(cls, value: list[str] | None) -> list[str]:
         return [u.lower().lstrip("@") for u in value or []]
@@ -72,13 +77,21 @@ class ScrapeConfig(BaseModel):
 
     states: list[Literal["MERGED", "CLOSED", "OPEN"]] = Field(default_factory=lambda: ["MERGED", "CLOSED"])
     max_prs: int | None = Field(default=None, ge=1)  # null scrapes full history
-    since: str | None = None  # ISO-8601 lower bound, e.g. '2024-01-01'
-    until: str | None = None  # ISO-8601 upper bound
+    # Half-open window [since, until) on merge/close time: ISO-8601 ('2024-01-01') or a duration back
+    # from now ('7d', '36h', '2w').
+    since: str | None = None
+    until: str | None = None
     skip_drafts: bool = True
     include_issue_comments: bool = True
     max_diff_hunk_chars: int = Field(default=1400, ge=200, le=10000)
     github_api_base: str = "https://api.github.com"
     cache_dir: str = ".cache/pr-review-extractor"
+
+    @field_validator("since", "until")
+    @classmethod
+    def _valid_bound(cls, value: str | None) -> str | None:
+        parse_time_bound(value)  # raises on a malformed bound; relative ones resolve at scrape time
+        return value
 
 
 class DeciderConfig(BaseModel):

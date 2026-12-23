@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "strandly-workflows"
+version = "0.1.0"
+description = "Strandly workflows: discrete background procedures run on a dedicated AgentCore Runtime."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = [
+    "boto3>=1.40.0",
+    "pydantic>=2.7.0",
+    # The runtime app (BedrockAgentCoreApp: /invocations, /ping, async-task HealthyBusy).
+    "bedrock-agentcore>=1.25.3",
+    # pr-review-refresh's pipeline (a sibling project, not on an index).
+    "pr-review-extractor",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+strandly-workflows = "strandly_workflows.cli:main"
+
+[tool.uv.sources]
+pr-review-extractor = { path = "../pr-review-extractor", editable = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/strandly_workflows"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
