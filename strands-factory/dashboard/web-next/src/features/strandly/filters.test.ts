@@ -10,6 +10,9 @@ import {
   secondaryText,
   sortByActivity,
   pageWindow,
+  mergeSessionPages,
+  moreButton,
+  shouldAutoLoad,
   SESSIONS_PAGE_SIZE,
   isOwnedBy,
   itemTargets,
@@ -261,5 +264,42 @@ describe("searchQuery", () => {
     expect(searchQuery("https://github.com/strands-agents/sdk-python/pull/12")).toBeNull();
     expect(searchQuery("strands-agents/sdk-python#12")).toBeNull();
     expect(searchQuery("github.com/strands-agents")).toBeNull();
+  });
+});
+
+describe("mergeSessionPages", () => {
+  const row = (session_id: string, extra: Partial<SessionSummary> = {}): SessionSummary =>
+    ({ session_id, runs: 1, tokens_total: 10, ...extra });
+
+  it("appends new sessions and folds a session split across the page boundary", () => {
+    const newer = [row("a", { latest_prompt: "latest", description: "partial", title: "T" }), row("b")];
+    const older = [row("a", { runs: 2, description: "origin", target: "https://x" }), row("c")];
+    const merged = mergeSessionPages(newer, older);
+    expect(merged.map((s) => s.session_id)).toEqual(["a", "b", "c"]);
+    expect(merged[0]).toMatchObject({
+      runs: 3, tokens_total: 20, latest_prompt: "latest", description: "origin", target: "https://x", title: "T",
+    });
+    expect(newer[0].runs).toBe(1); // inputs are not mutated
+  });
+});
+
+describe("shouldAutoLoad", () => {
+  const base = { busy: false, failed: false, hasMore: true, matched: 3, shown: 50, budget: 5 };
+  it("fetches while the filter underfills the window", () => expect(shouldAutoLoad(base)).toBe(true));
+  it.each([
+    ["a page is in flight", { busy: true }],
+    ["the last page failed", { failed: true }],
+    ["there is no older page", { hasMore: false }],
+    ["the window is full", { matched: 50 }],
+    ["the step's budget is spent", { budget: 0 }],
+  ])("stops when %s", (_, patch) => expect(shouldAutoLoad({ ...base, ...patch })).toBe(false));
+});
+
+describe("moreButton", () => {
+  it("reveals loaded rows before retrying or fetching", () => {
+    expect(moreButton(7, 7, true, true)).toEqual({ label: "Show 7 more", action: "show" });
+    expect(moreButton(0, 0, true, true)).toEqual({ label: "Retry", action: "retry" });
+    expect(moreButton(0, 0, false, true)).toEqual({ label: "Load older sessions", action: "older" });
+    expect(moreButton(0, 0, false, false)).toBeNull();
   });
 });

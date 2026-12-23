@@ -286,6 +286,17 @@ describe("schedules — mock", () => {
   });
 });
 
+describe("listSessions — cursor pages", () => {
+  it("sends the cursor and maps next_cursor", async () => {
+    let fetch = respond({ sessions: [{ session_id: "s", runs: 1, tokens_total: 0 }], next_cursor: "c2" });
+    await expect(api.listSessions()).resolves.toMatchObject({ nextCursor: "c2" });
+    expect(url(fetch)).toBe("https://portal.test/api/sessions");
+    fetch = respond({ sessions: [] });
+    await expect(api.listSessions("c2")).resolves.toEqual({ sessions: [], nextCursor: null });
+    expect(url(fetch)).toBe("https://portal.test/api/sessions?cursor=c2");
+  });
+});
+
 describe("session titles", () => {
   it("loadSession surfaces the title", async () => {
     respond({ session_id: "s", runs: 1, messages: [], next_cursor: null, title: "Release prep" });
@@ -310,14 +321,14 @@ describe("session titles", () => {
 
   it("the mock stores, lists, clears and bounds titles like the route", async () => {
     const mock = new MockApi();
-    const [first] = await mock.listSessions();
+    const [first] = (await mock.listSessions()).sessions;
     expect(first.title).toBeNull();
     await expect(mock.renameSession(first.session_id, "  Named\n session ")).resolves.toBe("Named session");
-    expect((await mock.listSessions())[0].title).toBe("Named session");
+    expect((await mock.listSessions()).sessions[0].title).toBe("Named session");
     expect((await mock.loadSession(first.session_id, { limit: 1 })).title).toBe("Named session");
     await expect(mock.renameSession(first.session_id, "x".repeat(81))).rejects.toBeInstanceOf(ApiError);
     await expect(mock.renameSession(first.session_id, "")).resolves.toBeNull();
-    expect((await mock.listSessions())[0].title).toBeNull();
+    expect((await mock.listSessions()).sessions[0].title).toBeNull();
   });
 });
 

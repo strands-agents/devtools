@@ -217,12 +217,64 @@ export function itemKindLabel(id: string): string | null {
 /** Rows rendered per "Show more" on the sessions list (README.md "Pagination & limits"). */
 export const SESSIONS_PAGE_SIZE = 50;
 
+/** Older GET /api/sessions pages fetched at most per scroll step while the filter finds too few rows. */
+export const MAX_PAGES_PER_STEP = 5;
+
 /**
- * The visible window of an already-FILTERED list: the first `shown` rows plus how many "Show more"
- * would add. Paging is client-side on purpose — GET /api/sessions serves one fixed recent window
- * (handler.py SESSIONS_WINDOW, 200 ledger rows grouped into sessions) with no cursor, so the whole
- * set is already in memory; what we bound is the DOM, not the fetch. Filtering runs on the full set
- * first (see filterSessions); the window applies to its result.
+ * Append an older page. A session split across the page boundary keeps the newer page's latest
+ * fields and adds the older page's runs, tokens and (older) originating description.
+ */
+export function mergeSessionPages(newer: SessionSummary[], older: SessionSummary[]): SessionSummary[] {
+  const index = new Map(newer.map((s, i) => [s.session_id, i]));
+  const merged = [...newer];
+  for (const s of older) {
+    const i = index.get(s.session_id);
+    if (i === undefined) {
+      index.set(s.session_id, merged.length);
+      merged.push(s);
+      continue;
+    }
+    const cur = merged[i];
+    merged[i] = {
+      ...cur,
+      runs: cur.runs + s.runs,
+      tokens_total: cur.tokens_total + s.tokens_total,
+      target: cur.target || s.target,
+      description: s.description ?? cur.description,
+      title: cur.title ?? s.title,
+    };
+  }
+  return merged;
+}
+
+/** Fetch an older page unprompted: only while the filter fills less than the window, within budget. */
+export function shouldAutoLoad(s: {
+  busy: boolean;
+  failed: boolean;
+  hasMore: boolean;
+  matched: number;
+  shown: number;
+  budget: number;
+}): boolean {
+  return !s.busy && !s.failed && s.hasMore && s.matched < s.shown && s.budget > 0;
+}
+
+/** The list-end button: reveal loaded rows first, then retry a failed page, then fetch older ones. */
+export function moreButton(
+  remaining: number,
+  nextStep: number,
+  failed: boolean,
+  hasMore: boolean,
+): { label: string; action: "show" | "retry" | "older" } | null {
+  if (remaining > 0) return { label: `Show ${nextStep} more`, action: "show" };
+  if (failed) return { label: "Retry", action: "retry" };
+  return hasMore ? { label: "Load older sessions", action: "older" } : null;
+}
+
+/**
+ * The visible window of an already-FILTERED list: the first `shown` rows plus how many more are
+ * already loaded. Filtering runs on every fetched page first (see filterSessions); the window
+ * applies to its result, and scrolling to its end grows `shown` and fetches older pages.
  */
 export function pageWindow<T>(rows: T[], shown: number, pageSize: number = SESSIONS_PAGE_SIZE): { rows: T[]; remaining: number; nextStep: number } {
   const n = Math.max(0, Math.min(shown, rows.length));

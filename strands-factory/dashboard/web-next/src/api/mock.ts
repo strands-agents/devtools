@@ -25,6 +25,7 @@ import type {
   SessionSnapshot,
   SessionSearchHit,
   SessionSummary,
+  SessionsPage,
   StartChatOptions,
   UploadTicket,
 } from "./types";
@@ -749,7 +750,7 @@ export class MockApi implements PortalApi {
     };
   }
 
-  async listSessions(limit?: number): Promise<SessionSummary[]> {
+  async listSessions(): Promise<SessionsPage> {
     await delay();
     // Group the fixture work products by session (mirrors the handler's `_sessions`) so the demo
     // Sessions list lines up with the mock items, newest-active first.
@@ -773,7 +774,7 @@ export class MockApi implements PortalApi {
       }
     }
     const sessions = [...bySession.values()].map((s) => ({ ...s, title: this.titles.get(s.session_id) ?? null }));
-    return limit ? sessions.slice(0, limit) : sessions;
+    return { sessions, nextCursor: null };
   }
 
   async searchSessions(query: string, limit?: number): Promise<SessionSearchHit[]> {

@@ -2,7 +2,9 @@
 
 Routes (behind an API Gateway HTTP API with a Cognito JWT authorizer):
 
-    GET  /api/sessions         recent runs grouped into sessions, newest-first (with a description)
+    GET  /api/sessions[?cursor=]  one page of recent runs grouped into sessions, newest-first (with
+                               a description), plus ``next_cursor`` for the page of older runs
+                               (``null`` at the end). A session can span two pages
     GET  /api/sessions/{id}    one session's transcript — its verbatim AgentCore Memory transcript
                                events, else the session store's snapshot, else the ledger-derived
                                one (prompt + result per turn). Both session routes carry the
@@ -355,15 +357,23 @@ class LedgerReader:
         self._table = table
 
     def recent(self, limit: int) -> list[dict[str, Any]]:
+        return self.recent_page(limit)[0]
+
+    def recent_page(
+        self, limit: int, start_key: dict[str, str] | None = None
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """One newest-first page of runs and the key to continue from (None at the end)."""
         from boto3.dynamodb.conditions import Key
 
+        kwargs: dict[str, Any] = {"ExclusiveStartKey": start_key} if start_key else {}
         resp = self._table.query(
             IndexName=GSI_NAME,
             KeyConditionExpression=Key(GSI_PK_ATTR).eq(GSI_PK_VALUE),
             ScanIndexForward=False,  # newest first (started_at descending)
             Limit=limit,
+            **kwargs,
         )
-        return resp.get("Items", [])
+        return resp.get("Items", []), resp.get("LastEvaluatedKey")
 
     def search(
         self, query: str, limit: int, titles: SessionTitleStore | None, summaries: MemoryReader | None
@@ -1073,6 +1083,29 @@ def _sessions(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [sessions[sid] for sid in order]
 
 
+_SESSIONS_CURSOR_KEYS = {"task_id", GSI_PK_ATTR, "started_at"}
+
+
+def _encode_sessions_cursor(last_key: dict[str, Any] | None) -> str | None:
+    if not last_key:
+        return None
+    return base64.urlsafe_b64encode(json.dumps(last_key, sort_keys=True).encode()).decode().rstrip("=")
+
+
+def _decode_sessions_cursor(raw: Any) -> dict[str, str] | None:
+    """The recent GSI's ``LastEvaluatedKey`` back from ``next_cursor``; None when it isn't one."""
+    try:
+        if not isinstance(raw, str) or len(raw) > 1024:
+            raise ValueError
+        key = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+    except ValueError:
+        return None
+    if (not isinstance(key, dict) or set(key) != _SESSIONS_CURSOR_KEYS
+            or not all(isinstance(v, str) and v for v in key.values()) or key[GSI_PK_ATTR] != GSI_PK_VALUE):
+        return None
+    return key
+
+
 def _session_detail(items: list[dict[str, Any]], session_id: str) -> dict[str, Any]:
     """One session's runs as an ordered (oldest-first) transcript: prompt + result per turn.
 
@@ -1676,11 +1709,16 @@ def route(
         return _search(event, reader, titles, summaries)
 
     if is_sessions:
-        sessions = _sessions(reader.recent(SESSIONS_WINDOW))
+        raw_cursor = (event.get("queryStringParameters") or {}).get("cursor")
+        start_key = _decode_sessions_cursor(raw_cursor) if raw_cursor else None
+        if raw_cursor and start_key is None:
+            return 400, {"error": "invalid cursor"}
+        items, last_key = reader.recent_page(SESSIONS_WINDOW, start_key)
+        sessions = _sessions(items)
         known = _read_titles(titles, [s["session_id"] for s in sessions])
         for s in sessions:
             s["title"] = known.get(s["session_id"])
-        return 200, {"sessions": sessions}
+        return 200, {"sessions": sessions, "next_cursor": _encode_sessions_cursor(last_key)}
 
     sid = _canonical_session_id((event.get("pathParameters") or {}).get("id"))
     if not sid:

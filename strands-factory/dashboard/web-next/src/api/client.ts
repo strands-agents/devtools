@@ -23,6 +23,7 @@ import type {
   SessionSnapshot,
   SessionSearchHit,
   SessionSummary,
+  SessionsPage,
   StartChatOptions,
   UploadTicket,
 } from "./types";
@@ -209,14 +210,11 @@ export class LiveApi implements PortalApi {
     }
   }
 
-  async listSessions(limit?: number): Promise<SessionSummary[]> {
-    // GET /api/sessions serves a fixed recent window grouped into sessions, newest-active-first
-    // (handler.py `_sessions` over SESSIONS_WINDOW = 200 ledger rows; the route takes no `limit`
-    // or cursor, so there is nothing to bound server-side — the response is already ≤200 compact
-    // summaries). `limit` clips client-side; the Sessions page windows what it RENDERS.
-    const res = await this.req<{ sessions: SessionSummary[] }>(`/api/sessions`);
-    const sessions = res.sessions ?? [];
-    return limit ? sessions.slice(0, limit) : sessions;
+  async listSessions(cursor?: string): Promise<SessionsPage> {
+    const res = await this.req<{ sessions: SessionSummary[]; next_cursor?: string | null }>(
+      `/api/sessions${qs({ cursor })}`,
+    );
+    return { sessions: res.sessions ?? [], nextCursor: res.next_cursor ?? null };
   }
 
   async searchSessions(query: string, limit?: number): Promise<SessionSearchHit[]> {

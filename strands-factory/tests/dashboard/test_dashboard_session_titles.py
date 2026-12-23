@@ -36,6 +36,9 @@ class FakeReader:
     def recent(self, limit: int) -> list[dict[str, Any]]:
         return self._items[:limit]
 
+    def recent_page(self, limit: int, start_key: Any = None) -> tuple[list[dict[str, Any]], None]:
+        return self._items[:limit], None
+
 
 class FakeTable:
     def __init__(self, resource: FakeResource):
