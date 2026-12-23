@@ -61,7 +61,13 @@ def session_id(entry: WorkflowSchedule) -> str:
 
 
 def target_input(entry: WorkflowSchedule, runtime_arn: str) -> str:
-    """The InvokeAgentRuntime request: the payload is the workflows app's invocation JSON."""
+    """The InvokeAgentRuntime request: the payload is the workflows app's invocation JSON.
+
+    A universal target takes the API's member names (PascalCase, as in the service's API reference),
+    not the SDKs' parameter names: Scheduler rejects ``agentRuntimeArn`` as a missing
+    ``AgentRuntimeArn``. The blob ``Payload`` is the JSON text itself, not base64 (as Lambda
+    ``Invoke``'s ``Payload`` in Scheduler's universal-target examples), so the context placeholders
+    inside it are substituted."""
     payload = {
         "workflow": entry.workflow,
         "params": entry.params,
@@ -70,7 +76,7 @@ def target_input(entry: WorkflowSchedule, runtime_arn: str) -> str:
         "trigger": "schedule",
     }
     return json.dumps(
-        {"agentRuntimeArn": runtime_arn, "runtimeSessionId": session_id(entry), "payload": json.dumps(payload)}
+        {"AgentRuntimeArn": runtime_arn, "RuntimeSessionId": session_id(entry), "Payload": json.dumps(payload)}
     )
 
 
