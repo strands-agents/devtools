@@ -113,9 +113,11 @@ def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Templat
     assert target["RetryPolicy"] == {"MaximumEventAgeInSeconds": 3600, "MaximumRetryAttempts": 3}
     assert "DeadLetterConfig" in target
     request = json.loads(_flat(target["Input"]))
-    assert request["agentRuntimeArn"] == "<ref>"
-    assert request["runtimeSessionId"] == "strandly-workflow-pr-review-refresh-harness-sdk-<aws.scheduler.execution-id>"
-    assert json.loads(request["payload"]) == {
+    # Universal-target input uses the API's member names; Scheduler rejects anything else.
+    assert set(request) == {"AgentRuntimeArn", "RuntimeSessionId", "Payload"}
+    assert request["AgentRuntimeArn"] == "<ref>"
+    assert request["RuntimeSessionId"] == "strandly-workflow-pr-review-refresh-harness-sdk-<aws.scheduler.execution-id>"
+    assert json.loads(request["Payload"]) == {
         "workflow": "pr-review-refresh", "params": {"repo_config": "harness-sdk"}, "trigger": "schedule",
         "scheduledTime": "<aws.scheduler.scheduled-time>", "executionId": "<aws.scheduler.execution-id>",
     }
