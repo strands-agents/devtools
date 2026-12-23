@@ -180,12 +180,13 @@ class GitHubHistoricalScraper:
         return []
 
     def fetch_contributor_commits(self, max_pages: int = 5) -> dict[str, int]:
+        """Commit counts by login. Raises if unreadable: trust tiers come from these counts, so a
+        silent {} would tier every non-owner untrusted and drop their reviews."""
         commits: dict[str, int] = {}
         for page in range(1, max_pages + 1):
             resp = self._get_repo("contributors", per_page=100, page=page)
             if resp.status_code != 200:
-                logger.debug("Contributors endpoint returned %s", resp.status_code)
-                break
+                raise RuntimeError(f"Cannot read the contributors of {self.config.repo} (HTTP {resp.status_code})")
             rows = resp.json()
             if not isinstance(rows, list) or not rows:
                 break

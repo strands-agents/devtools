@@ -112,6 +112,19 @@ def test_request_retries_transient_errors_and_rate_limit(
     assert sleeps == [1.5, 7.0, 1.0]  # backoff, Retry-After, rate-limit reset (floored at 1s)
 
 
+def test_an_unreadable_contributors_list_fails_instead_of_untrusting_everyone(
+    httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scraper_mod.time, "sleep", lambda _s: None)
+    httpx_mock.add_response(url=f"{API}/contributors?per_page=100&page=1", status_code=404, json={})
+
+    with (
+        GitHubHistoricalScraper(ExtractorConfig(repo="strands-agents/harness-SDK"), token="t") as scraper,
+        pytest.raises(RuntimeError, match="contributors.*HTTP 404"),
+    ):
+        scraper.fetch_contributor_commits()
+
+
 def test_scraper_fetches_senior_team_members_and_fails_loudly(httpx_mock: HTTPXMock) -> None:
     team_url = "https://api.github.com/orgs/strands-agents/teams/senior-contributors/members"
     httpx_mock.add_response(url=f"{team_url}?per_page=100&page=1", json=[{"login": f"u{i}"} for i in range(100)])

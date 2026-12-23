@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 #: Kept past a run's budget before its lock counts as abandoned.
 LOCK_GRACE = timedelta(minutes=15)
+#: How far ahead of the clock a scheduled time may be (Scheduler fires at, not before, its time).
+MAX_SCHEDULE_SKEW = timedelta(minutes=5)
 #: Caps on what a row stores (a DynamoDB item is at most 400 KB).
 MAX_SUMMARY_CHARS = 32_000
 MAX_ERROR_CHARS = 4_000
@@ -128,8 +130,8 @@ def prepare(
     (``rejected`` or ``skipped``); a :class:`PreparedRun` is ``running`` and holds the lock.
 
     Raises:
-        InvalidInvocation: Unknown workflow or bad params (nothing is recorded: there is no valid
-            key to record it under).
+        InvalidInvocation: Unknown workflow, bad params or a scheduled time in the future (nothing
+            is recorded: there may be no valid key to record it under, and no sound window).
     """
     now = now or datetime.now(UTC)
     metrics = metrics or NoMetrics()
@@ -144,6 +146,10 @@ def prepare(
         raise InvalidInvocation(f"workflow {spec.name!r}: invalid params: {e}") from None
 
     scheduled = invocation.scheduled_time or now
+    # A future time would end a window past what was scraped: the gap is never covered, and every
+    # fire until the clock catches up is an empty window.
+    if scheduled > now + MAX_SCHEDULE_SKEW:
+        raise InvalidInvocation(f"workflow {spec.name!r}: scheduled time {runs.iso(scheduled)} is after now ({runs.iso(now)})")
     record = RunRecord(
         workflow=spec.name, key=key, run_id=uuid.uuid4().hex, status=runs.RUNNING,
         trigger=invocation.trigger, scheduled_time=scheduled, started_at=now,
@@ -159,6 +165,7 @@ def prepare(
         return rejected
     if lock.stale_run_sk:
         store.mark_abandoned(spec.name, key, lock.stale_run_sk, now=now)
+        metrics.run_ended(spec.name, runs.FAILED)  # the dead run never reported; the Failed alarm must see it
         logger.warning("workflow %s/%s: took an expired lock; marked %s abandoned", spec.name, key, lock.stale_run_sk)
 
     window: RunWindow | None = None

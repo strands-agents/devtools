@@ -2,8 +2,9 @@
 
 ``run`` executes in this process with your own AWS credentials, through the same prepare/execute
 path as the runtime. With ``--table`` it locks, windows and records against the deployed run table
-(so a manual run advances the window like a scheduled one); without it, an in-memory store is used
-and the first window starts at the workflow's ``initial_start``.
+(so a manual run advances the window like a scheduled one). Without it an in-memory store is used,
+which only workflows without a window may run: a windowed one would start again at its
+``initial_start`` and redo, for real, every window already done.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import logging
 import sys
 from dataclasses import asdict
 from datetime import datetime
+from pathlib import Path
 
 from strandly_workflows import executor, registry, runs
 from strandly_workflows.runs import DynamoRunStore, MemoryRunStore, RunRecord, RunStore
@@ -25,6 +27,14 @@ def _store(table: str | None, region: str | None) -> RunStore:
     import boto3
 
     return DynamoRunStore(boto3.client("dynamodb", region_name=region), table)
+
+
+def _use_checkout_strandly() -> None:
+    """Make the import-light ``strandly`` package importable from a checkout, as the bundle's
+    ``main.py`` does from ``src/``. It is not a dependency: the project that owns it is the agent."""
+    harness_src = Path(__file__).resolve().parents[3] / "harness" / "src"  # strands-factory/harness/src
+    if (harness_src / "strandly").is_dir() and str(harness_src) not in sys.path:
+        sys.path.append(str(harness_src))
 
 
 def _row(record: RunRecord) -> dict[str, object]:
@@ -39,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("workflow")
     p_run.add_argument("--params", default="{}", help="params as a JSON object")
     p_run.add_argument("--scheduled-time", help="ISO-8601 time the run stands for (default: now)")
-    p_run.add_argument("--table", help="the deployed run table (default: in-memory, nothing recorded)")
+    p_run.add_argument("--table", help="the deployed run table (default: in-memory; windowed workflows need a table)")
     p_run.add_argument("--region", help="AWS region of the run table")
     p_runs = sub.add_parser("runs", help="list recorded runs, newest first")
     p_runs.add_argument("--table", required=True)
@@ -60,6 +70,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps([_row(r) for r in records], indent=2))
         return 0
 
+    _use_checkout_strandly()
+    spec = next((w for w in registry.all_workflows() if w.name == args.workflow), None)
+    if spec is not None and spec.window is not None and not args.table:
+        print(f"run: {args.workflow} is windowed; pass --table <RunsTableName> so the run takes the window "
+              "after the last succeeded one (in memory it would redo every window from initial_start)",
+              file=sys.stderr)
+        return 2
     try:
         payload = {"workflow": args.workflow, "params": json.loads(args.params), "trigger": executor.TRIGGER_MANUAL,
                    **({"scheduledTime": args.scheduled_time} if args.scheduled_time else {})}
