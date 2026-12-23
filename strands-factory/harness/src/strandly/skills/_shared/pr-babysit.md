@@ -15,9 +15,13 @@ review, a human comment days later. One check job per PR; it stays armed across 
 ends itself when the PR is merged or closed. Pushing to a PR in a run that didn't open it (a rebase
 or a fix someone asked for)? Run `schedule(action="list")` first, and arm a job the same way when
 no `<repo>#<n>` job is active. Only the top-level agent has `schedule`: a subagent that opens a PR
-returns its URL and says it needs babysitting per this file. No `schedule` tool (a local run), or a
-run with no person behind it (a scheduled or message-started one: a check job acts as a person,
-never the team)? Fall back to a background `shell` `sleep 300` as a timer and check on wake.
+returns its URL and says it needs babysitting per this file. No `schedule` tool (a local run), a run
+with no person behind it (a scheduled or message-started one: a check job acts as a person, never
+the team), or `schedule` refuses the check (a 403 from GitHub means the deployment's token can't
+read the repository)? Tell the requester the PR isn't watched, then fall back to a background
+`shell` `sleep 300` as a timer. On each wake, read CI **and** reviews, comments and review threads
+with the `use_github` query under **On a wake-up**, not CI alone; act on what's new, and start the next timer until done. A timer
+dies with the run, so say what is still open when the run ends.
 
 ```python
 pr = await pr_status("OWNER/REPO", NUMBER)
