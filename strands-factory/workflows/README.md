@@ -35,7 +35,7 @@ The workflow's schedule and its AWS permissions go in `infra/stacks/workflows_st
 3. **Window** (windowed workflows only). `[end of the last succeeded window, scheduled time)`, starting at `initial_start` for the first run. Failed and rejected runs don't advance it, so the next run covers their span. An empty window is recorded `skipped`.
 4. **Run.** The run is recorded `running`, the invocation is answered `accepted`, and the function runs on a background thread. The runtime reports HealthyBusy until it ends. The run ends `succeeded` or `failed`, and the lock is released.
 
-Run rows are kept forever. Metrics go to namespace `Strandly/Workflows`: `Succeeded` / `Failed` / `Rejected` / `Skipped`, with dimension `Workflow`.
+Run rows are kept forever. Metrics go to namespace `Strandly/Workflows`: `Succeeded` / `Failed` / `Rejected` / `Skipped`, with dimension `Workflow`. A run marked abandoned counts as `Failed`, emitted by the run that took its lock. A scheduled time more than 5 minutes in the future is answered `invalid`.
 
 ## Workflows
 
@@ -50,8 +50,10 @@ uv sync --extra dev
 uv run strandly-workflows list
 # Runs in this process with your credentials; needs the same env as the runtime
 # (STRANDLY_SECRETS_ARN, STRANDLY_PEOPLE_TABLE, STRANDLY_PR_REVIEW_*, AWS_REGION).
-uv run strandly-workflows run pr-review-refresh --params '{"repo_config": "harness-sdk"}'      # in-memory, records nothing
-uv run strandly-workflows run pr-review-refresh --params '{"repo_config": "harness-sdk"}' --table <RunsTableName>   # advances the window
+# A windowed workflow needs --table: it runs the window after the last succeeded one and advances it,
+# like a scheduled run, and writes to the real PR review memory. Without --table the CLI refuses it
+# (an in-memory store would redo every window from initial_start); unwindowed workflows run in memory.
+uv run strandly-workflows run pr-review-refresh --params '{"repo_config": "harness-sdk"}' --table <RunsTableName>
 uv run strandly-workflows runs --table <RunsTableName> --workflow pr-review-refresh
 uv run pytest && uv run ruff check .
 ```

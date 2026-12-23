@@ -90,6 +90,24 @@ def test_an_expired_lock_is_taken_and_its_run_marked_abandoned(windowed: str) ->
     assert abandoned.status == runs.FAILED and abandoned.error == runs.ABANDONED_ERROR
 
 
+def test_an_abandoned_run_counts_as_failed_for_the_alarm(windowed: str) -> None:
+    store, metrics = MemoryRunStore(), Recorder()
+    executor.prepare(Invocation("t-win", {}, START + DAY), store, now=START + DAY)  # dies
+    later = START + DAY + timedelta(hours=2) + executor.LOCK_GRACE + timedelta(seconds=1)
+    assert _run(store, later, metrics=metrics).status == runs.SUCCEEDED
+    assert metrics.ended == [("t-win", runs.FAILED), ("t-win", runs.SUCCEEDED)]
+
+
+def test_a_scheduled_time_in_the_future_is_invalid_and_unrecorded(windowed: str) -> None:
+    store, now = MemoryRunStore(), START + DAY
+    skewed = executor.prepare(Invocation("t-win", {}, now + executor.MAX_SCHEDULE_SKEW), store, now=now)
+    assert isinstance(skewed, PreparedRun)  # within the allowed skew
+    executor.execute(skewed, store)
+    with pytest.raises(InvalidInvocation, match="after now"):
+        executor.prepare(Invocation("t-win", {}, now + executor.MAX_SCHEDULE_SKEW + timedelta(seconds=1)), store, now=now)
+    assert store.last_succeeded_window_end("t-win", "a") == now + executor.MAX_SCHEDULE_SKEW and store.locks == {}
+
+
 def test_an_empty_window_is_skipped(windowed: str) -> None:
     store = MemoryRunStore()
     assert _run(store, START + DAY).status == runs.SUCCEEDED
