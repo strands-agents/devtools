@@ -554,6 +554,16 @@ def add_pr_comment(pr_number: int, body: str, path: str | None = None, line: int
     Returns:
         Result of the operation
     """
+    reviewed_sha = os.environ.get("REVIEWED_HEAD_SHA")
+    if reviewed_sha or path is not None:
+        pr_result = _github_request("GET", f"pulls/{pr_number}", repo)
+        if isinstance(pr_result, str):
+            console.print(Panel(escape(pr_result), title="[bold red]Error", border_style="red"))
+            return pr_result
+        current_sha = pr_result["head"]["sha"]
+        if reviewed_sha and (pr_result["state"] != "open" or current_sha != reviewed_sha):
+            return "Skipped review comment because the pull request closed or its head changed."
+
     # If no path provided, create a general PR comment (issue comment)
     if path is None:
         result = _github_request("POST", f"issues/{pr_number}/comments", repo, {"body": body})
@@ -566,18 +576,10 @@ def add_pr_comment(pr_number: int, body: str, path: str | None = None, line: int
                            title="[bold green]✅ PR Comment Added", border_style="green"))
         return message
     
-    # Get the latest commit SHA for the PR
-    pr_result = _github_request("GET", f"pulls/{pr_number}", repo)
-    if isinstance(pr_result, str):
-        console.print(Panel(escape(pr_result), title="[bold red]Error", border_style="red"))
-        return pr_result
-    
-    commit_sha = pr_result['head']['sha']
-    
     # Create inline or file-level comment
     comment_data = {
         "body": body,
-        "commit_id": commit_sha,
+        "commit_id": reviewed_sha or current_sha,
         "path": path
     }
     

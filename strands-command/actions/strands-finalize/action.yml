@@ -181,6 +181,7 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
         GITHUB_REPOSITORY: ${{ github.repository }}
         ISSUE_ID: ${{ steps.read-input.outputs.issue_id }}
+        REVIEWED_HEAD_SHA: ${{ steps.read-input.outputs.mode == 'reviewer' && steps.read-input.outputs.head_sha || '' }}
         RUNNER_TEMP_DIR: ${{ runner.temp }}
 
         # Strands Env Vars
