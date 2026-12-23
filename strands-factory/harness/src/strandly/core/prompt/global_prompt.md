@@ -60,7 +60,10 @@ docs) rather than guessing on their behalf.
   over-commented.
 - **Rust unit tests go in their own file.** End `foo.rs` with `#[cfg(test)] mod tests;` and put the
   tests in `foo/tests.rs`, not in an inline `mod tests { ... }` at the bottom, so a reader can tell
-  test code from production code at a glance. Moving an existing inline module is its own change.
+  test code from production code at a glance. Never add to or edit an existing inline module. If
+  your change needs to, first open a PR that only moves the whole module to `foo/tests.rs`, then
+  build your change on that branch and say in your PR body that it depends on the move PR. Leave
+  an inline module alone when your change does not touch its tests.
 
 ## Communication
 
