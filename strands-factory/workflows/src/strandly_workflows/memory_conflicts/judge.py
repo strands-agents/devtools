@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from strandly_workflows.memory_conflicts.records import Record, render
+from strandly_workflows.memory_conflicts.records import DEFAULT_VIEW, Record, View
 
 VerdictName = Literal["conflict", "intended_exception", "compatible"]
 #: The Decider's answer is final at p(conflict) <= LO or >= HI; in between the strong model judges.
@@ -81,12 +81,14 @@ def decider(decision_model: Any) -> DecideFn:
     return run
 
 
-def pair_text(a: Record, b: Record) -> str:
-    return f"{render(1, a)}\n{render(2, b)}"
+def pair_text(a: Record, b: Record, view: View = DEFAULT_VIEW) -> str:
+    return f"{view.render(1, a)}\n{view.render(2, b)}"
 
 
-def judge_pair(a: Record, b: Record, *, domain: str, read: ReadFn, decide: DecideFn, strong: ReadFn) -> Judgement:
-    text = pair_text(a, b)  # the domain is in the agents' system prompt and the Decider's state
+def judge_pair(
+    a: Record, b: Record, *, domain: str, read: ReadFn, decide: DecideFn, strong: ReadFn, view: View = DEFAULT_VIEW
+) -> Judgement:
+    text = pair_text(a, b, view)  # the domain is in the agents' system prompt and the Decider's state
     prompt = JUDGE_PROMPT.format(domain=domain)
     first = read(prompt, text)
     p = decide(f"{domain}\n\n{text}", DECIDER_QUESTION.format(case=first.case, r1=first.r1_says, r2=first.r2_says))

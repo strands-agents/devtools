@@ -1,4 +1,6 @@
-"""Which record does the code follow? An agent with grep/read tools over a repository snapshot.
+"""The code arbiter: which record does the current code follow? For memories of rules about a codebase.
+
+Agents with grep/read tools over a repository snapshot.
 
 Text alone cannot pick the winner of a conflict (on code-settled cases the later source date and the
 Decider were each wrong about a third of the time); the current code can. Every quote the agent
@@ -18,7 +20,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from strandly_workflows.memory_conflicts.records import Record, render
+from strandly_workflows.memory_conflicts.arbiter import AUTO, HUMAN, Arbitration
+from strandly_workflows.memory_conflicts.records import DEFAULT_VIEW, Record, View
 
 Follows = Literal["R1", "R2", "both_scoped", "neither", "not_in_code"]
 SKIP_DIRS = {".git", "node_modules", "build", "dist", "target", ".venv", "__pycache__"}
@@ -148,8 +151,10 @@ def agent_evidence(model: Any) -> EvidenceFn:
     return run
 
 
-def find(a: Record, b: Record, why: str, *, domain: str, snapshot: Snapshot, run: EvidenceFn) -> CodeFinding:
-    text = f"{render(1, a)}\n{render(2, b)}\n\nThe conflict: {why}"
+def find(
+    a: Record, b: Record, why: str, *, domain: str, snapshot: Snapshot, run: EvidenceFn, view: View = DEFAULT_VIEW
+) -> CodeFinding:
+    text = f"{view.render(1, a)}\n{view.render(2, b)}\n\nThe conflict: {why}"
     try:
         v = run(EVIDENCE_PROMPT.format(domain=domain), text, snapshot)
     except Exception as e:  # noqa: BLE001 - one failed pass routes the pair to a person, not the run to failure
@@ -158,6 +163,27 @@ def find(a: Record, b: Record, why: str, *, domain: str, snapshot: Snapshot, run
     return CodeFinding(v.follows, v.reason, evidence)
 
 
-def triage(first: CodeFinding, second: CodeFinding) -> str:
-    """``auto`` when both passes name the same record, each with a verified supporting quote."""
-    return "auto" if first.supported() and second.supported() and first.follows == second.follows else "human"
+def agree(first: CodeFinding, second: CodeFinding) -> bool:
+    """Both passes name the same record, each with a verified supporting quote."""
+    return first.supported() and second.supported() and first.follows == second.follows
+
+
+class CodeArbiter:
+    """``auto`` when two independent passes (e.g. different models) agree on the record the code follows."""
+
+    name = "code"
+
+    def __init__(
+        self, snapshot: Snapshot, passes: tuple[EvidenceFn, EvidenceFn], *, domain: str, view: View = DEFAULT_VIEW
+    ) -> None:
+        self.snapshot, self.passes, self.domain, self.view = snapshot, passes, domain, view
+
+    def arbitrate(self, a: Record, b: Record, why: str) -> Arbitration:
+        first, second = (find(a, b, why, domain=self.domain, snapshot=self.snapshot, run=fn, view=self.view)
+                         for fn in self.passes)
+        details = {"ref": self.snapshot.ref, "passes": [
+            {"follows": f.follows, "reason": f.reason, "evidence": [e for e in f.evidence if e["verified"]][:5]}
+            for f in (first, second)]}
+        if agree(first, second):
+            return Arbitration(AUTO, {"R1": "keep_r1", "R2": "keep_r2"}[first.follows], details)  # type: ignore[arg-type]
+        return Arbitration(HUMAN, None, details)

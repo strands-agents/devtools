@@ -106,8 +106,9 @@ def pr_body(f: DecisionsFile, path: str) -> str:
         lines += [f"- `{e.id}` ({e.group or 'general'}): {e.conflict}" for e in pending]
         lines.append("")
     if auto:
-        lines += [f"**{len(auto)} settled by the code** (two independent passes agree; memory-reconcile applies them):", ""]
-        lines += [f"- `{e.id}` ({e.group or 'general'}): {e.decision}: {e.conflict}" for e in auto]
+        lines += [f"**{len(auto)} settled automatically** (memory-reconcile applies them):", ""]
+        lines += [f"- `{e.id}` ({e.group or 'general'}, by {e.arbitration.get('by', '?')}): {e.decision}: {e.conflict}"
+                  for e in auto]
     return "\n".join(lines)
 
 

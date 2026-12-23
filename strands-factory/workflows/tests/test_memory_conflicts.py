@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from strandly_workflows.memory_conflicts import (
+    arbiter,
     decisions,
     evidence,
     github,
@@ -166,16 +167,47 @@ def _finding(follows: str, verified: bool = True, supports: str | None = None) -
 
 
 @pytest.mark.parametrize(("first", "second", "expected"), [
-    (_finding("R1"), _finding("R1"), "auto"),
-    (_finding("R2"), _finding("R2"), "auto"),
-    (_finding("R1"), _finding("R2"), "human"),
-    (_finding("R1"), _finding("both_scoped"), "human"),
-    (_finding("R1"), _finding("R1", verified=False), "human"),  # a pass with no verified support
-    (_finding("R1"), _finding("R1", supports="R2"), "human"),
-    (_finding("not_in_code"), _finding("not_in_code"), "human"),
+    (_finding("R1"), _finding("R1"), True),
+    (_finding("R2"), _finding("R2"), True),
+    (_finding("R1"), _finding("R2"), False),
+    (_finding("R1"), _finding("both_scoped"), False),
+    (_finding("R1"), _finding("R1", verified=False), False),  # a pass with no verified support
+    (_finding("R1"), _finding("R1", supports="R2"), False),
+    (_finding("not_in_code"), _finding("not_in_code"), False),
 ])
-def test_auto_needs_both_passes_on_the_same_record_with_verified_support(first, second, expected) -> None:
-    assert evidence.triage(first, second) == expected
+def test_passes_agree_only_on_the_same_record_with_verified_support(first, second, expected) -> None:
+    assert evidence.agree(first, second) is expected
+
+
+def _verdict(follows: str, quote: str = "raise TypeError('unsupported')") -> CodeVerdict:
+    return CodeVerdict(follows=follows, reason="r", evidence=[evidence.Evidence(path="src/a.py", quote=quote, supports=follows)])
+
+
+def test_the_code_arbiter_decides_when_both_passes_agree_and_shows_its_evidence(snap: Snapshot) -> None:
+    agree = evidence.CodeArbiter(snap, (lambda p, t, s: _verdict("R2"), lambda p, t, s: _verdict("R2")), domain="d")
+    ruling = agree.arbitrate(rec("a"), rec("b"), "w")
+    assert (ruling.status, ruling.decision) == (arbiter.AUTO, "keep_r2") and agree.name == "code"
+    assert ruling.details["ref"] == "o/r@abc" and [p["follows"] for p in ruling.details["passes"]] == ["R2", "R2"]
+    split = evidence.CodeArbiter(snap, (lambda p, t, s: _verdict("R1"), lambda p, t, s: _verdict("R2")), domain="d")
+    assert split.arbitrate(rec("a"), rec("b"), "w") == arbiter.Arbitration(arbiter.HUMAN, None, split.arbitrate(rec("a"), rec("b"), "w").details)
+
+
+def test_an_arbitration_carries_a_decision_exactly_when_it_is_auto() -> None:
+    with pytest.raises(ValueError):
+        arbiter.Arbitration(arbiter.AUTO)
+    with pytest.raises(ValueError):
+        arbiter.Arbitration(arbiter.HUMAN, "keep_r1")
+    assert arbiter.HumanArbiter().arbitrate(rec("a"), rec("b"), "w") == arbiter.Arbitration(arbiter.HUMAN)
+
+
+def test_a_view_shows_the_memorys_metadata_or_a_scopes_chosen_keys() -> None:
+    r = rec("a", "text", enforcement="blocking", **{"x-amz-agentcore-memory-createdAt": "t"})
+    default = records.View().render(1, r)
+    assert "enforcement=blocking" in default and "module=models" in default and "x-amz" not in default
+    chosen = records.View(keys=("enforcement",), scan_keys=(), scan_chars=2)
+    assert "module=" not in chosen.render(1, r) and chosen.render_compact(1, r) == "R1 [standards] : te"
+    ordered = records.View(sort_key="area").order([rec("b", area="z"), rec("a", area="z"), rec("c", area="a")])
+    assert [x.id for x in ordered] == ["c", "a", "b"]
 
 
 # --- decisions -----------------------------------------------------------------------------------
@@ -279,7 +311,7 @@ def test_known_ids_cover_the_base_and_the_open_branch() -> None:
 
 def test_pr_body_lists_what_needs_a_person_and_what_the_code_settled() -> None:
     body = github.pr_body(decisions.DecisionsFile(scope="x", entries=[entry("a", "b"), entry("c", "d", decisions.AUTO)]), "p.yaml")
-    assert "**1 need you.** In `p.yaml`" in body and "**1 settled by the code**" in body and "keep_r1" in body
+    assert "**1 need you.** In `p.yaml`" in body and "**1 settled automatically**" in body and "keep_r1" in body
 
 
 # --- triage --------------------------------------------------------------------------------------
@@ -299,24 +331,32 @@ def test_triage_scans_only_changed_groups_and_keeps_only_new_unknown_pairs(snap:
                 {"a": at["a"], "b": at["c"], "kind": "contradiction", "why": "w2"},  # new but known
                 {"a": at["b"], "b": at["c"], "kind": "tension", "why": "w3"}]      # neither record changed
 
-    verdict = CodeVerdict(follows="R2", reason="r", evidence=[
-        evidence.Evidence(path="src/a.py", quote="raise TypeError('unsupported')", supports="R2")])
+    code = evidence.CodeArbiter(snap, (lambda p, t, s: _verdict("R2"), lambda p, t, s: _verdict("R2")), domain="d")
     models = triage.Models(scan=scan_fn, read=lambda p, t: _reading(), decide=lambda s, q: 0.95,
-                           strong=lambda p, t: pytest.fail("not needed"),
-                           evidence=(lambda p, t, s: verdict, lambda p, t, s: verdict))
+                           strong=lambda p, t: pytest.fail("not needed"))
     out = triage.run(rs, since=datetime(2026, 12, 10, tzinfo=UTC), until=T1, known={decisions.entry_id("a", "c")},
-                     snapshot=snap, models=models, settings=triage.Settings(domain="d", group_key="module", scan_passes=1),
+                     models=models, arbiter=code, settings=triage.Settings(domain="d", group_key="module", scan_passes=1),
                      run_id="run-1")
     assert scanned == ["Group: m1"]  # m2 had no changed record
     assert [(e.r1.id, e.r2.id, e.status, e.decision) for e in out.entries] == [("a", "b", "auto", "keep_r2")]
     e = out.entries[0]
-    assert e.code["ref"] == "o/r@abc" and e.judged["by"] == "decider" and e.triaged["run_id"] == "run-1"
-    assert out.stats | {} == out.stats and out.stats["candidates"] == 1 and out.stats["auto"] == 1
+    assert e.arbitration["by"] == "code" and e.arbitration["ref"] == "o/r@abc" and e.judged["by"] == "decider"
+    assert e.triaged["run_id"] == "run-1" and e.r1.metadata == {"module": "m1"}
+    assert out.stats["candidates"] == 1 and out.stats["auto"] == 1
+
+
+def test_without_a_measured_arbiter_every_conflict_goes_to_a_person(snap: Snapshot) -> None:
+    rs = [rec("a", created=datetime(2026, 12, 15, tzinfo=UTC)), rec("b")]
+    models = triage.Models(scan=lambda p, b: [{"a": "R1", "b": "R2", "kind": "tension", "why": "w"}],
+                           read=lambda p, t: _reading(), decide=lambda s, q: 0.95, strong=lambda p, t: _reading())
+    out = triage.run(rs, since=datetime(2026, 12, 10, tzinfo=UTC), until=T1, known=set(), models=models,
+                     arbiter=arbiter.HumanArbiter(), settings=triage.Settings(domain="d", group_key="module"), run_id="r")
+    assert [(e.status, e.decision, e.arbitration) for e in out.entries] == [("needs_human", None, {"by": "human"})]
 
 
 def test_triage_with_no_changed_record_calls_no_model(snap: Snapshot) -> None:
     fail = lambda *a: pytest.fail("no model call")  # noqa: E731
-    out = triage.run([rec("a"), rec("b")], since=datetime(2026, 12, 10, tzinfo=UTC), until=T1, known=set(), snapshot=snap,
-                     models=triage.Models(fail, fail, fail, fail, (fail, fail)),
+    out = triage.run([rec("a"), rec("b")], since=datetime(2026, 12, 10, tzinfo=UTC), until=T1, known=set(),
+                     models=triage.Models(fail, fail, fail, fail), arbiter=arbiter.HumanArbiter(),
                      settings=triage.Settings(domain="d", group_key="module"), run_id="r")
     assert out.entries == [] and out.stats["groups_scanned"] == 0

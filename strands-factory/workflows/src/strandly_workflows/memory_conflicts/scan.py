@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from strandly_workflows.memory_conflicts.records import Record, parts
+from strandly_workflows.memory_conflicts.records import DEFAULT_VIEW, Record, View, parts
 
 Kind = Literal["contradiction", "missing_exception", "tension"]
 
@@ -70,16 +70,9 @@ def agent_scan(model: Any) -> ScanFn:
     return run
 
 
-def render_compact(n: int, r: Record) -> str:
-    """What the scan sees per record (the measured configuration: strategy, enforcement, area,
-    language, first 600 characters)."""
-    return (f"R{n} [{r.strategy}] enforcement={r.meta('enforcement')} area={r.meta('review_area')} "
-            f"lang={r.meta('sdk_language')}: {r.text[:600]}")
-
-
-def _orderings(records: list[Record], passes: int, seed: str) -> list[list[Record]]:
-    """Pass 1 sorted by a topical key then id; later passes shuffled (seeded, so reruns match)."""
-    out = [sorted(records, key=lambda r: (r.meta("review_area"), r.id))]
+def _orderings(records: list[Record], passes: int, seed: str, view: View) -> list[list[Record]]:
+    """Pass 1 in the view's order; later passes shuffled (seeded, so reruns match)."""
+    out = [view.order(records)]
     for i in range(1, passes):
         shuffled = list(records)
         random.Random(f"{seed}:{i}").shuffle(shuffled)
@@ -88,16 +81,17 @@ def _orderings(records: list[Record], passes: int, seed: str) -> list[list[Recor
 
 
 def scan_group(
-    group: str, records: Sequence[Record], scan: ScanFn, *, domain: str, token_budget: int, passes: int = 2
+    group: str, records: Sequence[Record], scan: ScanFn, *, domain: str, token_budget: int, passes: int = 2,
+    view: View = DEFAULT_VIEW,
 ) -> list[Candidate]:
     """Every distinct pair the scan proposes for one group, over all passes and parts."""
     if len(records) < 2:
         return []
     found: dict[tuple[str, str], Candidate] = {}
     prompt = SCAN_PROMPT.format(domain=domain)
-    for ordered in _orderings(list(records), passes, seed=group):
+    for ordered in _orderings(list(records), passes, seed=group, view=view):
         for part in parts(ordered, token_budget):
-            body = f"Group: {group or '(none)'}\n\n" + "\n".join(render_compact(i + 1, r) for i, r in enumerate(part))
+            body = f"Group: {group or '(none)'}\n\n" + "\n".join(view.render_compact(i + 1, r) for i, r in enumerate(part))
             for c in scan(prompt, body):
                 try:
                     a, b = part[int(str(c["a"]).lstrip("Rr")) - 1], part[int(str(c["b"]).lstrip("Rr")) - 1]

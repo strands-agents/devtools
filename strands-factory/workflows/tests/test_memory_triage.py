@@ -11,8 +11,7 @@ import pytest
 from strandly_workflows import executor, runs
 from strandly_workflows.definitions import memory_triage as mt
 from strandly_workflows.executor import Invocation, PreparedRun
-from strandly_workflows.memory_conflicts import decisions, evidence, github, judge, triage
-from strandly_workflows.memory_conflicts.evidence import CodeVerdict, Snapshot
+from strandly_workflows.memory_conflicts import arbiter, decisions, github, judge, triage
 from strandly_workflows.memory_conflicts.records import Record
 from strandly_workflows.runs import MemoryRunStore
 
@@ -33,14 +32,20 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     def scan_fn(prompt: str, body: str) -> list[dict[str, Any]]:
         return [{"a": "R1", "b": "R2", "kind": "contradiction", "why": "w"}]
 
-    verdict = CodeVerdict(follows="R1", reason="r", evidence=[
-        evidence.Evidence(path="a.py", quote="raise TypeError('unsupported')", supports="R1")])
-
     def models(ctx: Any) -> triage.Models:
         seen["models_built"] = True
         return triage.Models(scan=scan_fn, read=lambda p, t: judge.Reading(case="c", r1_says="x", r2_says="y", verdict="conflict"),
-                             decide=lambda s, q: 0.95, strong=lambda p, t: pytest.fail("not needed"),
-                             evidence=(lambda p, t, s: verdict, lambda p, t, s: verdict))
+                             decide=lambda s, q: 0.95, strong=lambda p, t: pytest.fail("not needed"))
+
+    class CodeLike:
+        name = "code"
+
+        def arbitrate(self, a: Record, b: Record, why: str) -> arbiter.Arbitration:
+            return arbiter.Arbitration(arbiter.AUTO, "keep_r1", {"ref": "o/r@sha"})
+
+    def make_arbiter(ctx: Any, scope: mt.Scope, scratch: Path) -> Any:
+        seen.update(arbiter_scope=scope, scratch=scratch)
+        return CodeLike()
 
     class FakeGitHub:
         def __init__(self, token: str) -> None:
@@ -58,8 +63,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     monkeypatch.setattr(mt, "DEPS", mt.Deps(
         secret=lambda key: seen["secrets"].get(key, ""),
         list_records=lambda ctx, scope: seen["records"],
-        snapshot=lambda scope, token, dest: seen.update(code_token=token) or Snapshot(tmp_path, ref="o/r@sha"),
-        models=models, github=FakeGitHub,
+        models=models, arbiter=make_arbiter, github=FakeGitHub,
     ))
     return seen
 
@@ -76,9 +80,16 @@ def test_first_run_triages_the_backfilled_store_and_opens_the_pr(world: dict[str
     assert (record.window_start, record.window_end) == (mt.INITIAL_START, FIRE)
     target, ids, scope = world["published"][0]
     assert target == mt.SCOPES["harness-sdk"].target and ids == [decisions.entry_id("a", "b")] and scope == "harness-sdk"
-    assert world["gh_token"] == "dtok" and world["code_token"] == "ctok"
+    assert world["gh_token"] == "dtok" and world["arbiter_scope"] == mt.SCOPES["harness-sdk"]
     assert record.summary["auto"] == 1 and record.summary["published"]["pr_url"] == "https://gh/pr/1"
-    assert record.summary["code_ref"] == "o/r@sha"
+    assert record.summary["arbiter"] == "code"
+
+
+def test_the_review_scope_is_arbitrated_by_its_code_and_a_codeless_scope_by_people(tmp_path: Path) -> None:
+    review = mt.SCOPES["harness-sdk"]
+    assert review.code == mt.CodeSource(repo="strands-agents/harness-sdk", ref="main")
+    codeless = mt.Scope(namespaces=("/x/",), group_key="topic", domain="d", target=review.target)
+    assert isinstance(mt._arbiter(None, codeless, tmp_path), arbiter.HumanArbiter)  # type: ignore[arg-type]
 
 
 def test_a_known_pair_is_not_published_again(world: dict[str, Any]) -> None:

@@ -20,7 +20,7 @@ Decision = Literal["keep_r1", "keep_r2", "keep_both"]
 HEADER = """\
 # Memory conflict decisions, written by the memory-triage workflow (strands-factory/workflows).
 # Entries with status needs_human wait for a person: set `decision:` to keep_r1, keep_r2 or
-# keep_both and merge. status auto was settled by the code (two independent passes agree).
+# keep_both and merge. status auto was settled by the scope's arbiter (see `arbitration`).
 # memory-reconcile applies decided entries and stamps `applied`. Do not edit ids.
 """
 
@@ -34,9 +34,8 @@ class RecordRef(BaseModel):
 
     id: str
     text: str
-    source_prs: str = ""
     source_time: str = ""
-    enforcement: str = ""
+    metadata: dict[str, str] = Field(default_factory=dict)
 
 
 class Entry(BaseModel):
@@ -50,7 +49,8 @@ class Entry(BaseModel):
     r1: RecordRef
     r2: RecordRef
     judged: dict[str, Any] = Field(default_factory=dict)
-    code: dict[str, Any] = Field(default_factory=dict)
+    #: Who decided the status, and what it saw (``by``: the arbiter's name).
+    arbitration: dict[str, Any] = Field(default_factory=dict)
     triaged: dict[str, Any] = Field(default_factory=dict)
     applied: dict[str, Any] | None = None
 

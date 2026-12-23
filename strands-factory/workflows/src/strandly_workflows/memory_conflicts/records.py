@@ -101,12 +101,44 @@ def group_by(records: Iterable[Record], key: str) -> dict[str, list[Record]]:
     return {k: sorted(v, key=lambda r: r.id) for k, v in groups.items()}
 
 
-def render(n: int, r: Record, *, max_chars: int = 2000) -> str:
-    """``R<n>`` plus the metadata a reader weighs (strategy, enforcement, tier, scope, sources, date)."""
-    keep = ("enforcement", "trust_tier", "module", "review_area", "sdk_language", "source_prs")
-    meta = " ".join(f"{k}={r.meta(k)}" for k in keep if r.meta(k))
-    when = r.source_time.date().isoformat() if r.source_time else "?"
-    return f"R{n} [{r.strategy}] {meta} source_time={when}\n    {r.text[:max_chars]}"
+SYSTEM_PREFIX = "x-amz-"
+
+
+@dataclass(frozen=True)
+class View:
+    """What a model sees of each record. ``None`` keys mean every metadata key the memory did not add
+    itself; a scope names its own to keep the configuration it was measured with."""
+
+    keys: tuple[str, ...] | None = None
+    #: The scan reads many records at once, so it sees fewer keys and a shorter text.
+    scan_keys: tuple[str, ...] | None = None
+    scan_chars: int = 600
+    text_chars: int = 2000
+    #: The first scan pass orders a group by this key (topical neighbors side by side); None = by id.
+    sort_key: str | None = None
+
+    def _meta(self, r: Record, keys: tuple[str, ...] | None) -> str:
+        names = keys if keys is not None else tuple(k for k in sorted(r.metadata) if not k.startswith(SYSTEM_PREFIX))
+        return " ".join(f"{k}={r.meta(k)}" for k in names if r.meta(k))
+
+    def render(self, n: int, r: Record) -> str:
+        """``R<n>``, the record's metadata and source date, then its text: one record for a judgement."""
+        when = r.source_time.date().isoformat() if r.source_time else "?"
+        return f"R{n} [{r.strategy}] {self._meta(r, self.keys)} source_time={when}\n    {r.text[:self.text_chars]}"
+
+    def render_compact(self, n: int, r: Record) -> str:
+        """One line per record, for the scan."""
+        return f"R{n} [{r.strategy}] {self._meta(r, self.scan_keys)}: {r.text[:self.scan_chars]}"
+
+    def order(self, records: list[Record]) -> list[Record]:
+        return sorted(records, key=lambda r: (r.meta(self.sort_key) if self.sort_key else "", r.id))
+
+
+DEFAULT_VIEW = View()
+
+
+def render(n: int, r: Record) -> str:
+    return DEFAULT_VIEW.render(n, r)
 
 
 def parts(records: list[Record], token_budget: int) -> Iterator[list[Record]]:
