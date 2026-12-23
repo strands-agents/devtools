@@ -26,6 +26,16 @@ def test_ephemeral_sandbox_block_always_present():
     assert "record durable facts in long-term memory" not in out
 
 
+def test_agents_md_rule_is_global_not_tool_gated():
+    # Tool-independent, so runs without use_github still read a cloned repo's AGENTS.md.
+    assert "Read the repo's `AGENTS.md` before you work in it." in global_prompt()
+    for tools in ([], ["shell"], ["shell", "use_github"]):
+        out = compose(tool_names=tools)
+        assert out.count("Read the repo's `AGENTS.md`") == 1
+        assert "After cloning, read the repo's" not in out  # the old use_github-only copy
+        assert "base branch's copy" in out
+
+
 def test_layer_order_role_last():
     # A subagent role layer stays last, after global + the ephemeral block.
     out = compose("You are a strict reviewer.", tool_names=["shell"])
