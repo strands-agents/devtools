@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict
 
 from strandly_workflows.context import WorkflowContext
 from strandly_workflows.memory_conflicts.core import decisions_pr, pipeline
-from strandly_workflows.memory_conflicts.core.pipeline import Arbiter, HumanArbiter, Scope
+from strandly_workflows.memory_conflicts.core.pipeline import Arbiter, Scope
 from strandly_workflows.memory_conflicts.core.table import DecisionsTable, Entry
 from strandly_workflows.registry import Window, workflow
 
@@ -46,37 +46,39 @@ FAST_MODEL = "global.anthropic.claude-sonnet-5-6"
 STRONG_MODEL = "global.anthropic.claude-opus-5-5"
 
 RepoConfig = Literal["harness-sdk"]
+#: The reviewed repositories, by config name. Everything else about a scope follows from it.
+REPOS: dict[str, str] = {"harness-sdk": "strands-agents/harness-sdk"}
 
-SCOPES: dict[str, Scope] = {
-    "harness-sdk": Scope(
-        name="harness-sdk",
+DOMAIN = (
+    "Records are code-review rules a reviewer agent applies, learned from a repository's past PR "
+    "reviews. [RULE] = a standard, [PREFER] = advisory, [WAIVER] = tells reviewers NOT to flag "
+    "something. Each record shows its enforcement, source PRs and date."
+)
+
+
+def scope_for(name: str) -> Scope:
+    """One repository's review memory, shown to the models as the pipeline was measured."""
+    return Scope(
+        name=name,
         namespaces=tuple(
-            f"/review-knowledge/repo:strands-agents/harness-sdk/{kind}/"
-            for kind in ("standards", "preferences")
+            f"/review-knowledge/repo:{REPOS[name]}/{kind}/" for kind in ("standards", "preferences")
         ),
         group_key="module",
-        domain=(
-            "Records are code-review rules a reviewer agent applies, learned from a repository's past PR reviews. "
-            "[RULE] = a standard, [PREFER] = advisory, [WAIVER] = tells reviewers NOT to flag something. Each "
-            "record shows its enforcement, source PRs and date."
-        ),
-        # What the pipeline was measured with.
+        domain=DOMAIN,
         fields=("trust_tier", "enforcement", "module", "sdk_language", "source_prs"),
         scan_fields=("enforcement", "review_area", "sdk_language"),
         sort_key="review_area",
-    ),
-}
-#: Scopes whose records are rules about a repository: its code arbitrates their conflicts.
-CODE: dict[str, str] = {"harness-sdk": "strands-agents/harness-sdk"}
-#: Where each scope's human calls live (public: Strandly opens PRs from its fork).
-TARGETS: dict[str, decisions_pr.Target] = {
-    "harness-sdk": decisions_pr.Target(
+    )
+
+
+def target_for(name: str) -> decisions_pr.Target:
+    """Where a repository's human calls live: public devtools, PRs from Strandly's fork."""
+    return decisions_pr.Target(
         repo="strands-agents/devtools",
-        path="strands-factory/memory-decisions/harness-sdk.yaml",
+        path=f"strands-factory/memory-decisions/{name}.yaml",
         fork="strandly-the-agent/devtools",
-        branch="strandly/memory-decisions-harness-sdk",
-    ),
-}
+        branch=f"strandly/memory-decisions-{name}",
+    )
 
 
 class Params(BaseModel):
@@ -144,15 +146,13 @@ def _models(ctx: WorkflowContext) -> pipeline.Models:
 
 
 def _arbiter(ctx: WorkflowContext, scope: Scope) -> Arbiter:
-    if scope.name not in CODE:
-        return HumanArbiter()
     from strandly_workflows.memory_conflicts.pr_review import code_arbiter
 
     token = _secret(GITHUB_TOKEN_KEY)
     with httpx.Client(
         headers={"Authorization": f"Bearer {token}"}, follow_redirects=True, timeout=300
     ) as http:
-        code = code_arbiter.download(http, CODE[scope.name])
+        code = code_arbiter.download(http, REPOS[scope.name])
     models = (_bedrock(ctx, FAST_MODEL), _bedrock(ctx, STRONG_MODEL))
     return code_arbiter.CodeArbiter(code, models, scope)
 
@@ -184,7 +184,7 @@ DEPS = Deps(
 )
 def memory_triage(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     assert ctx.window is not None  # declared with window=
-    deps, scope = DEPS, SCOPES[params.repo_config]
+    deps, scope = DEPS, scope_for(params.repo_config)
 
     def check_deadline(stage: str) -> None:
         if deps.now() > ctx.deadline:
@@ -222,12 +222,12 @@ def memory_triage(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     max_duration=timedelta(minutes=15),
 )
 def memory_decisions_pr(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
-    deps, scope = DEPS, SCOPES[params.repo_config]
+    deps, scope = DEPS, scope_for(params.repo_config)
     table = deps.table(ctx, scope)
     pending = table.pending()  # even with none, publish asks again what last month left unanswered
     gh = deps.github(deps.secret(GITHUB_TOKEN_KEY))
     published = decisions_pr.publish(
-        gh, TARGETS[scope.name], pending, scope=scope.name, today=deps.now().date().isoformat()
+        gh, target_for(scope.name), pending, scope=scope.name, today=deps.now().date().isoformat()
     )
     if published is not None:
         table.mark_asked([e.id for e in pending], published.pr_url)

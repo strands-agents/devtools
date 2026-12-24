@@ -4,7 +4,6 @@ models faked (real Strands Agents over ``memory_fakes``)."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,7 +15,6 @@ from strandly_workflows.definitions import memory_triage as mt
 from strandly_workflows.executor import Invocation, PreparedRun
 from strandly_workflows.memory_conflicts.core import decisions_pr
 from strandly_workflows.memory_conflicts.core.pipeline import (
-    HumanArbiter,
     Models,
     Record,
     Ruling,
@@ -65,7 +63,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         import httpx
         return decisions_pr.GitHub(token, client=httpx.Client(transport=httpx.MockTransport(seen["gh"].handler)))
 
-    monkeypatch.setitem(mt.TARGETS, "harness-sdk", decisions_pr.Target(repo="up/repo", path="d/x.yaml", fork="bot/repo", branch="b"))
+    monkeypatch.setattr(mt, "target_for", lambda name: decisions_pr.Target(repo="up/repo", path="d/x.yaml", fork="bot/repo", branch="b"))
     monkeypatch.setattr(mt, "DEPS", mt.Deps(
         secret=lambda key: {mt.GITHUB_TOKEN_KEY: "tok"}.get(key, ""), list_records=lambda ctx, scope: seen["records"],
         models=models, arbiter=arbiter, table=lambda ctx, scope: seen["table"], github=github,
@@ -84,7 +82,7 @@ def test_triage_records_every_conflict_and_opens_no_pr(world: dict[str, Any]) ->
     record = _run(MemoryRunStore(), "memory-triage", FIRE)
     assert record.status == runs.SUCCEEDED, record.error
     assert (record.summary["conflicts"], record.summary["auto"], record.summary["needs_human"]) == (2, 1, 1)
-    assert record.summary["arbiter"] == "code" and world["arbiter_scope"] == mt.SCOPES["harness-sdk"]
+    assert record.summary["arbiter"] == "code" and world["arbiter_scope"] == mt.scope_for("harness-sdk")
     assert world["table"].known() == {("a", "b"), ("b", "c")} and [e.r1.id for e in world["table"].pending()] == ["b"]
     assert world["gh"].log == []
 
@@ -118,8 +116,9 @@ def test_the_monthly_pr_asks_people_the_pending_conflicts_once(world: dict[str, 
     assert again.summary == {"pending": 0, "published": None}
 
 
-def test_the_review_scope_is_arbitrated_by_its_code_and_any_other_by_people(tmp_path: Path) -> None:
-    assert mt.CODE["harness-sdk"] == "strands-agents/harness-sdk"
-    assert mt.TARGETS["harness-sdk"].fork == "strandly-the-agent/devtools" and mt.TARGETS["harness-sdk"].repo == "strands-agents/devtools"
-    other = Scope(name="team-memory", namespaces=("/x/",), group_key="topic", domain="d")
-    assert isinstance(mt._arbiter(None, other), HumanArbiter)  # type: ignore[arg-type]
+def test_a_repository_name_is_all_the_config_a_scope_needs() -> None:
+    s, t = mt.scope_for("harness-sdk"), mt.target_for("harness-sdk")
+    assert s.namespaces == ("/review-knowledge/repo:strands-agents/harness-sdk/standards/",
+                            "/review-knowledge/repo:strands-agents/harness-sdk/preferences/")
+    assert (t.repo, t.fork, t.path) == ("strands-agents/devtools", "strandly-the-agent/devtools",
+                                        "strands-factory/memory-decisions/harness-sdk.yaml")
