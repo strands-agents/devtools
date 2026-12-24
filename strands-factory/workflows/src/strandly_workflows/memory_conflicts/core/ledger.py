@@ -309,15 +309,22 @@ def _quote(text: str, limit: int = 400) -> str:
 
 
 def review_comments(text: str, entries: list[Question], path: str) -> list[dict[str, Any]]:
-    """Three suggestion comments per entry, on its ``decision:`` line: keep R1, keep R2, keep both."""
+    """Four comments per entry on its ``decision:`` line: the choice once (the conflict, where it
+    bites, both rules), then one bare button each for keep R1, keep R2 and keep both. (A comment
+    holds no form controls and one "Commit suggestion" each, so each answer is its own comment.)"""
     lines = _decision_lines(text, {e.id for e in entries})
     comments = []
     for e in entries:
-        choices = [("keep_r1", f"**Keep R1**, retire R2.\n\n{_quote(e.r1)}"),
-                   ("keep_r2", f"**Keep R2**, retire R1.\n\n{_quote(e.r2)}"),
+        context = (f"**Choose one of the three suggestions below and commit it.**\n\n"
+                   f"**The conflict:** {' '.join(e.conflict.split())}\n\n"
+                   + (f"**Where they collide:** {' '.join(e.case.split())}\n\n" if e.case else "")
+                   + f"**R1:**\n{_quote(e.r1)}\n\n**R2:**\n{_quote(e.r2)}"
+                   + (f"\n\n**The code agents found:** {e.code}" if e.code else ""))
+        buttons = [("keep_r1", "**Keep R1**, retire R2."), ("keep_r2", "**Keep R2**, retire R1."),
                    ("keep_both", "**Keep both**: they do not really conflict, or each is right in its own case.")]
+        comments.append({"path": path, "line": lines[e.id], "side": "RIGHT", "body": context})
         comments += [{"path": path, "line": lines[e.id], "side": "RIGHT",
-                      "body": f"{label}\n\n```suggestion\n  decision: {d}\n```"} for d, label in choices]
+                      "body": f"{label}\n\n```suggestion\n  decision: {d}\n```"} for d, label in buttons]
     return comments
 
 
@@ -339,7 +346,7 @@ def pr_body(entries: list[Question], path: str) -> str:
 
 
 #: GitHub's secondary rate limit allows about 80 content creations a minute, and each inline
-#: comment counts: a review carries at most this many conflicts (3 comments each), a minute apart.
+#: comment counts: a review carries at most this many conflicts (4 comments each), a minute apart.
 REVIEW_BATCH = 8
 REVIEW_PAUSE_SECONDS = 60
 

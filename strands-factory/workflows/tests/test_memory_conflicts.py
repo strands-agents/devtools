@@ -413,7 +413,7 @@ def gh(fake: FakeGitHub) -> ledger.GitHub:
     return ledger.GitHub("tok", client=httpx.Client(transport=httpx.MockTransport(fake.handler)))
 
 
-def test_a_new_month_opens_one_pr_from_the_fork_with_three_suggestions_per_conflict() -> None:
+def test_a_new_month_opens_one_pr_from_the_fork_with_the_choice_then_three_buttons_per_conflict() -> None:
     fake = FakeGitHub()
     out = ledger.publish(gh(fake), TARGET, [entry("a", "b"), entry("c", "d")], scope="s", today="2027-01-01")
     assert out == ledger.Published(pr_url="https://gh/pr/8", created=True, asked=2)
@@ -423,12 +423,14 @@ def test_a_new_month_opens_one_pr_from_the_fork_with_three_suggestions_per_confl
     assert [e.asked for e in ledger.load(fake.file())] == [["2027-01-01"]] * 2
     (review,) = fake.reviews
     lines = fake.file().splitlines()
-    assert len(review["comments"]) == 6
+    assert len(review["comments"]) == 8
     for c in review["comments"]:
         assert c["path"] == "d/x.yaml" and lines[c["line"] - 1] == "  decision: null"
-    picks = re.findall(r"```suggestion\n  decision: (\w+)\n```", "\n".join(c["body"] for c in review["comments"]))
-    assert picks[:3] == ["keep_r1", "keep_r2", "keep_both"]
-    assert "rule a" in review["comments"][0]["body"] and "rule b" in review["comments"][1]["body"]
+    context, *buttons = review["comments"][:4]
+    assert "```suggestion" not in context["body"]  # the choice, once, first
+    assert all(s in context["body"] for s in ("a vs b", "case", "rule a", "rule b"))
+    assert [re.search(r"decision: (\w+)", b["body"]).group(1) for b in buttons] == ["keep_r1", "keep_r2", "keep_both"]  # type: ignore[union-attr]
+    assert not any("rule a" in b["body"] for b in buttons)  # buttons repeat nothing
 
 
 def test_an_open_pr_gets_only_the_new_conflicts_and_nothing_new_touches_nothing() -> None:
@@ -438,7 +440,7 @@ def test_an_open_pr_gets_only_the_new_conflicts_and_nothing_new_touches_nothing(
     out = ledger.publish(gh(fake), TARGET, [entry("a", "b"), entry("c", "d")], scope="s", today="2027-01-01")
     assert out == ledger.Published(pr_url="https://gh/pr/7", created=False, asked=1)
     assert not any("git/refs" in line for line in fake.log)  # the open PR's branch is kept
-    assert [len(r["comments"]) for r in fake.reviews] == [3, 3]
+    assert [len(r["comments"]) for r in fake.reviews] == [4, 4]
     writes = sum(line.startswith("PUT") for line in fake.log)
     assert ledger.publish(gh(fake), TARGET, [entry("c", "d")], scope="s", today="2027-01-01") is None
     assert sum(line.startswith("PUT") for line in fake.log) == writes
@@ -453,7 +455,7 @@ def test_a_new_month_asks_again_what_the_last_one_left_unanswered() -> None:
     written = {q.records[0]: q for q in ledger.load(fake.file())}
     assert written["c"].asked == ["2027-01-01", "2027-02-01"] and written["a"].asked == ["2027-01-01"]
     line = ledger._decision_lines(fake.file(), {still_open.id})[still_open.id]
-    assert [c["line"] for c in fake.reviews[0]["comments"]] == [line] * 3
+    assert [c["line"] for c in fake.reviews[0]["comments"]] == [line] * 4
     assert ledger.publish(gh(FakeGitHub(base_file=ledger.dump([answered]))), TARGET, [], scope="s", today="2027-02-01") is None
 
 
@@ -467,6 +469,6 @@ def test_a_big_month_is_reviewed_in_paced_batches_and_a_refused_review_is_finish
     pauses: list[float] = []
     out = ledger.publish(gh(fake), TARGET, many, scope="s", today="2027-01-01", sleep=pauses.append)
     assert out == ledger.Published(pr_url="https://gh/pr/8", created=False, asked=0)
-    assert [len(r["comments"]) for r in fake.reviews] == [3 * ledger.REVIEW_BATCH, 3 * ledger.REVIEW_BATCH, 3]
+    assert [len(r["comments"]) for r in fake.reviews] == [4 * ledger.REVIEW_BATCH, 4 * ledger.REVIEW_BATCH, 4]
     assert pauses == [ledger.REVIEW_PAUSE_SECONDS] * 2
     assert ledger.publish(gh(fake), TARGET, many, scope="s", today="2027-01-01") is None  # all asked, all suggested
