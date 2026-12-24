@@ -18,13 +18,12 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 from pydantic import BaseModel, ConfigDict
 
 from strandly_workflows.context import WorkflowContext
@@ -93,8 +92,7 @@ class Deps:
     secret: Callable[[str], str]
     list_records: Callable[[WorkflowContext, Scope], list[pipeline.Record]]
     models: Callable[[WorkflowContext], pipeline.Models]
-    #: ``(ctx, scope, scratch dir) -> Arbiter``.
-    arbiter: Callable[[WorkflowContext, Scope, Path], Arbiter]
+    arbiter: Callable[[WorkflowContext, Scope], Arbiter]
     table: Callable[[WorkflowContext, Scope], DecisionsTable]
     github: Callable[[str], decisions_pr.GitHub]
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
@@ -145,14 +143,18 @@ def _models(ctx: WorkflowContext) -> pipeline.Models:
     )
 
 
-def _arbiter(ctx: WorkflowContext, scope: Scope, scratch: Path) -> Arbiter:
+def _arbiter(ctx: WorkflowContext, scope: Scope) -> Arbiter:
     if scope.name not in CODE:
         return HumanArbiter()
     from strandly_workflows.memory_conflicts.pr_review import code_arbiter
 
-    checkout = code_arbiter.download(CODE[scope.name], "main", scratch, _secret(GITHUB_TOKEN_KEY))
+    token = _secret(GITHUB_TOKEN_KEY)
+    with httpx.Client(
+        headers={"Authorization": f"Bearer {token}"}, follow_redirects=True, timeout=300
+    ) as http:
+        code = code_arbiter.download(http, CODE[scope.name])
     models = (_bedrock(ctx, FAST_MODEL), _bedrock(ctx, STRONG_MODEL))
-    return code_arbiter.CodeArbiter(checkout, models, scope)
+    return code_arbiter.CodeArbiter(code, models, scope)
 
 
 def _table(ctx: WorkflowContext, scope: Scope) -> DecisionsTable:
@@ -190,28 +192,25 @@ def memory_triage(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
 
     table = deps.table(ctx, scope)
     recs = deps.list_records(ctx, scope)
-    with tempfile.TemporaryDirectory(
-        prefix="memory-triage-"
-    ) as scratch:  # the arbiter's, e.g. a code snapshot
-        arbiter = deps.arbiter(ctx, scope, Path(scratch))
-        ctx.logger.info(
-            "window %s .. %s, %d record(s), arbiter %s",
-            ctx.window.start.isoformat(),
-            ctx.window.end.isoformat(),
-            len(recs),
-            arbiter.name,
-        )
-        result = pipeline.run(
-            recs,
-            since=ctx.window.start,
-            until=ctx.window.end,
-            known=table.known(),
-            scope=scope,
-            models=deps.models(ctx),
-            arbiter=arbiter,
-            check_deadline=check_deadline,
-            log=ctx.logger.warning,
-        )
+    arbiter = deps.arbiter(ctx, scope)
+    ctx.logger.info(
+        "window %s .. %s, %d record(s), arbiter %s",
+        ctx.window.start.isoformat(),
+        ctx.window.end.isoformat(),
+        len(recs),
+        arbiter.name,
+    )
+    result = pipeline.run(
+        recs,
+        since=ctx.window.start,
+        until=ctx.window.end,
+        known=table.known(),
+        scope=scope,
+        models=deps.models(ctx),
+        arbiter=arbiter,
+        check_deadline=check_deadline,
+        log=ctx.logger.warning,
+    )
     table.put([Entry.of(c, run_id=ctx.run_id, at=ctx.window.end) for c in result.conflicts])
     return {**result.stats, "arbiter": arbiter.name}
 

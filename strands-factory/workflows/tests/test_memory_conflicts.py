@@ -9,7 +9,6 @@ import json
 import re
 import tarfile
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -208,47 +207,36 @@ def test_a_run_with_no_changed_record_calls_no_model() -> None:
 
 
 @pytest.fixture
-def snap(tmp_path: Path) -> code_arbiter.Checkout:
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "a.py").write_text("def f():\n    raise TypeError('unsupported')\n")
-    (tmp_path / "node_modules").mkdir()
-    (tmp_path / "node_modules" / "x.js").write_text("raise TypeError('unsupported')\n")
-    (tmp_path / "blob.bin").write_bytes(b"\0\1\2")
-    return code_arbiter.Checkout(tmp_path, ref="o/r@abc")
+def snap() -> code_arbiter.Code:
+    return code_arbiter.Code("o/r@abc", {"src/a.py": "def f():\n    raise TypeError('unsupported')\n"})
 
 
-def test_checkout_grep_read_and_quote_check(snap: code_arbiter.Checkout) -> None:
-    assert snap.grep("TypeError") == "src/a.py:2:    raise TypeError('unsupported')" and snap.grep("(").startswith("invalid regex")
-    assert snap.grep("TypeError", "*.ts") == "no matches"
+def test_code_grep_read_and_quote_check(snap: code_arbiter.Code) -> None:
+    assert snap.grep("TypeError") == "src/a.py:2:    raise TypeError('unsupported')"
+    assert snap.grep("(").startswith("invalid regex") and snap.grep("TypeError", "*.ts") == "no matches"
     assert snap.read("./src/a.py", 2, 2) == "2:     raise TypeError('unsupported')"
+    assert snap.read("/etc/hosts").startswith("no such file")
     assert snap.quoted("src/a.py", "raise   TypeError('unsupported')") and not snap.quoted("src/a.py", "raise")
     assert not snap.quoted("src/b.py", "raise TypeError('unsupported')")
 
 
-def test_checkout_tools_cannot_leave_the_checkout(snap: code_arbiter.Checkout, tmp_path: Path) -> None:
-    outside = tmp_path.parent / "secret.txt"
-    outside.write_text("TOKEN=abcdefgh\n")
-    for path in ("../secret.txt", str(outside), "/etc/hosts"):
-        assert snap.read(path).startswith("no such file") and not snap.quoted(path, "TOKEN=abcdefgh")
-
-
-def test_download_extracts_the_commit_ref_points_at(tmp_path: Path) -> None:
+def test_download_reads_the_default_branch_text_files_into_memory() -> None:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        data = b"print(1)\n"
-        info = tarfile.TarInfo("o-r-abc123/main.py")
-        info.size = len(data)
-        tar.addfile(info, io.BytesIO(data))
+        for name, data in (("o-r-abc123/main.py", b"print(1)\n"), ("o-r-abc123/node_modules/x.js", b"x\n"),
+                           ("o-r-abc123/blob.bin", b"\0\1")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
 
     def handler(req: httpx.Request) -> httpx.Response:
-        if req.url.path == "/repos/o/r/commits/main":
+        if req.url.path == "/repos/o/r/commits/HEAD":
             return httpx.Response(200, json={"sha": "abc123"})
-        assert req.url.path == "/repos/o/r/tarball/abc123" and req.headers["Authorization"] == "Bearer tok"
+        assert req.url.path == "/repos/o/r/tarball/abc123"
         return httpx.Response(200, content=buf.getvalue())
 
-    checkout = code_arbiter.download("o/r", "main", tmp_path / "x", "tok",
-                                     client=httpx.Client(transport=httpx.MockTransport(handler)))
-    assert checkout.ref == "o/r@abc123" and checkout.read("main.py") == "1: print(1)"
+    code = code_arbiter.download(httpx.Client(transport=httpx.MockTransport(handler)), "o/r")
+    assert code.ref == "o/r@abc123" and code.files == {"main.py": "print(1)\n"}
 
 
 def verdict(follows: str, quote: str = "raise TypeError('unsupported')") -> FakeModel:
@@ -265,7 +253,7 @@ def verdict(follows: str, quote: str = "raise TypeError('unsupported')") -> Fake
     (verdict("R1"), verdict("R1", quote="a line that is not in the file"), None),
 ])
 def test_the_code_arbiter_settles_only_when_both_agents_name_the_same_rule_with_a_real_quote(
-        snap: code_arbiter.Checkout, first: FakeModel, second: FakeModel, keep: str | None) -> None:
+        snap: code_arbiter.Code, first: FakeModel, second: FakeModel, keep: str | None) -> None:
     ruling = code_arbiter.CodeArbiter(snap, (first, second), SCOPE).arbitrate(rec("a"), rec("b"), "why")
     assert ruling.keep == keep and ruling.details["ref"] == "o/r@abc" and len(ruling.details["passes"]) == 2
     assert "The conflict: why" in first.calls[0][1] and "DOMAIN" in first.calls[0][0]

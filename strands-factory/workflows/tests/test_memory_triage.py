@@ -56,7 +56,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         fast = FakeModel(lambda s, t, o: scan(t) if o == "ScanResult" else reading())
         return Models(fast=fast, strong=fast, decider=FakeDecider(lambda s, q: 0.95))
 
-    def arbiter(ctx: Any, scope: Scope, scratch: Path) -> Any:
+    def arbiter(ctx: Any, scope: Scope) -> Any:
         seen["arbiter_scope"] = scope
         return CodeLike()
 
@@ -122,4 +122,4 @@ def test_the_review_scope_is_arbitrated_by_its_code_and_any_other_by_people(tmp_
     assert mt.CODE["harness-sdk"] == "strands-agents/harness-sdk"
     assert mt.TARGETS["harness-sdk"].fork == "strandly-the-agent/devtools" and mt.TARGETS["harness-sdk"].repo == "strands-agents/devtools"
     other = Scope(name="team-memory", namespaces=("/x/",), group_key="topic", domain="d")
-    assert isinstance(mt._arbiter(None, other, tmp_path), HumanArbiter)  # type: ignore[arg-type]
+    assert isinstance(mt._arbiter(None, other), HumanArbiter)  # type: ignore[arg-type]
