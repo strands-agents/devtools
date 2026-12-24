@@ -1,0 +1,619 @@
+# Memory conflicts decided by people, from the memory-triage workflow (strands-factory/workflows).
+# Each entry is a pair of records that cannot both be followed, which the code did not settle.
+# To answer: in the monthly pull request, commit the "keep R1", "keep R2" or "keep both"
+# suggestion on the entry's `decision:` line, then merge. Unanswered entries are asked again.
+# memory-reconcile applies the answers. Do not edit ids.
+entries:
+- id: c-dc6e73620708a354
+  module: agent
+  conflict: When wiring native structured output through a provider into Agent.invoke, R2's default "auto" mode
+    tries native output first, whereas R1 requires native use to be opt-in with the tool-based approach remaining
+    the existing behavior.
+  case: A PR in the python agent module adds native structured output support to the Bedrock model provider and
+    wires it into Agent.invoke. A user calls agent.invoke(..., structured_output_model=X) and does not specify any
+    mode.
+  r1: '[RULE] Make Agent.invoke''s use of model-native structured output opt-in, via an explicit mode option on
+    the agent or invoke call (e.g. structured_output_mode="native" | "tool"). Keep the tool-based approach as the
+    existing behavior. When: wiring native structured output into the agent invoke path. Why: preserves backwards
+    compatibility and keeps the devx explicit.'
+  r2: '[PREFER] Default the model provider''s structured-output mode to "auto": try the native structured output
+    first, then fall back to the tool-based approach on failure. Still accept explicit True/False. When: adding
+    native structured output to a provider such as Bedrock. Why: users get the better native experience by default.'
+  code: 'agent 1: neither; agent 2: neither'
+  records:
+  - mem-f9d9aace-d6f6-47a9-b10d-ef967fd6cc29
+  - mem-def21e8a-b30c-46fd-8644-755b99a38da0
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-9164f82dbb6008a8
+  module: team
+  conflict: When an LLM-backed DecisionModel answers, R1 requires returning probabilities and a confidence value,
+    while R2 forbids exposing numeric scores or confidence in the decision answer interface.
+  case: A developer implements or changes an LLM-backed DecisionModel, deciding what its answer object returns to
+    callers, for example a bool or Enum answer from an LLM with or without token logprobs.
+  r1: '[RULE] Never ask an LLM to self-report decision confidence. When an LLM-backed DecisionModel answers: derive
+    probabilities from the answer token''s logprobs renormalised over the labels, with confidence as the peak. Without
+    logprobs, return one-hot probabilities and confidence=None. Why: self-reported LLM confidence is poorly calibrated.'
+  r2: '[RULE] Decision answers are bool or an Enum member only; express ''none of these'' as an optional Choice
+    (X | None). Never expose numeric Score, confidence, or UNCERTAIN answers in the interface. When: designing decision-model
+    answer types. Why: these are meaningless for LLMs and force custom handling.'
+  code: 'agent 1: neither; agent 2: neither'
+  records:
+  - mem-7ea820af-245a-4e33-9b54-76fdb4b473e3
+  - mem-91a3ba79-ad82-464c-b35b-2296d9e4b3f4
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-a2c8d102fab49a0f
+  module: team
+  conflict: R1 treats model_router as an Agent input to support, while R2 says model routing must ship as a plugin
+    or hook and not as a new top-level Agent param.
+  case: A PR adds model routing by giving Agent a new top-level model_router= argument. A user calls Agent(model_router=r)
+    without model=, and the constructor still builds a default BedrockModel.
+  r1: '[RULE] Do not eagerly construct a default model (e.g., BedrockModel) when Agent receives only a model_router.
+    Make model= truly optional in that case. When: adding alternative model-selection paths to Agent. Why: an unused
+    default model wastes initialization and can fail on missing credentials.'
+  r2: '[RULE] Ship non-core features (e.g. model routing) as plugins/hooks, not new top-level Agent params or event-loop
+    changes; promote to a first-class primitive only once need is proven. When: adding optional agent capabilities.
+    Why: avoids locking in core API early.'
+  code: 'agent 1: R1; agent 2: R2'
+  records:
+  - mem-bbf8cf90-1f2f-4b89-9e62-abbd516b2935
+  - mem-e7820ea5-385a-46c6-af5f-307f39b34cb0
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-eaf69cd49b086aa3
+  module: team
+  conflict: In client-side summarizing compaction on a signed-thinking model, R1 directs replacing the prefix and
+    stripping thinking blocks from kept turns, while R2 forbids ever rewriting or dropping messages the model has
+    already seen.
+  case: A PR adds summarizing compaction for a model with signed thinking. When the context gets too long, the client
+    replaces older turns the model has already seen with a summary it wrote itself, and keeps the most recent turns.
+  r1: '[RULE] When falling back to a client-written summary on signed-thinking models, strip every thinking block
+    from the kept turns. Alternatively, use the provider''s server-signed compaction block. When: implementing summarizing
+    compaction. Why: kept thinking blocks were signed against deleted turns and will be rejected.'
+  r2: '[RULE] Never rewrite, truncate, or drop messages the model has already seen when the provider signs thinking
+    blocks against prior context. Truncate oversized tool results eagerly when the message is added, before it is
+    first sent. When: any conversation-management or tool-result truncation path. Why: an edited prefix invalidates
+    thinking signatures and returns a 400.'
+  code: 'agent 1: neither; agent 2: neither'
+  records:
+  - mem-90567d76-67c5-4e96-b8f8-29566317f959
+  - mem-b3b52012-45a8-4798-a9aa-f4a007d7ca21
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-f6263193f01d0d71
+  module: team
+  conflict: When a tool or system change happens mid-conversation on a provider with no native mechanism, R2 says
+    to apply it to toolSchema, while R1 requires the tools list and system prompt to stay byte-identical.
+  case: A plugin registers a new tool partway through a conversation (possibly a restored session) that uses prompt
+    caching, on a provider with no native mechanism for mid-conversation tool changes, meaning neither Anthropic-style
+    deferral nor OpenAI-style tool search. The same applies to an update_system_message on such a provider.
+  r1: '[RULE] Keep the tools list and system prompt sent to the model byte-identical across a conversation, including
+    restored sessions. Append changes as new messages and never edit earlier ones. Treat the tool registry as inventory
+    separate from the model-visible list. When: registry or plugin changes under prompt caching. Why: any change
+    invalidates caches.'
+  r2: '[RULE] Support mid-conversation tool/system changes on every provider via dedicated messages (add_tool, remove_tool,
+    update_system_message). Map them to native mechanisms (Anthropic deferral, OpenAI tool search), else apply to
+    toolSchema. Append, never replace. When: designing dynamic tool management. Why: provider-agnostic, cache-friendly.'
+  code: 'agent 1: neither; agent 2: R2'
+  records:
+  - mem-123d0e5e-fad8-4e56-a95d-f68d66246596
+  - mem-a2095107-7bff-4e7b-be65-caa9dba92302
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-5ac6eb1f7081398a
+  module: multiagent
+  conflict: When a Swarm or Graph re-executes a node, R1 requires resetting its messages and state from the init
+    snapshot, while R2 forbids silent reset and requires reset to be opt-in and off by default.
+  case: A Swarm or Graph in Python re-executes a node (cycle or revisit) whose agent had user-primed initial messages
+    and has since accumulated messages, state and a response_id. The reviewer sees code that either resets the node
+    automatically or leaves it as is.
+  r1: '[RULE] Reset each reused node''s messages, state, and stateful-model conversation state (e.g. response_id)
+    from deep copy of orchestrator-init snapshot; never clear messages or share references. When: re-executing Swarm/Graph
+    nodes. Why: preserves primed context; prevents cross-run pollution and server-side branching.'
+  r2: '[RULE] Orchestrators must not silently reset agent messages/state between node executions; make reset opt-in
+    (default off), delegated to an agent reset API, preserving user-primed initial messages. When: re-executed nodes
+    or shared agents. Why: reset is agent-owned; avoids losing context.'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-332d5260-c065-42cf-ba3b-5d76277f0ec0
+  - mem-38185b8d-e858-4f49-b8d8-bd902b140ce4
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-739b061208d67080
+  module: multiagent
+  conflict: The base multi-agent stream_async fallback yields the invoke_async result, a multi-agent result, under
+    the 'result' key as R1 requires, which R2 forbids unless the payload is an AgentResult.
+  case: A custom MultiAgentBase subclass only implements invoke_async. Its stream_async falls back to the base default,
+    which emits the final multi-agent result (a MultiAgentResult, not an AgentResult) to stream consumers.
+  r1: '[RULE] Keep the base multi-agent stream_async default as a fallback that awaits invoke_async and yields one
+    {"result": ...} event; do not raise NotImplementedError. When: adding streaming APIs to extensible base classes.
+    Why: preserves backward compatibility for custom user subclasses.'
+  r2: '[RULE] Do not reuse the single-agent ''result'' event key/shape for multi-agent final results unless the
+    payload is an AgentResult; use a distinct name/type. When: emitting final events from Swarm/Graph stream_async.
+    Why: avoids conflicting event types for consumers.'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-0d98e16c-84d0-415b-8289-e8f57616ea73
+  - mem-158c1c12-74ea-4c2f-95d5-973086105ff8
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-684b242bc77113f5
+  module: models
+  conflict: For streaming a blocking response into an event loop, R2 prescribes per-chunk handoff from a worker
+    thread with call_soon_threadsafe, while R1 requires awaiting one item at a time and rejects a queue-pushing
+    worker thread.
+  case: A PR in the models module bridges a blocking, synchronous model response stream into async code. It starts
+    a worker thread that iterates the blocking body and hands each chunk to the event loop with loop.call_soon_threadsafe(queue.put_nowait,
+    chunk).
+  r1: '[RULE] Bridge blocking model streams by pulling one item per await with an `object()` sentinel (`await asyncio.to_thread(next,
+    it, _DONE)`), not None or a queue-pushing worker thread. When: reading blocking response bodies. Why: errors
+    raise where reads fail; null events don''t end streams; cancellation leaves no lingering thread.'
+  r2: '[RULE] Prefer loop.call_soon_threadsafe over asyncio.run_coroutine_threadsafe(...).result() for per-chunk
+    thread-to-loop handoff. When: streaming events from worker threads into an event loop. Why: run_coroutine_threadsafe
+    adds per-chunk overhead and blocking .result() risks deadlock.'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-85dc55e5-6274-498e-b252-83c6c8914d8f
+  - mem-b08d63e0-4460-4602-addc-5f4c11ecc12a
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-faead2ed54facfd2
+  module: models
+  conflict: When cache_config is set for a model the SDK does not recognize, R1 assumes caching is skipped with
+    a warning, while R2 says to pass the config through to the provider.
+  case: A PR in the Python models module adds or keeps a check against a hardcoded list of Bedrock model IDs that
+    support prompt caching. If a user sets cache_config on a model that isn't on the list, the code drops caching
+    and logs a warning.
+  r1: '[RULE] Log a warning when a user enables cache_config but the model_id is not recognized as caching-capable
+    and caching is skipped. When: capability-gated features silently disabled by model checks. Why: avoids silent
+    no-op of user-requested behavior.'
+  r2: '[PREFER] Don''t hardcode provider model-capability allowlists (e.g., which Bedrock models support prompt
+    caching) in the SDK; pass feature config through and let the provider API reject unsupported models. When: gating
+    model features by model ID. Why: in-code matrices go stale, blocking newly supported models.'
+  code: 'agent 1: both_scoped; agent 2: R1'
+  records:
+  - mem-3a148f2c-980e-488e-86a5-4a67ba2139c0
+  - mem-c559ba87-2a63-4ebb-b82e-8b64a1c05b12
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-dfd97f9830893f5a
+  module: models
+  conflict: For request formatting, R1 has format_request exposed publicly as the entry point the model calls, while
+    R2 says helpers like format_request must stay private.
+  case: A Python PR on a model provider publicly exposes `format_request` (or response conversion) so users can
+    override it, and `stream` calls it internally.
+  r1: '[RULE] Make the public method (e.g., `format_request`) the single entry point that the model invokes internally.
+    When: publicly exposing a model''s request-formatting or response-conversion hooks. Why: user overrides of the
+    public method take effect consistently.'
+  r2: '[RULE] Only update_config, get_config, structured_output, and stream are public on model providers; keep
+    helpers like format_request private. Expose provider features via config params, but behavior-changing options
+    (e.g., stateful=True) as explicit top-level config. When: implementing model providers. Why: limits API surface;
+    keeps key behaviors discoverable.'
+  code: 'agent 1: R1; agent 2: both_scoped'
+  records:
+  - mem-f643876a-52ce-4a27-9f35-f678a131686d
+  - mem-318a5328-3618-4ce1-8955-0fac8ac5de64
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-4431b7e47a936b76
+  module: models
+  conflict: R2 guides threading invocation_state from stream() into model-provider methods, while R1 says not to
+    pass invocation or agent context into Model APIs.
+  case: A Python model provider adds a model-level operation, such as compaction or a stream helper, and the author
+    wants the provider's private helper methods to get invocation_state (invocation/agent context) so they can use
+    it.
+  r1: '[RULE] Do not pass invocation/agent context into Model APIs; model compaction should mirror stream(): take
+    system prompt, tools, messages, plus a trailing summarize instruction, and return the summary and usage/cost.
+    When: adding model-level operations. Why: keeps the model API consistent and stateless.'
+  r2: '[RULE] Pass new data such as invocation_state to private model-provider methods as explicit typed parameters,
+    not **kwargs. Reserve **kwargs for public entry points like stream(). When: threading context through model
+    providers. Why: changing private signatures cannot break callers; explicit parameters keep data flow clear.'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-64748c1b-5fd6-4d06-9dee-56a3659f99a5
+  - mem-12fe95df-f31b-40d3-8e9e-f56cc3845504
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-2843cb4fd41d081d
+  module: ''
+  conflict: When an MCP tools-changed notification arrives while a TS or Rust agent is idle, R1 says to queue it
+    until the next model call, while R2 says to apply it immediately.
+  case: A TypeScript (or Rust) agent is idle, with no active invocation, when an MCP server sends a tools-changed
+    notification. Before the next model call, something reads the tool list, such as agent.tools, a CLI tool list,
+    a context meter or a direct agent.tool.X() call.
+  r1: '[RULE] Queue MCP tool-list refreshes and apply them at the start of the next model call, never mid-turn.
+    When: handling an MCP tools-changed notification. Why: token estimates, BeforeModelCallEvent hooks, the context
+    manager, the router and later tools in a running batch must all see the same tool list as the model request.'
+  r2: '[RULE] Apply MCP tool-list change notifications immediately while the agent is idle; defer them only during
+    an active invocation. When: handling MCP onToolsChanged/tool refreshes. Why: idle readers (agent.tools, registry,
+    CLI tool lists, context meters, direct agent.tool.X() calls, span attributes) otherwise see stale tools.'
+  code: 'agent 1: both_scoped; agent 2: R2'
+  records:
+  - mem-414b2d7c-ecef-48fb-a9c4-604dba910f6b
+  - mem-fc5b409c-c3b2-46db-9d65-595f3f7a4d94
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-24615bd7fa421ce1
+  module: ''
+  conflict: In an agent-authored PR description, R1 says to fill in the Human Overview section, while R2 says to
+    leave it empty.
+  case: An agent-authored PR whose design changes mid-review. The author or reviewer updates the PR description
+    before merge and must decide what goes in the Human Overview section.
+  r1: '{"context":"Writing or updating the description of an agent-authored or AI-assisted PR. This was previously
+    ''keep Human Overview empty'', and the later stance supersedes it.","preference":"[PREFER] Fill in the Human
+    Overview section and tick ''reviewed every line'' before merge. List new public signatures under ''Public signatures
+    added'' and remove resolved open questions. Context: agent/AI-assisted PRs. Why: required by AI_USAGE_POLICY.md
+    and keeps descriptions accurate.","categories":["pr workflow","pr description","ai usage policy"],"metadata":{"trust_tier":"senior","enforcement":"advisory","review_area":["maintainability"],"sdk_language":["python","typescript","rust"],"source_prs":["7006","5476"]}}'
+  r2: '{"context":"Writing or updating the description of an agent-authored PR, including after the implementation
+    design changes during review","preference":"[PREFER] Keep PR descriptions aligned with the final implementation:
+    leave Human Overview empty, list only current public signatures added, drop superseded proposals and resolved
+    questions. Context: agent-authored PRs, design shifts mid-review. Why: API reviewers rely on accurate descriptions.","categories":["pr
+    workflow","pr description","documentation"],"metadata":{"trust_tier":"senior","enforcement":"advisory","review_area":["maintainability","design-api"],"sdk_language":["python","typescript","rust"],"source_prs":["7008","5476"],"review_tag":"api-bar-raiser"}}'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-81a75566-c778-4fb1-a78f-30a666eb4ae4
+  - mem-1610dbd9-de62-4b06-9338-bbee275a031f
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-5a39202c0a10ba2a
+  module: ''
+  conflict: For a beneficial default change outside a bug fix, R1 requires keeping the existing default until v2,
+    while R2 says not to block the change.
+  case: A PR in the current major version (before v2) raises the SDK's default request timeout, or changes the default
+    model retry on throttles. It is not a bug fix, it changes a user-visible default in the core SDK, and it is
+    a straightforward improvement for about 95% of users. It does not add an opt-in setting.
+  r1: '[RULE] Ship renames of public tool names or SDK defaults as opt-in configuration; keep the existing default
+    until the next major version (v2). When: changing user-visible names/defaults in core SDK (e.g., background-task
+    management tool name). Why: avoids breaking existing customers.'
+  r2: '{"context":"Reviewing PRs that change SDK default behavior, such as timeouts or retry policies, outside of
+    a bug fix","preference":"[WAIVER] Do not block PRs that change a default when the change is a straightforward
+    update for about 95% of users, e.g. a default timeout or model retry on throttles. Context: default-change PRs
+    that are not strictly bug fixes. Why: an acceptable tradeoff agreed with maintainers.","categories":["backwards
+    compatibility","defaults","review waiver"],"metadata":{"trust_tier":"high_volume","enforcement":"review_waiver","review_area":["design-api","maintainability"],"sdk_language":["python","typescript","rust"],"source_prs":["7286"]}}'
+  code: 'agent 1: not_in_code; agent 2: R1'
+  records:
+  - mem-8222b95e-e361-4377-8375-0e800a852e61
+  - mem-b445ea5d-3120-4ce6-a1b7-c78ec6ba7543
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-997cb291f38aff25
+  module: ''
+  conflict: For the Rust context manager's retrieval tool, R1 requires registering a per-agent tool built from that
+    agent's archive, while R2 says to use one shared tool that resolves state at call time and to avoid per-agent
+    instances.
+  case: A Rust context-manager plugin used by several agents, where init_agent/get_tools has to expose a retrieval
+    tool for each agent's archive, and concurrent first calls (tokio::join!) are possible.
+  r1: '[RULE] Register the per-agent retrieval tool inside init_agent from that agent''s own archive. Never build
+    it from a shared last_archive after an await. When: Rust context manager init/get_tools. Why: lazy Agent::initialize
+    under concurrent first calls (tokio::join!) races and returns another agent''s content.'
+  r2: '[PREFER] Use one shared plugin tool that resolves per-agent state at call time from context.agent, the way
+    ContextOffloader looks up storage per agent. Avoid building a separate tool instance per agent with internal
+    per-agent tool factories. When: plugins serve multiple agents. Why: Isolates agent state without duplicating
+    tools or leaking the last agent''s tool.'
+  code: 'agent 1: neither; agent 2: neither'
+  records:
+  - mem-b4907675-c7e7-48a8-9337-474d9f9ccf10
+  - mem-081a0c34-a059-4e9f-b065-a247ec915b76
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-10617343f725ca7a
+  module: ''
+  conflict: When filtering unknown blocks leaves a model response with no content, R2 demands a guard against an
+    empty message, while R1 forbids padding it because callers rely on empty content.
+  case: A streamed model response has only an SDK_UNKNOWN_MEMBER block. The SDK filters it out during stream or
+    response processing, which leaves the assistant message with an empty content list right at messageStop, and
+    that message is then stored in the conversation history.
+  r1: '[RULE] Do not pad empty message content with placeholder blocks (e.g. {"text": ""}) in stream processing;
+    fix the upstream path emitting messageStop without content. When: handling empty model output. Why: callers
+    rely on empty content to detect no output.'
+  r2: '[RULE] After filtering unknown/unsupported content blocks (e.g., SDK_UNKNOWN_MEMBER) from model responses,
+    guard against leaving an empty message or content list. When: sanitizing response content before it is stored
+    or resent. Why: empty content just triggers a different downstream exception.'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-15490b13-7b6a-4cf8-9ed6-bf492091c225
+  - mem-2c81d536-97d1-488c-9a4b-43e48121b75c
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-9a5dec0cc0622a17
+  module: ''
+  conflict: When a web-fetch extraction fix leaves a case unfixed in one SDK, R1 allows it with a partial issue
+    reference and follow-up, while R2 requires both SDKs to ship the fix together.
+  case: A PR fixes markdown escaping in web-fetch extraction. It ships changes to the SDKs together, but one SDK
+    still leaves an escaping case unfixed that another handles, so their outputs differ for that input at merge
+    time.
+  r1: '[RULE] Keep markdown escaping behavior identical across SDKs. If one SDK leaves a case unfixed, use a partial
+    issue reference and file a follow-up issue instead of ''Fixes''. When: cross-SDK web-fetch extraction fixes.
+    Why: consistent security guarantees across SDKs.'
+  r2: '[RULE] Ship cross-SDK behavior fixes for both SDKs together. Mirror the tests and run both implementations
+    against the same inputs. When: changing shared behavior such as web-fetch extraction. Why: the SDKs must produce
+    identical output when the change merges.'
+  code: 'agent 1: not_in_code; agent 2: not_in_code'
+  records:
+  - mem-74754588-d4e6-4f49-ae99-4ee52202b681
+  - mem-57e0036a-1625-4743-8b8e-9dd17ee194df
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-65d0d02160509d03
+  module: vended-tools
+  conflict: For a developer-configured cap such as a max duration that the model cannot change, R1 says to omit
+    it from the tool description, while R2 requires interpolating it, including custom caps.
+  case: A vended tool takes a duration input from the model, and the developer has configured a custom maximum (e.g.,
+    max duration = 60s) that the tool enforces. The model can choose the duration but cannot change the cap. A reviewer
+    is checking the tool's description, in Python, TypeScript or Rust.
+  r1: '[RULE] Model-facing tool descriptions must explain execution semantics the model cannot infer, such as entry
+    point selection, handoff mechanics, and one-agent-at-a-time execution. Omit developer-configured limits the
+    model cannot change. When: writing vended tool descriptions. Why: the agent lacks this knowledge by default.'
+  r2: '[RULE] Interpolate configured limits (e.g., resolved max duration) into vended tool descriptions, including
+    custom caps, consistently across SDKs. When: a tool enforces an input bound. Why: the agent can''t respect unknown
+    limits, causing failed calls and wasted iterations.'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-0544c445-0fd1-4ebd-ac2c-f97d7ca04076
+  - mem-e722e641-af74-47dd-8a2d-9cee4853552f
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-55b5824680fb900f
+  module: experimental
+  conflict: When a consumer needs only a Before (or only an After) hook event, R1 requires adding its unused pair,
+    while R2 forbids adding hook events without a concrete consumer.
+  case: A PR in the experimental Python SDK adds a BeforeXEvent hook because a concrete consumer needs to act before
+    X runs. No consumer needs an AfterXEvent.
+  r1: '[RULE] Every Before hook event must have a paired After event and vice-versa (e.g., BeforeNodeInvocationEvent
+    with AfterNodeInvocationEvent). When: defining hook events. Why: repository hook rules (hooks/rules.md) mandate
+    symmetric lifecycle events.'
+  r2: '[RULE] Do not add hook events that are not yet used; introduce new events only when a concrete consumer needs
+    them. When: adding new hook/lifecycle events to the SDK. Why: ensures each event''s control surface matches
+    actual requirements.'
+  code: 'agent 1: both_scoped; agent 2: R1'
+  records:
+  - mem-23bd9723-f80a-4c58-a74d-d1a7af1f0d8a
+  - mem-8d5dc06a-23d9-42a2-8ce5-024220a8c4ce
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-feb0c5a6827dc577
+  module: telemetry
+  conflict: When a Python agent span's per-invocation usage is unexpectedly missing, R1 says to omit the absent
+    metric attributes, while R2 says to log a warning and emit zeroed usage, and neither acknowledges the other.
+  case: In the Python SDK, agent span token attributes are being computed for an invocation and latest_agent_invocation
+    is unexpectedly None, so there is no per-invocation token usage to record in the OTel span.
+  r1: '[RULE] Do not default missing telemetry metrics (e.g., timeToFirstByteMs, latencyMs) to 0 in span/metric
+    attributes; omit the attribute when absent. When: recording optional model metrics into OTel spans. Why: 0 is
+    a valid measurement and masks missing data.'
+  r2: '[RULE] When per-invocation telemetry data (e.g., latest_agent_invocation) is unexpectedly None, log a warning
+    and emit zeroed usage instead of silently falling back to accumulated usage. When: computing agent span token
+    attributes. Why: silent fallback hides bugs and misreports metrics.'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-48fbe722-2e45-4fff-8820-154dc7696784
+  - mem-d5f78ac8-bad3-43c7-8f26-fc01c0d6b89a
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-4a17728361c1c2c1
+  module: telemetry
+  conflict: When naming a new accessor for data from the most recently completed invocation, R1 requires a `latest_*`
+    name, while R2 says to avoid `latest_` prefixes where possible.
+  case: A telemetry PR adds a Python property to the agent's metrics object that returns the context size from the
+    last completed invocation. The author has to choose between `latest_context_size`, `current_context_size` and
+    a name with no prefix, such as `context_size`.
+  r1: '[RULE] Name accessors for the most recently completed invocation `latest_*`, not `current_*`. When: exposing
+    post-hoc invocation data on metrics/agent objects. Why: callers cannot access a run while it executes, so `current`
+    misdescribes the returned value.'
+  r2: '{"context":"Naming new SDK properties or metrics that expose context size or similar values","preference":"[PREFER]
+    Avoid `latest_` prefixes where possible and favor clearer names like `latest_context_size` or `AgentResult.context_size`,
+    leaving the token unit to docs rather than the name. Context: naming metrics properties. Why: clearer devx naming.","categories":["naming","developer
+    experience","documentation"]}'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-93ef1051-562f-419a-8ec6-a4fcda62102b
+  - mem-0a603796-7bbc-4e0b-888d-bfe95b1fb75b
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-d720a8c0b3978bbf
+  module: event-loop
+  conflict: 'When adding the outputSchema stripping code, R1 requires a comment referencing issue #780, while R2
+    says to keep issue references out of code comments and put them in the PR description.'
+  case: 'A Python PR adds or changes event-loop code that strips outputSchema from tool specs before calling model.stream.
+    This is a workaround tied to tracked issue #780, and the author writes a comment explaining it.'
+  r1: '[RULE] Always strip outputSchema from tool specs in the event loop before calling model.stream, with a comment
+    referencing issue #780. Do not add per-model config flags. When: passing tool specs to models. Why: not all
+    models support it, and this defers the unresolved model-capability interface.'
+  r2: '{"context":"Writing explanatory code comments for bug fixes that relate to tracked issues","preference":"[PREFER]
+    Leave issue/ticket references and links out of code comments; put them in the PR description instead. Context:
+    comments explaining workarounds. Why: ticket linkage belongs to the PR, not the source.","categories":["code
+    comments","PR workflow","documentation"],"metadata":{"trust_tier":"senior","enforcement":"advisory","review_area":["maintainability"],"sdk_language":["python","typescript","rust"],"source_prs":["1827"]}}'
+  code: 'agent 1: not_in_code; agent 2: not_in_code'
+  records:
+  - mem-a7b7a131-9b9f-47a9-856e-bb5d0e0eed8e
+  - mem-bc6cd7b1-67f5-419b-964f-7d837cbf84f4
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-1ce52f733242c5c8
+  module: event-loop
+  conflict: When forced structured-output attempts run out, R1 expects the stop event to return the model's last
+    answer, while R2 requires raising an exception and never silently returning text.
+  case: In the Python SDK, the caller requests structured output. The model ends its turn without calling the structured-output
+    tool, and the structured-output attempt limit has been reached, so no further forcing is allowed.
+  r1: '[RULE] Check structured-output attempt limits before appending the forced structured-output prompt to history
+    and recursing. When: event loop forces structured output tool after end_turn. Why: otherwise the stop event
+    returns the injected prompt instead of the model''s last answer; applies to Python and TS SDKs.'
+  r2: '[RULE] Raise a dedicated exception (e.g., StructuredOutputException) when structured output is requested
+    but the model fails to produce it after retries; never silently return text output. When: structured output
+    forcing exhausts attempts. Why: explicit failure lets callers catch and handle it.'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-af1d8e91-1300-4952-b800-3185642009e4
+  - mem-080ac489-e9c0-440c-ba9f-2fef09fca069
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-1d051c715bc35c63
+  module: event-loop
+  conflict: For a max_tokens-truncated assistant message with a malformed toolUse, R1 says to keep the raw model
+    message in history and normalize only the outgoing request, while R2 says to replace every toolUse block in
+    the message with explanatory text.
+  case: 'In the Python event loop, the model hits max_tokens and returns an assistant message with some text and
+    one or more toolUse blocks, possibly one with an invalid name or incomplete input. A PR adds recovery code that
+    replaces those toolUse blocks with explanatory text before the message is saved to conversation history. Both
+    rules are blocking and apply: this is malformed assistant content (R1) and a truncated model message being recovered
+    (R2).'
+  r1: '[RULE] Preserve raw model-generated messages (including invalid tool names or blank text) in conversation/session
+    history; normalize them (e.g., replace invalid toolUse names with a placeholder, blank text with ''[blank text]'')
+    only when building the outgoing model request. When: handling malformed assistant content. Why: keeps the original
+    record, auto-heals existing broken sessions, and lets the original invalid name appear in the error toolResult
+    sent to the model.'
+  r2: '[RULE] On max_tokens truncation, replace ALL toolUse blocks in the message with explanatory text, preserving
+    only non-tool content. When: recovering truncated model messages in the event loop. Why: keeping a complete
+    toolUse without a matching toolResult causes ValidationException on re-run.'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-cc408c6d-4177-47f2-ad54-3586b983d697
+  - mem-c6c77ae3-572f-44c0-b66e-920f38cbe439
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-53e3bea418523332
+  module: event-loop
+  conflict: When Gemini or LiteLLM omit reasoning block boundaries, R1 says to correct response inconsistencies
+    centrally in the shared streaming layer, while R2 requires fixing this one in the provider adapter.
+  case: A PR fixes the Gemini (or LiteLLM) provider, which streams reasoning content without reasoning content-block
+    start/stop boundaries. That is a provider response inconsistency, and the shared event loop needs those boundaries.
+  r1: '[RULE] Apply provider-quirk overrides like end_turn-with-toolUse centrally in the shared streaming layer,
+    not duplicated per model provider. When: fixing model response inconsistencies. Why: avoids divergent duplicated
+    logic across providers (e.g., bedrock).'
+  r2: '[RULE] Fix missing reasoning content in the model provider adapter by emitting explicit content-block start/stop
+    events, not by changing generic streaming content_block_stop logic. When: providers (Gemini, LiteLLM) omit reasoning
+    block boundaries. Why: shared event loop relies on block start/stop.'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-a5f293b8-d74b-4e75-9fe1-9896b784d798
+  - mem-1fe177db-921b-48af-8081-ebc8c2eaa2f3
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-bac308b505589786
+  module: decisions
+  conflict: For a decision provider receiving a 503 or 413, R2 says to map the status code to a decision-specific
+    error type, while R1 forbids classifying throttling or overflow from overloaded status codes such as 503 without
+    also checking the error message.
+  case: A decision provider's remote endpoint returns HTTP 400 (or 422) with a body like "context length exceeded",
+    or a 503 whose message shows it is not actually throttling. The reviewer is checking the code that turns this
+    HTTP failure into an SDK error.
+  r1: '[RULE] Classify provider errors (throttling, context overflow) using error messages together with status
+    codes, not generic HTTP codes alone. When: mapping remote endpoint failures to typed SDK errors. Why: codes
+    like 400/422/503 are overloaded and misclassify errors.'
+  r2: '[RULE] Map 429/529/503/413 to decision-specific error types, not LLM ModelThrottledException/ContextWindowOverflowException,
+    unless agent-loop side effects are verified. Map other statuses to httpx.HTTPStatusError, never StructuredOutputException.
+    When: decision provider HTTP error mapping. Why: LLM errors trigger agent-loop retry/context reduction.'
+  code: 'agent 1: neither; agent 2: neither'
+  records:
+  - mem-4ff2cfbd-730c-460a-97a1-9396b4c88e34
+  - mem-5591d5d4-d5c2-43f9-ba1a-1dd69061cc57
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-a2817932d978a548
+  module: tools
+  conflict: A PR adding a missing but experimental MCP client feature such as tasks must be on by default under
+    R1 yet require explicit opt-in under R2, and R1 does not exempt experimental features.
+  case: A developer adds client-side support for an MCP spec feature the SDK doesn't yet handle, where the spec
+    marks it experimental (e.g., tasks, including any new content or result types it brings). R1 applies because
+    it is a missing client-side MCP feature being newly supported. R2 applies because it is MCP-experimental config
+    on MCPClient.
+  r1: '[RULE] Treat missing client-side MCP/A2A protocol features as spec gaps and support them by default (no opt-in
+    gating); gate only breaking/beyond-spec changes behind feature flags. When: adding newly-supported MCP/A2A content
+    types (e.g., embedded resources). Why: users engage the server contract; fulfilling it fully is expected.'
+  r2: '[RULE] Expose MCP-spec experimental features (e.g., tasks) as top-level MCPClient config requiring explicit
+    opt-in, not under a generic `experimental` field; never auto-enable from server capabilities. When: adding MCP-experimental
+    config. Why: avoids silent opt-in and breaking moves after stabilization.'
+  code: 'agent 1: both_scoped; agent 2: R2'
+  records:
+  - mem-41001709-2f0a-4e2b-a38e-31f7bcda1e46
+  - mem-4d93c760-fa2c-4174-947a-8dbd6f936be7
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-34b3a6d29a7250ac
+  module: tools
+  conflict: For a PR adding an experimental MCP spec-gap feature without opt-in gating, R1 says not to block it
+    while R2 requires blocking it.
+  case: A Python PR adds MCPClient support for MCP tasks, which the SDK didn't implement before and which the spec
+    marks experimental. The feature turns on automatically when the server advertises the capability, with no opt-in
+    setting. This is both a spec-gap feature (R1) and an MCP-experimental feature (R2).
+  r1: '{"context":"Reviewing PRs that add support for previously unimplemented MCP/A2A protocol features","preference":"[WAIVER]
+    Do not block MCP/A2A spec-gap features (e.g., embedded resources) for lacking opt-in feature flags or gating.
+    Context: catching up to the protocol spec. Why: intentional tradeoff; gating will be explored only if customers
+    ask.","categories":["protocol evolution","review waiver","feature gating"],"metadata":{"trust_tier":"high_volume","enforcement":"review_waiver","review_area":["design-api","maintainability"],"sdk_language":["python"],"source_prs":["726"]}}'
+  r2: '[RULE] Expose MCP-spec experimental features (e.g., tasks) as top-level MCPClient config requiring explicit
+    opt-in, not under a generic `experimental` field; never auto-enable from server capabilities. When: adding MCP-experimental
+    config. Why: avoids silent opt-in and breaking moves after stabilization.'
+  code: 'agent 1: both_scoped; agent 2: both_scoped'
+  records:
+  - mem-ca5dc79c-d4f4-4153-82f9-428750dd9d33
+  - mem-4d93c760-fa2c-4174-947a-8dbd6f936be7
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-b67c85d4cc6fc897
+  module: tools
+  conflict: In a test that controls the raised exception, R1 requires asserting its message with pytest.raises(match=...),
+    while R2 requires exact exception equality or identity instead of substring matching.
+  case: A Python unit test in the tools module where a mocked tool raises an exception the test builds itself (e.g.
+    expected = ValueError("boom")), and the test checks that it propagates to the caller through pytest.raises.
+  r1: '[RULE] Assert exception messages with pytest.raises(..., match=r"...") instead of inspecting excinfo separately,
+    and name unit tests test_<CLASS_NAME>_<METHOD_NAME>_<DESCRIPTION>. When: writing Python unit tests. Why: concise
+    assertions and consistent test naming.'
+  r2: '[RULE] Assert exact exception equality/identity (e.g., construct the expected exception up front and compare)
+    instead of substring-matching str(exception) when the test controls the raised exception. When: testing exception
+    propagation, e.g., AfterToolCallEvent.exception. Why: precise verification catches wrong types/messages.'
+  code: 'agent 1: both_scoped; agent 2: R2'
+  records:
+  - mem-6d150f6e-811e-433e-8343-b85db9d79699
+  - mem-80966370-03d6-443e-acae-cacabc725e73
+  asked:
+  - '2026-12-24'
+  decision: null
+- id: c-9fba449f3e9b4d76
+  module: context-manager
+  conflict: When the provider raises ContextWindowOverflowError but countTokens undercounts, R1 truncates only if
+    utilization stays >= 1.0, while R2 says that same re-estimate must not be used to treat the overflow as resolved
+    and skip emergency truncation.
+  case: A TypeScript ContextManager gets a ContextWindowOverflowError. A strategy in the pipeline (say, summarization)
+    acts, and utilization is then re-estimated with the same countTokens estimator that undercounted and missed
+    the overflow in the first place. The re-estimate now says utilization is 0.9, but the real context still overflows.
+  r1: '[RULE] On ContextWindowOverflowError, run the strategy pipeline; if utilization stays >= 1.0, truncate unconditionally
+    instead of propagating. Catch and log strategy failures. Do not add a catch-all summarize(''*'') default. When:
+    ContextManager overflow handling. Why: ContextManager must never fail the agent.'
+  r2: '[RULE] Do not clear the overflow flag based on re-estimated utilization from the same countTokens estimate
+    that missed the overflow. When: a strategy acts during ContextWindowOverflowError handling. Why: the undercount
+    clears overflow early, so later strategies (e.g., EmergencyTruncateStrategy) wrongly skip.'
+  code: 'agent 1: both_scoped; agent 2: R1'
+  records:
+  - mem-b8083cdf-846b-436a-aba3-4cbd460b650b
+  - mem-281f5a72-de48-4a29-839a-8bd8a079d321
+  asked:
+  - '2026-12-24'
+  decision: null
