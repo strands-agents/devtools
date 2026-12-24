@@ -25,7 +25,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from strandly_workflows.context import WorkflowContext
-from strandly_workflows.memory_conflicts.core import decisions_pr, pipeline
+from strandly_workflows.memory_conflicts.core import decisions_pr, pipeline, precedent, reconcile
 from strandly_workflows.memory_conflicts.core.pipeline import Arbiter, Scope
 from strandly_workflows.memory_conflicts.core.table import DecisionsTable, Entry
 from strandly_workflows.registry import Window, workflow
@@ -92,6 +92,8 @@ class Deps:
     arbiter: Callable[[WorkflowContext, Scope], Arbiter]
     table: Callable[[WorkflowContext, Scope], DecisionsTable]
     github: Callable[[str], decisions_pr.GitHub]
+    #: The memory's AgentCore client (memory-reconcile reads, and later deletes, records).
+    memory: Callable[[WorkflowContext], Any]
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -105,11 +107,14 @@ def _github_token() -> str:
     return token
 
 
-def _list_records(ctx: WorkflowContext, scope: Scope) -> list[pipeline.Record]:
+def _memory(ctx: WorkflowContext) -> Any:
     import boto3
 
-    client = boto3.client("bedrock-agentcore", region_name=ctx.env("AWS_REGION"))
-    return pipeline.list_records(client, ctx.env(MEMORY_ID_ENV), scope.namespaces)
+    return boto3.client("bedrock-agentcore", region_name=ctx.env("AWS_REGION"))
+
+
+def _list_records(ctx: WorkflowContext, scope: Scope) -> list[pipeline.Record]:
+    return pipeline.list_records(_memory(ctx), ctx.env(MEMORY_ID_ENV), scope.namespaces)
 
 
 def _bedrock(ctx: WorkflowContext, model_id: str) -> Any:
@@ -166,7 +171,15 @@ DEPS = Deps(
     arbiter=_arbiter,
     table=_table,
     github=decisions_pr.GitHub,
+    memory=_memory,
 )
+
+
+def _decided(deps: Deps, table: DecisionsTable, scope: Scope) -> list[precedent.Precedent]:
+    """Every decided conflict: auto ones from the table, human calls from the merged file."""
+    t = target_for(scope.name)
+    text, _ = deps.github(deps.github_token()).read_file(t.repo, t.path, t.base)
+    return precedent.precedents(table.entries(), decisions_pr.human_calls(text))
 
 
 @workflow(
@@ -192,14 +205,17 @@ def memory_triage(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
         ctx.window.end.isoformat(),
         len(records),
     )
+    models = deps.models(ctx)
     return pipeline.run(
         records,
         since=ctx.window.start,
         until=ctx.window.end,
         known=table.known(),
         scope=scope,
-        models=deps.models(ctx),
-        arbiter=lambda: deps.arbiter(ctx, scope),
+        models=models,
+        arbiter=lambda: precedent.PrecedentArbiter(
+            _decided(deps, table, scope), deps.arbiter(ctx, scope), models.fast, scope
+        ),
         save=lambda c: table.put(Entry.of(c, run_id=ctx.run_id, at=ctx.window.end)),
         check_deadline=check_deadline,
         log=ctx.logger.warning,
@@ -222,3 +238,17 @@ def memory_decisions_pr(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
         gh, target_for(scope.name), entries, scope=scope.name, today=deps.now().date().isoformat()
     )
     return {"needs_human": len(entries), "published": asdict(published) if published else None}
+
+
+@workflow(
+    name="memory-reconcile",
+    params=Params,
+    key=lambda p: p.repo_config,
+    max_duration=timedelta(minutes=30),
+)
+def memory_reconcile(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
+    """Retire the losing record of each decided conflict. Dry run only for now: it reports what
+    it would retire, and the role has no permission to delete."""
+    deps, scope = DEPS, scope_for(params.repo_config)
+    decided = _decided(deps, deps.table(ctx, scope), scope)
+    return reconcile.reconcile(deps.memory(ctx), ctx.env(MEMORY_ID_ENV), decided, live=False)

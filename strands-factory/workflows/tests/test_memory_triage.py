@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from memory_fakes import FakeDecider, FakeGitHub, FakeModel, FakeTable, labels, reading
+from test_memory_reconcile import FakeMemory
 
 from strandly_workflows import executor, runs
 from strandly_workflows.definitions import memory_triage as mt
@@ -41,15 +42,23 @@ class CodeLike:
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     backfilled = datetime(2026, 12, 18, tzinfo=UTC)
     seen: dict[str, Any] = {"records": [_rec(i, backfilled) for i in "abc"], "table": DecisionsTable(FakeTable(), "harness-sdk"), "now": FIRE,
-                            "gh": FakeGitHub()}
+                            "gh": FakeGitHub(),
+                            "memory": FakeMemory({i: f"rule {i}" for i in ("a", "b", "c", "c2")})}
 
     def scan(text: str) -> dict[str, Any]:
         at = labels(text)
         return {"conflicts": [{"a": at[x], "b": at[y], "kind": "tension", "why": f"{x}-{y}"}
-                              for x, y in (("a", "b"), ("b", "c")) if x in at and y in at]}
+                              for x, y in (("a", "b"), ("b", "c"), ("b", "c2")) if x in at and y in at]}
+
+    def answer(s: str, t: str, o: str) -> dict[str, Any]:
+        if o == "ScanResult":
+            return scan(t)
+        if o == "Restatement":  # c2 is c, re-learned
+            return {"r1_says": "x", "r2_says": "y", "restates": "rule c\n" in t and t.endswith("rule c2")}
+        return reading()
 
     def models(ctx: Any) -> Models:
-        fast = FakeModel(lambda s, t, o: scan(t) if o == "ScanResult" else reading())
+        fast = FakeModel(answer)
         return Models(fast=fast, strong=fast, decider=FakeDecider(lambda s, q: 0.95))
 
     def arbiter(ctx: Any, scope: Scope) -> Any:
@@ -66,6 +75,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(mt, "DEPS", mt.Deps(
         github_token=lambda: "tok", list_records=lambda ctx, scope: seen["records"],
         models=models, arbiter=arbiter, table=lambda ctx, scope: seen["table"], github=github,
+        memory=lambda ctx: seen["memory"],
         now=lambda: seen["now"],  # the runs' clock, not the wall clock
     ))
     return seen
@@ -83,7 +93,7 @@ def test_triage_records_every_conflict_and_opens_no_pr(world: dict[str, Any]) ->
     assert (record.summary["auto"], record.summary["needs_human"]) == (1, 1)
     assert world["arbiter_scope"] == mt.scope_for("harness-sdk")
     assert [e.r1.id for e in world["table"].needs_human()] == ["b"]
-    assert world["gh"].log == []
+    assert world["gh"].log == ["GET /repos/up/repo/contents/d/x.yaml"]  # the human calls, read only
 
 
 def test_the_next_window_triages_only_what_changed_and_downloads_no_code_for_nothing(world: dict[str, Any]) -> None:
@@ -122,3 +132,24 @@ def test_a_repository_name_is_all_the_config_a_scope_needs() -> None:
                             "/review-knowledge/repo:strands-agents/harness-sdk/preferences/")
     assert (t.repo, t.fork, t.path) == ("strands-agents/devtools", "strandly-the-agent/devtools",
                                         "strands-factory/memory-decisions/harness-sdk.yaml")
+
+
+def test_a_human_call_is_learned_a_relearned_rule_is_not_asked_again_and_reconcile_plans_the_loser(
+        world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(mt.MEMORY_ID_ENV, "mem")
+    store = MemoryRunStore()
+    _run(store, "memory-triage", FIRE)  # a-b: the code keeps a; b-c: needs a person
+    (open_,) = world["table"].needs_human()
+    answered = decisions_pr.Question.of(open_, "2027-01-01").model_copy(update={"decision": "keep_r2"})
+    world["gh"].files[("up/repo", "main")] = decisions_pr.dump([answered])  # the person kept c; merged
+
+    world["records"].append(_rec("c2", FIRE + timedelta(hours=12)))  # the memory re-learns c
+    second = _run(store, "memory-triage", FIRE + timedelta(days=1))
+    assert second.status == runs.SUCCEEDED, second.error
+    assert (second.summary["auto"], second.summary["needs_human"]) == (1, 0)  # b-c2 settled by precedent
+    assert len(world["table"].needs_human()) == 1  # still only the one a person answered
+
+    plan = _run(store, "memory-reconcile", FIRE + timedelta(days=1, hours=1))
+    assert plan.status == runs.SUCCEEDED, plan.error
+    assert plan.summary["live"] is False and world["memory"].deleted == []
+    assert [r["record"]["id"] for r in plan.summary["records"] if r["outcome"] == "retire"] == ["b"]

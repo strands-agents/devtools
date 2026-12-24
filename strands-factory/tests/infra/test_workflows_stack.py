@@ -80,7 +80,10 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
     } <= set(mine)
     assert mine["PrReviewDecider"]["Action"] == "sagemaker:InvokeEndpoint"
     assert _flat(mine["PrReviewDecider"]["Resource"]).endswith(":sagemaker:us-east-1:111111111111:endpoint/pr-review-decider-v2")
-    assert mine["PrReviewMemoryWrite"]["Action"] == ["bedrock-agentcore:CreateEvent", "bedrock-agentcore:ListMemoryRecords"]
+    assert mine["PrReviewMemoryWrite"]["Action"] == [
+        "bedrock-agentcore:CreateEvent", "bedrock-agentcore:ListMemoryRecords", "bedrock-agentcore:GetMemoryRecord"]
+    actions = [a for st in mine.values() for a in ([st["Action"]] if isinstance(st["Action"], str) else st["Action"])]
+    assert not any(a.startswith("bedrock-agentcore:") and "Delete" in a for a in actions)  # reconcile: dry run
     assert _flat(mine["PrReviewMemoryWrite"]["Resource"]).endswith(f":memory/{MEMORY}")
     assert mine["PeopleDirectoryRead"]["Action"] == "dynamodb:Scan"
     assert mine["WorkflowMetrics"]["Condition"] == {"StringEquals": {"cloudwatch:namespace": "Example-agent-prod/Workflows"}}
@@ -127,6 +130,7 @@ def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Templat
     by_name = {sched["Properties"]["Name"]: sched["Properties"] for sched in schedules.values()}
     assert by_name["memory-triage-harness-sdk"]["ScheduleExpression"] == "cron(0 8 * * ? *)"
     assert by_name["memory-decisions-pr-harness-sdk"]["ScheduleExpression"] == "cron(0 10 1 * ? *)"  # monthly
+    assert by_name["memory-reconcile-harness-sdk"]["ScheduleExpression"] == "cron(0 9 * * ? *)"
     props = by_name["pr-review-refresh-harness-sdk"]
     assert props["Name"] == "pr-review-refresh-harness-sdk" and props["State"] == "ENABLED"
     assert props["ScheduleExpression"] == "cron(0 6 * * ? *)" and props["ScheduleExpressionTimezone"] == "UTC"
@@ -160,7 +164,8 @@ def test_alarms_exist_but_notify_nobody(template: Template) -> None:
     alarms = template.find_resources("AWS::CloudWatch::Alarm")
     names = {a["Properties"]["AlarmName"] for a in alarms.values()}
     assert names == {"example-agent-prod-workflow-pr-review-refresh-failed", "example-agent-prod-workflow-memory-triage-failed",
-                     "example-agent-prod-workflow-memory-decisions-pr-failed", "example-agent-prod-workflows-undelivered"}
+                     "example-agent-prod-workflow-memory-decisions-pr-failed",
+                     "example-agent-prod-workflow-memory-reconcile-failed", "example-agent-prod-workflows-undelivered"}
     for alarm in alarms.values():
         assert alarm["Properties"]["ActionsEnabled"] is False
         assert not alarm["Properties"].get("AlarmActions")

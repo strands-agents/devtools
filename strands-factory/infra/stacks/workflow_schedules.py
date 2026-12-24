@@ -24,7 +24,8 @@ class WorkflowSchedule:
 
 #: pr-review-refresh and memory-triage are windowed, so each run covers [last success, fire time).
 #: pr-review-refresh ingests at 06:00 UTC; memory-triage runs two hours later, after the memory has
-#: consolidated the new records. memory-decisions-pr asks people once a month, on the 1st.
+#: consolidated the new records, and memory-reconcile an hour after that (a dry run for now).
+#: memory-decisions-pr asks people once a month, on the 1st.
 SCHEDULES: tuple[WorkflowSchedule, ...] = (
     WorkflowSchedule(
         workflow="pr-review-refresh",
@@ -37,6 +38,12 @@ SCHEDULES: tuple[WorkflowSchedule, ...] = (
         params={"repo_config": "harness-sdk"},
         key="harness-sdk",
         expression="cron(0 8 * * ? *)",
+    ),
+    WorkflowSchedule(
+        workflow="memory-reconcile",
+        params={"repo_config": "harness-sdk"},
+        key="harness-sdk",
+        expression="cron(0 9 * * ? *)",
     ),
     WorkflowSchedule(
         workflow="memory-decisions-pr",

@@ -25,6 +25,7 @@ class RecordRef(BaseModel):
 
     id: str
     text: str
+    namespace: str = ""
     source_time: str = ""
     metadata: dict[str, str] = Field(default_factory=dict)
 
@@ -33,6 +34,7 @@ class RecordRef(BaseModel):
         return cls(
             id=r.id,
             text=r.text,
+            namespace=r.namespace,
             source_time=r.source_time.isoformat() if r.source_time else "",
             metadata={k: v for k, v in r.metadata.items() if not k.startswith("x-amz-")},
         )
@@ -106,9 +108,9 @@ class DecisionsTable:
             if err.response["Error"]["Code"] != "ConditionalCheckFailedException":
                 raise
 
+    def entries(self) -> list[Entry]:
+        """Every conflict triaged, auto or not."""
+        return [Entry.model_validate(json.loads(i["entry"])) for i in self._items()]
+
     def needs_human(self) -> list[Entry]:
-        return [
-            Entry.model_validate(json.loads(i["entry"]))
-            for i in self._items()
-            if i["status"] == NEEDS_HUMAN
-        ]
+        return [e for e in self.entries() if e.status == NEEDS_HUMAN]

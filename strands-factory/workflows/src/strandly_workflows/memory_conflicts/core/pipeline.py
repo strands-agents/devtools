@@ -349,8 +349,8 @@ def judge(a: Record, b: Record, models: Models, scope: Scope) -> Judgement:
 
 @dataclass(frozen=True)
 class Ruling:
-    #: The record to keep; None leaves the conflict to a person.
-    keep: Literal["r1", "r2"] | None
+    #: The record to keep (``both``: they do not really conflict); None leaves it to a person.
+    keep: Literal["r1", "r2", "both"] | None
     #: What the arbiter saw, recorded with the conflict.
     details: dict[str, Any] = field(default_factory=dict)
 

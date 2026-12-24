@@ -334,8 +334,13 @@ class WorkflowsStack(Stack):
         role.add_to_policy(
             iam.PolicyStatement(
                 sid="PrReviewMemoryWrite",
-                # Ingest only: send events, and list records to watch extraction settle. No delete.
-                actions=["bedrock-agentcore:CreateEvent", "bedrock-agentcore:ListMemoryRecords"],
+                # Ingest, and read records: list them (extraction settling, triage) and get one
+                # (memory-reconcile checks a record before retiring it). No delete.
+                actions=[
+                    "bedrock-agentcore:CreateEvent",
+                    "bedrock-agentcore:ListMemoryRecords",
+                    "bedrock-agentcore:GetMemoryRecord",
+                ],
                 resources=[f"arn:{partition}:bedrock-agentcore:{region}:{account}:memory/{memory_id}"],
             )
         )
