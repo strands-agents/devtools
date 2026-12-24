@@ -22,7 +22,10 @@ class WorkflowSchedule:
     expression: str = "cron(0 6 * * ? *)"
 
 
-#: Daily at 06:00 UTC. pr-review-refresh is windowed, so each run covers [last success, 06:00).
+#: pr-review-refresh and memory-triage are windowed, so each run covers [last success, fire time).
+#: pr-review-refresh ingests at 06:00 UTC; memory-triage runs two hours later, after the memory has
+#: consolidated the new records, and memory-reconcile an hour after that (a dry run for now).
+#: memory-decisions-pr asks people once a month, on the 1st.
 SCHEDULES: tuple[WorkflowSchedule, ...] = (
     WorkflowSchedule(
         workflow="pr-review-refresh",
@@ -30,4 +33,29 @@ SCHEDULES: tuple[WorkflowSchedule, ...] = (
         key="harness-sdk",
         expression="cron(0 6 * * ? *)",
     ),
+    WorkflowSchedule(
+        workflow="memory-triage",
+        params={"repo_config": "harness-sdk"},
+        key="harness-sdk",
+        expression="cron(0 8 * * ? *)",
+    ),
+    WorkflowSchedule(
+        workflow="memory-reconcile",
+        params={"repo_config": "harness-sdk"},
+        key="harness-sdk",
+        expression="cron(0 9 * * ? *)",
+    ),
+    WorkflowSchedule(
+        workflow="memory-decisions-pr",
+        params={"repo_config": "harness-sdk"},
+        key="harness-sdk",
+        expression="cron(0 10 1 * ? *)",
+    ),
+)
+
+#: The Bedrock models memory-triage calls (``definitions/memory_triage.py``; a workflows test keeps
+#: the two in step). The execution role may invoke these and no others.
+MEMORY_TRIAGE_MODELS: tuple[str, ...] = (
+    "global.anthropic.claude-sonnet-5-6",
+    "global.anthropic.claude-opus-5-5",
 )

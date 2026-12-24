@@ -16,6 +16,9 @@ dependencies = [
     "bedrock-agentcore>=1.25.3",
     # pr-review-refresh's pipeline (a sibling project, not on an index).
     "pr-review-extractor",
+    "strands-agents>=1.69.0,<2",
+    "httpx>=0.29.0",
+    "pyyaml>=6.0.5",
 ]
 
 [project.optional-dependencies]

@@ -21,3 +21,10 @@ def test_schedule_matches_its_workflow(entry) -> None:
 def test_keys_are_unique_per_workflow() -> None:
     pairs = [(e.workflow, e.key) for e in SCHEDULES]
     assert len(pairs) == len(set(pairs))
+
+
+def test_the_stack_grants_exactly_the_models_memory_triage_calls() -> None:
+    from strandly_workflows.definitions import memory_triage
+
+    granted = runpy.run_path(str(Path(__file__).resolve().parents[2] / "infra" / "stacks" / "workflow_schedules.py"))["MEMORY_TRIAGE_MODELS"]
+    assert set(granted) == {memory_triage.FAST_MODEL, memory_triage.STRONG_MODEL}

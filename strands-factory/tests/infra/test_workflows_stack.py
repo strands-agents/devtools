@@ -13,7 +13,7 @@ from aws_cdk.assertions import Match, Template
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "infra"))
 from stacks.common import Naming  # noqa: E402
-from stacks.workflow_schedules import SCHEDULES, WorkflowSchedule  # noqa: E402
+from stacks.workflow_schedules import MEMORY_TRIAGE_MODELS, SCHEDULES, WorkflowSchedule  # noqa: E402
 from stacks.workflows_stack import INVOKE_RUNTIME_TARGET, WorkflowsStack  # noqa: E402
 
 _ENV = cdk.Environment(account="111111111111", region="us-west-2")
@@ -68,6 +68,7 @@ def test_runtime_is_its_own_with_the_workflow_environment(template: Template) ->
     assert env["STRANDLY_PEOPLE_TABLE"] == "example-agent-prod-people"
     assert env["STRANDLY_WORKFLOWS_METRICS_NAMESPACE"] == "Example-agent-prod/Workflows"
     assert props["LifecycleConfiguration"]["MaxLifetime"] == 28_800
+    assert "STRANDLY_MEMORY_DECISIONS_TABLE" in env
 
 
 def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None:
@@ -79,16 +80,30 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
     } <= set(mine)
     assert mine["PrReviewDecider"]["Action"] == "sagemaker:InvokeEndpoint"
     assert _flat(mine["PrReviewDecider"]["Resource"]).endswith(":sagemaker:us-east-1:111111111111:endpoint/pr-review-decider-v2")
-    assert mine["PrReviewMemoryWrite"]["Action"] == ["bedrock-agentcore:CreateEvent", "bedrock-agentcore:ListMemoryRecords"]
+    assert mine["PrReviewMemoryWrite"]["Action"] == [
+        "bedrock-agentcore:CreateEvent", "bedrock-agentcore:ListMemoryRecords", "bedrock-agentcore:GetMemoryRecord"]
+    actions = [a for st in mine.values() for a in ([st["Action"]] if isinstance(st["Action"], str) else st["Action"])]
+    assert not any(a.startswith("bedrock-agentcore:") and "Delete" in a for a in actions)  # reconcile: dry run
     assert _flat(mine["PrReviewMemoryWrite"]["Resource"]).endswith(f":memory/{MEMORY}")
     assert mine["PeopleDirectoryRead"]["Action"] == "dynamodb:Scan"
     assert mine["WorkflowMetrics"]["Condition"] == {"StringEquals": {"cloudwatch:namespace": "Example-agent-prod/Workflows"}}
+    models = mine["MemoryTriageModels"]
+    assert models["Action"] == ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+    resources = sorted(_flat(r) for r in models["Resource"])
+    assert len(resources) == 2 * len(MEMORY_TRIAGE_MODELS) and not any(r.endswith("/*") for r in resources)
+    for profile in MEMORY_TRIAGE_MODELS:
+        assert any(r.endswith(f":111111111111:inference-profile/{profile}") for r in resources)
+        assert any(r.endswith(f"::foundation-model/{profile.split('.', 1)[1]}*") for r in resources)
+    decisions = mine["MemoryDecisionsTable"]  # no delete: a recorded conflict is kept
+    assert decisions["Action"] == ["dynamodb:Query", "dynamodb:PutItem"]
+    invoke_model = [st for st in sts.values() if "bedrock:InvokeModel" in json.dumps(st["Action"])]
+    assert invoke_model == [models]  # no other statement reaches Bedrock models
     every_action = json.dumps([st["Action"] for st in sts.values()])
-    for forbidden in ("bedrock:InvokeModel", "sagemaker:CreateEndpoint", "iam:PassRole", "DeleteEvent", "DeleteMemoryRecord"):
+    for forbidden in ("sagemaker:CreateEndpoint", "iam:PassRole", "DeleteEvent", "DeleteMemoryRecord"):
         assert forbidden not in every_action
 
 
-def test_run_table_is_kept_forever(template: Template) -> None:
+def test_run_and_decisions_tables_are_kept_forever(template: Template) -> None:
     template.has_resource("AWS::DynamoDB::Table", {
         "DeletionPolicy": "Retain",
         "Properties": Match.object_like({
@@ -97,15 +112,26 @@ def test_run_table_is_kept_forever(template: Template) -> None:
             "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": True},
         }),
     })
-    (table,) = template.find_resources("AWS::DynamoDB::Table").values()
-    assert "TimeToLiveSpecification" not in table["Properties"]
+    template.has_resource("AWS::DynamoDB::Table", {
+        "DeletionPolicy": "Retain",
+        "Properties": Match.object_like({
+            "TableName": "example-agent-prod-memory-decisions",
+            "KeySchema": [{"AttributeName": "scope", "KeyType": "HASH"}, {"AttributeName": "id", "KeyType": "RANGE"}],
+            "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": True},
+        }),
+    })
+    tables = template.find_resources("AWS::DynamoDB::Table").values()
+    assert len(tables) == 2 and not any("TimeToLiveSpecification" in t["Properties"] for t in tables)
 
 
 def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Template) -> None:
     schedules = template.find_resources("AWS::Scheduler::Schedule")
     assert len(schedules) == len(SCHEDULES)
-    (sched,) = schedules.values()
-    props = sched["Properties"]
+    by_name = {sched["Properties"]["Name"]: sched["Properties"] for sched in schedules.values()}
+    assert by_name["memory-triage-harness-sdk"]["ScheduleExpression"] == "cron(0 8 * * ? *)"
+    assert by_name["memory-decisions-pr-harness-sdk"]["ScheduleExpression"] == "cron(0 10 1 * ? *)"  # monthly
+    assert by_name["memory-reconcile-harness-sdk"]["ScheduleExpression"] == "cron(0 9 * * ? *)"
+    props = by_name["pr-review-refresh-harness-sdk"]
     assert props["Name"] == "pr-review-refresh-harness-sdk" and props["State"] == "ENABLED"
     assert props["ScheduleExpression"] == "cron(0 6 * * ? *)" and props["ScheduleExpressionTimezone"] == "UTC"
     target = props["Target"]
@@ -137,7 +163,9 @@ def test_scheduler_role_can_only_invoke_the_workflows_runtime_and_dead_letter(te
 def test_alarms_exist_but_notify_nobody(template: Template) -> None:
     alarms = template.find_resources("AWS::CloudWatch::Alarm")
     names = {a["Properties"]["AlarmName"] for a in alarms.values()}
-    assert names == {"example-agent-prod-workflow-pr-review-refresh-failed", "example-agent-prod-workflows-undelivered"}
+    assert names == {"example-agent-prod-workflow-pr-review-refresh-failed", "example-agent-prod-workflow-memory-triage-failed",
+                     "example-agent-prod-workflow-memory-decisions-pr-failed",
+                     "example-agent-prod-workflow-memory-reconcile-failed", "example-agent-prod-workflows-undelivered"}
     for alarm in alarms.values():
         assert alarm["Properties"]["ActionsEnabled"] is False
         assert not alarm["Properties"].get("AlarmActions")
