@@ -28,8 +28,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from strandly_workflows.context import WorkflowContext
-from strandly_workflows.memory_conflicts.core import ledger, pipeline
+from strandly_workflows.memory_conflicts.core import decisions_pr, pipeline
 from strandly_workflows.memory_conflicts.core.pipeline import Arbiter, HumanArbiter, Scope
+from strandly_workflows.memory_conflicts.core.table import DecisionsTable, Entry
 from strandly_workflows.registry import Window, workflow
 
 INITIAL_START = datetime(2026, 12, 1, tzinfo=UTC)
@@ -50,11 +51,16 @@ RepoConfig = Literal["harness-sdk"]
 SCOPES: dict[str, Scope] = {
     "harness-sdk": Scope(
         name="harness-sdk",
-        namespaces=tuple(f"/review-knowledge/repo:strands-agents/harness-sdk/{kind}/" for kind in ("standards", "preferences")),
+        namespaces=tuple(
+            f"/review-knowledge/repo:strands-agents/harness-sdk/{kind}/"
+            for kind in ("standards", "preferences")
+        ),
         group_key="module",
-        domain=("Records are code-review rules a reviewer agent applies, learned from a repository's past PR reviews. "
-                "[RULE] = a standard, [PREFER] = advisory, [WAIVER] = tells reviewers NOT to flag something. Each "
-                "record shows its enforcement, source PRs and date."),
+        domain=(
+            "Records are code-review rules a reviewer agent applies, learned from a repository's past PR reviews. "
+            "[RULE] = a standard, [PREFER] = advisory, [WAIVER] = tells reviewers NOT to flag something. Each "
+            "record shows its enforcement, source PRs and date."
+        ),
         # What the pipeline was measured with.
         fields=("trust_tier", "enforcement", "module", "sdk_language", "source_prs"),
         scan_fields=("enforcement", "review_area", "sdk_language"),
@@ -64,9 +70,13 @@ SCOPES: dict[str, Scope] = {
 #: Scopes whose records are rules about a repository: its code arbitrates their conflicts.
 CODE: dict[str, str] = {"harness-sdk": "strands-agents/harness-sdk"}
 #: Where each scope's human calls live (public: Strandly opens PRs from its fork).
-TARGETS: dict[str, ledger.Target] = {
-    "harness-sdk": ledger.Target(repo="strands-agents/devtools", path="strands-factory/memory-decisions/harness-sdk.yaml",
-                                 fork="strandly-the-agent/devtools", branch="strandly/memory-decisions-harness-sdk"),
+TARGETS: dict[str, decisions_pr.Target] = {
+    "harness-sdk": decisions_pr.Target(
+        repo="strands-agents/devtools",
+        path="strands-factory/memory-decisions/harness-sdk.yaml",
+        fork="strandly-the-agent/devtools",
+        branch="strandly/memory-decisions-harness-sdk",
+    ),
 }
 
 
@@ -85,15 +95,17 @@ class Deps:
     models: Callable[[WorkflowContext], pipeline.Models]
     #: ``(ctx, scope, scratch dir) -> Arbiter``.
     arbiter: Callable[[WorkflowContext, Scope, Path], Arbiter]
-    store: Callable[[WorkflowContext, Scope], ledger.Store]
-    github: Callable[[str], ledger.GitHub]
+    table: Callable[[WorkflowContext, Scope], DecisionsTable]
+    github: Callable[[str], decisions_pr.GitHub]
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
 def _secret(key: str) -> str:
     import boto3
 
-    raw = boto3.client("secretsmanager").get_secret_value(SecretId=os.environ[SECRETS_ARN_ENV])["SecretString"]
+    raw = boto3.client("secretsmanager").get_secret_value(SecretId=os.environ[SECRETS_ARN_ENV])[
+        "SecretString"
+    ]
     return str(json.loads(raw).get(key) or "")
 
 
@@ -110,16 +122,27 @@ def _bedrock(ctx: WorkflowContext, model_id: str) -> Any:
     from strands.models import BedrockModel
 
     # A whole-module scan streams for minutes; botocore's 60 s read timeout cuts it off.
-    slow = Config(read_timeout=900, connect_timeout=30, retries={"max_attempts": 6, "mode": "adaptive"})
-    return BedrockModel(model_id=model_id, max_tokens=32000, boto_session=boto3.Session(region_name=ctx.env("AWS_REGION")),
-                        boto_client_config=slow)
+    slow = Config(
+        read_timeout=900, connect_timeout=30, retries={"max_attempts": 6, "mode": "adaptive"}
+    )
+    return BedrockModel(
+        model_id=model_id,
+        max_tokens=32000,
+        boto_session=boto3.Session(region_name=ctx.env("AWS_REGION")),
+        boto_client_config=slow,
+    )
 
 
 def _models(ctx: WorkflowContext) -> pipeline.Models:
     from strands.decisions import SageMakerDecisionModel
 
-    return pipeline.Models(fast=_bedrock(ctx, FAST_MODEL), strong=_bedrock(ctx, STRONG_MODEL),
-                           decider=SageMakerDecisionModel(ctx.env(DECIDER_ENDPOINT_ENV), region_name=ctx.env(DECIDER_REGION_ENV)))
+    return pipeline.Models(
+        fast=_bedrock(ctx, FAST_MODEL),
+        strong=_bedrock(ctx, STRONG_MODEL),
+        decider=SageMakerDecisionModel(
+            ctx.env(DECIDER_ENDPOINT_ENV), region_name=ctx.env(DECIDER_REGION_ENV)
+        ),
+    )
 
 
 def _arbiter(ctx: WorkflowContext, scope: Scope, scratch: Path) -> Arbiter:
@@ -129,16 +152,27 @@ def _arbiter(ctx: WorkflowContext, scope: Scope, scratch: Path) -> Arbiter:
 
     root, sha = code_arbiter.download(CODE[scope.name], "main", scratch, _secret(GITHUB_TOKEN_KEY))
     snapshot = code_arbiter.Snapshot(root, ref=f"{CODE[scope.name]}@{sha}")
-    return code_arbiter.CodeArbiter(snapshot, (_bedrock(ctx, FAST_MODEL), _bedrock(ctx, STRONG_MODEL)), scope)
+    return code_arbiter.CodeArbiter(
+        snapshot, (_bedrock(ctx, FAST_MODEL), _bedrock(ctx, STRONG_MODEL)), scope
+    )
 
 
-def _store(ctx: WorkflowContext, scope: Scope) -> ledger.Store:
+def _table(ctx: WorkflowContext, scope: Scope) -> DecisionsTable:
     import boto3
 
-    return ledger.DynamoStore(boto3.resource("dynamodb").Table(ctx.env(DECISIONS_TABLE_ENV)), scope.name)
+    return DecisionsTable(
+        boto3.resource("dynamodb").Table(ctx.env(DECISIONS_TABLE_ENV)), scope.name
+    )
 
 
-DEPS = Deps(secret=_secret, list_records=_list_records, models=_models, arbiter=_arbiter, store=_store, github=ledger.GitHub)
+DEPS = Deps(
+    secret=_secret,
+    list_records=_list_records,
+    models=_models,
+    arbiter=_arbiter,
+    table=_table,
+    github=decisions_pr.GitHub,
+)
 
 
 @workflow(
@@ -156,25 +190,48 @@ def memory_triage(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
         if deps.now() > ctx.deadline:
             raise TimeoutError(f"past the run's deadline after {stage}")
 
-    store = deps.store(ctx, scope)
+    table = deps.table(ctx, scope)
     recs = deps.list_records(ctx, scope)
-    with tempfile.TemporaryDirectory(prefix="memory-triage-") as scratch:  # the arbiter's, e.g. a code snapshot
+    with tempfile.TemporaryDirectory(
+        prefix="memory-triage-"
+    ) as scratch:  # the arbiter's, e.g. a code snapshot
         arbiter = deps.arbiter(ctx, scope, Path(scratch))
-        ctx.logger.info("window %s .. %s, %d record(s), arbiter %s", ctx.window.start.isoformat(),
-                        ctx.window.end.isoformat(), len(recs), arbiter.name)
-        result = pipeline.run(recs, since=ctx.window.start, until=ctx.window.end, known=store.known(), scope=scope,
-                              models=deps.models(ctx), arbiter=arbiter, check_deadline=check_deadline, log=ctx.logger.warning)
-    store.put([ledger.Entry.of(c, run_id=ctx.run_id, at=ctx.window.end) for c in result.conflicts])
+        ctx.logger.info(
+            "window %s .. %s, %d record(s), arbiter %s",
+            ctx.window.start.isoformat(),
+            ctx.window.end.isoformat(),
+            len(recs),
+            arbiter.name,
+        )
+        result = pipeline.run(
+            recs,
+            since=ctx.window.start,
+            until=ctx.window.end,
+            known=table.known(),
+            scope=scope,
+            models=deps.models(ctx),
+            arbiter=arbiter,
+            check_deadline=check_deadline,
+            log=ctx.logger.warning,
+        )
+    table.put([Entry.of(c, run_id=ctx.run_id, at=ctx.window.end) for c in result.conflicts])
     return {**result.stats, "arbiter": arbiter.name}
 
 
-@workflow(name="memory-decisions-pr", params=Params, key=lambda p: p.repo_config, max_duration=timedelta(minutes=15))
+@workflow(
+    name="memory-decisions-pr",
+    params=Params,
+    key=lambda p: p.repo_config,
+    max_duration=timedelta(minutes=15),
+)
 def memory_decisions_pr(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     deps, scope = DEPS, SCOPES[params.repo_config]
-    store = deps.store(ctx, scope)
-    pending = store.pending()  # even with none, publish asks again what last month left unanswered
+    table = deps.table(ctx, scope)
+    pending = table.pending()  # even with none, publish asks again what last month left unanswered
     gh = deps.github(deps.secret(GITHUB_TOKEN_KEY))
-    published = ledger.publish(gh, TARGETS[scope.name], pending, scope=scope.name, today=deps.now().date().isoformat())
+    published = decisions_pr.publish(
+        gh, TARGETS[scope.name], pending, scope=scope.name, today=deps.now().date().isoformat()
+    )
     if published is not None:
-        store.mark_asked([e.id for e in pending], published.pr_url)
+        table.mark_asked([e.id for e in pending], published.pr_url)
     return {"pending": len(pending), "published": asdict(published) if published else None}

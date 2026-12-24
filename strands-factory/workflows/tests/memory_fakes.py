@@ -62,3 +62,27 @@ class FakeDecider(DecisionModel):
             answers[qid] = Uncertain() if abs(2 * p - 1) < floor else p >= 0.5
             probs[qid] = {"true": p, "false": 1 - p}
         return DecisionResult(answers=answers, metadata=DecisionMetadata(latency_ms=1, probabilities=probs))
+
+
+class FakeTable:
+    """Just enough of a boto3 DynamoDB Table: query by hash key (paged), conditional put, update."""
+
+    def __init__(self) -> None:
+        self.items: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def query(self, **kw: Any) -> dict[str, Any]:
+        scope = kw["KeyConditionExpression"]._values[1]
+        items = sorted((i for (s, _), i in self.items.items() if s == scope), key=lambda i: i["id"])
+        start = kw.get("ExclusiveStartKey", {}).get("id", "")
+        page = [i for i in items if i["id"] > start][:2]
+        return {"Items": page} | ({"LastEvaluatedKey": {"id": page[-1]["id"]}} if len(page) == 2 else {})
+
+    def put_item(self, Item: dict[str, Any], ConditionExpression: str) -> None:  # noqa: N803
+        from botocore.exceptions import ClientError
+
+        if (Item["scope"], Item["id"]) in self.items:
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+        self.items[(Item["scope"], Item["id"])] = dict(Item)
+
+    def update_item(self, Key: dict[str, str], UpdateExpression: str, ExpressionAttributeValues: dict[str, Any]) -> None:  # noqa: N803
+        self.items[(Key["scope"], Key["id"])]["asked_in"] = ExpressionAttributeValues[":u"]

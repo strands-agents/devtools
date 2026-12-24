@@ -65,7 +65,8 @@ class Record:
     def judge_text(self, n: int, fields: tuple[str, ...]) -> str:
         """One record of a pair, with its source date, for judging or arbitrating."""
         when = self.source_time.date().isoformat() if self.source_time else "?"
-        return f"R{n} [{self.strategy}] {self._meta_text(fields)} source_time={when}\n    {self.text[:JUDGE_TEXT_CHARS]}"
+        head = f"R{n} [{self.strategy}] {self._meta_text(fields)} source_time={when}"
+        return f"{head}\n    {self.text[:JUDGE_TEXT_CHARS]}"
 
 
 def _ts(value: Any) -> datetime | None:
@@ -94,14 +95,17 @@ def _meta_value(v: dict[str, Any]) -> str:
 
 def from_summary(summary: dict[str, Any]) -> Record:
     """A ``memoryRecordSummaries`` item from ``ListMemoryRecords``."""
-    metadata = {k: _meta_value(v) for k, v in (summary.get("metadata") or {}).items() if isinstance(v, dict)}
+    metadata = {
+        k: _meta_value(v) for k, v in (summary.get("metadata") or {}).items() if isinstance(v, dict)
+    }
     return Record(
         id=summary["memoryRecordId"],
         text=str((summary.get("content") or {}).get("text") or "").strip(),
         namespace=(summary.get("namespaces") or [""])[0],
         metadata=metadata,
         source_time=_ts(summary.get("timestamp")),
-        created_at=_ts(metadata.get("x-amz-agentcore-memory-createdAt")) or _ts(summary.get("createdAt")),
+        created_at=_ts(metadata.get("x-amz-agentcore-memory-createdAt"))
+        or _ts(summary.get("createdAt")),
         updated_at=_ts(metadata.get("x-amz-agentcore-memory-updatedAt")),
     )
 
@@ -112,8 +116,12 @@ def list_records(client: Any, memory_id: str, namespaces: Iterable[str]) -> list
     for namespace in namespaces:
         token = None
         while True:
-            resp = client.list_memory_records(memoryId=memory_id, namespace=namespace, maxResults=100,
-                                              **({"nextToken": token} if token else {}))
+            resp = client.list_memory_records(
+                memoryId=memory_id,
+                namespace=namespace,
+                maxResults=100,
+                **({"nextToken": token} if token else {}),
+            )
             out += [from_summary(s) for s in resp.get("memoryRecordSummaries") or []]
             if not (token := resp.get("nextToken")):
                 break
@@ -121,7 +129,8 @@ def list_records(client: Any, memory_id: str, namespaces: Iterable[str]) -> list
 
 
 def group_by(records: Iterable[Record], key: str) -> dict[str, list[Record]]:
-    """One group per value of metadata ``key`` (missing values form the ``""`` group), sorted by id."""
+    """One group per value of metadata ``key`` (missing values form the ``""`` group), each
+    sorted by id."""
     groups: dict[str, list[Record]] = defaultdict(list)
     for r in records:
         groups[r.meta(key)].append(r)
@@ -195,44 +204,62 @@ class ScanResult(BaseModel):
 
 @dataclass(frozen=True)
 class Candidate:
-    a: str
-    b: str
+    """A pair the scan proposed, not yet judged."""
+
+    a: Record
+    b: Record
     why: str
     group: str
 
     @property
     def key(self) -> tuple[str, str]:
-        return tuple(sorted((self.a, self.b)))  # type: ignore[return-value]
+        return pair_key(self.a.id, self.b.id)
+
+
+def pair_key(a: str, b: str) -> tuple[str, str]:
+    """A pair of record ids, in either order, as one key."""
+    return (a, b) if a <= b else (b, a)
 
 
 def _relabel(why: str, a: str, b: str) -> str:
-    """The scan numbers a whole group; say R1 and R2 for the pair instead, as everything after it does."""
+    """The scan numbers a whole group; say R1 and R2 for the pair instead, as everything after
+    it does."""
     names = {a.upper(): "R1", b.upper(): "R2"}
-    return re.sub(r"\bR\d+\b", lambda m: names.get(m.group(0).upper(), "another record"), why, flags=re.IGNORECASE)
+
+    def name(m: re.Match[str]) -> str:
+        return names.get(m.group(0).upper(), "another record")
+
+    return re.sub(r"\bR\d+\b", name, why, flags=re.IGNORECASE)
 
 
-def scan(group: str, records: list[Record], model: Any, scope: Scope) -> list[Candidate]:
-    """Every distinct pair proposed for one group over :data:`SCAN_PASSES` passes (pass 1 sorted by
-    ``scope.sort_key``, later ones shuffled with a seed, so reruns read the same orders)."""
-    if len(records) < 2:
-        return []
+def _scan_orders(group: str, records: list[Record], scope: Scope) -> list[list[Record]]:
+    """Pass 1 sorted by ``scope.sort_key`` (topical neighbors side by side); later passes
+    shuffled with a seed, so a rerun reads the same orders."""
     orders = [sorted(records, key=lambda r: (r.meta(scope.sort_key), r.id))]
     for i in range(1, SCAN_PASSES):
         shuffled = list(records)
         random.Random(f"{group}:{i}").shuffle(shuffled)
         orders.append(shuffled)
+    return orders
+
+
+def scan(group: str, records: list[Record], model: Any, scope: Scope) -> list[Candidate]:
+    """Every distinct pair proposed for one group over :data:`SCAN_PASSES` passes."""
+    if len(records) < 2:
+        return []
     found: dict[tuple[str, str], Candidate] = {}
-    for order in orders:
+    for order in _scan_orders(group, records, scope):
         lines = "\n".join(r.scan_line(i + 1, scope.scan_fields) for i, r in enumerate(order))
-        result = new_agent(model, SCAN_PROMPT.format(domain=scope.domain))(
-            f"Group: {group or '(none)'}\n\n{lines}", structured_output_model=ScanResult).structured_output
-        for p in result.conflicts:
+        agent = new_agent(model, SCAN_PROMPT.format(domain=scope.domain))
+        result = agent(f"Group: {group or '(none)'}\n\n{lines}", structured_output_model=ScanResult)
+        for p in result.structured_output.conflicts:
             try:
-                a, b = order[int(p.a.lstrip("Rr")) - 1], order[int(p.b.lstrip("Rr")) - 1]
+                a = order[int(p.a.lstrip("Rr")) - 1]
+                b = order[int(p.b.lstrip("Rr")) - 1]
             except (ValueError, IndexError):
                 continue  # a label that names no record
             if a.id != b.id:
-                c = Candidate(a.id, b.id, _relabel(p.why, p.a, p.b), group)
+                c = Candidate(a, b, _relabel(p.why, p.a, p.b), group)
                 found.setdefault(c.key, c)
     return list(found.values())
 
@@ -283,18 +310,28 @@ def pair_text(a: Record, b: Record, fields: tuple[str, ...]) -> str:
 
 
 def judge(a: Record, b: Record, models: Models, scope: Scope) -> Judgement:
+    """A reader writes the case; the Decider answers; when it is unsure, the strong model judges."""
     from strands.decisions import Uncertain
 
-    text, prompt = pair_text(a, b, scope.fields), JUDGE_PROMPT.format(domain=scope.domain)
-    first: Reading = new_agent(models.fast, prompt)(text, structured_output_model=Reading).structured_output
-    question = DECIDER_QUESTION.format(case=first.case, r1=first.r1_says, r2=first.r2_says)
-    res = asyncio.run(models.decider.ask(f"{scope.domain}\n\n{text}", {"conflict": {
-        "question": question, "choices": "boolean", "uncertainty": {"min_confidence": DECIDER_MIN_CONFIDENCE}}}))
+    text = pair_text(a, b, scope.fields)
+    prompt = JUDGE_PROMPT.format(domain=scope.domain)
+
+    reader = new_agent(models.fast, prompt)
+    first: Reading = reader(text, structured_output_model=Reading).structured_output
+
+    question = {
+        "question": DECIDER_QUESTION.format(case=first.case, r1=first.r1_says, r2=first.r2_says),
+        "choices": "boolean",
+        "uncertainty": {"min_confidence": DECIDER_MIN_CONFIDENCE},
+    }
+    res = asyncio.run(models.decider.ask(f"{scope.domain}\n\n{text}", {"conflict": question}))
     p = float(((res.metadata.probabilities or {}).get("conflict") or {}).get("true", -1.0))
     answer = res.answers["conflict"]
     if not isinstance(answer, Uncertain):
         return Judgement("conflict" if answer else "compatible", "decider", p, first.case)
-    second: Reading = new_agent(models.strong, prompt)(text, structured_output_model=Reading).structured_output
+
+    strong = new_agent(models.strong, prompt)
+    second: Reading = strong(text, structured_output_model=Reading).structured_output
     return Judgement(second.verdict, "strong", p, second.case)
 
 
@@ -329,6 +366,8 @@ class HumanArbiter:
 
 @dataclass(frozen=True)
 class Conflict:
+    """A judged conflict and its ruling: what the run returns, one per pair."""
+
     a: Record
     b: Record
     group: str
@@ -344,13 +383,19 @@ class Result:
     stats: dict[str, Any] = field(default_factory=dict)
 
 
-def _twice(fn: Callable[[], Any]) -> tuple[Any, str]:
-    """``(value, "")``, or ``(None, error)`` after two failures (e.g. a stalled Bedrock stream)."""
+def _parallel(fn: Callable[[Any], Any], items: Iterable[Any], workers: int) -> list[Any]:
+    with cf.ThreadPoolExecutor(workers) as pool:
+        return list(pool.map(fn, items))
+
+
+def _retry_once(fn: Callable[[], Any]) -> tuple[Any, str]:
+    """``(value, "")``, or ``(None, error)`` after two failures (e.g. a stalled Bedrock
+    stream): one bad call must not fail the run."""
     error = ""
     for _ in range(2):
         try:
             return fn(), ""
-        except Exception as e:  # noqa: BLE001 - one bad call must not fail the run
+        except Exception as e:  # noqa: BLE001
             error = f"{type(e).__name__}: {str(e)[:300]}"
     return None, error
 
@@ -368,43 +413,68 @@ def run(
     log: Callable[[str], None] = lambda msg: None,
     workers: int = 8,
 ) -> Result:
-    """The conflicts involving a record changed in ``[since, until)`` and not already in ``known``
-    (pairs of record ids, sorted).
-
-    A pair whose judging fails twice is left out (it is proposed again when either record changes);
-    a conflict whose arbitration fails twice goes to a person.
-    """
-    by_id = {r.id: r for r in records}
+    """The conflicts involving a record changed in ``[since, until)`` whose pair is not in
+    ``known`` (see :func:`pair_key`)."""
     touched = {r.id for r in records if r.touched_in(since, until)}
-    groups = {k: v for k, v in group_by(records, scope.group_key).items() if touched & {r.id for r in v}}
-    stats: dict[str, Any] = {"records": len(records), "touched": len(touched), "groups_scanned": len(groups)}
+    groups = {
+        g: rs
+        for g, rs in group_by(records, scope.group_key).items()
+        if any(r.id in touched for r in rs)
+    }
+    stats: dict[str, Any] = {
+        "records": len(records),
+        "touched": len(touched),
+        "groups_scanned": len(groups),
+    }
     if not groups:
         return Result(stats=stats)
 
-    with cf.ThreadPoolExecutor(workers) as pool:
-        found = {c.key: c for cs in pool.map(lambda g: scan(g[0], g[1], models.fast, scope), groups.items()) for c in cs}
-    candidates = [c for k, c in found.items() if touched & set(k) and k not in known]
-    stats.update(proposed=len(found), candidates=len(candidates))
+    # 1. Scan each group holding a changed record. Keep the new pairs that involve one.
+    def scan_group(group: str) -> list[Candidate]:
+        return scan(group, groups[group], models.fast, scope)
+
+    proposed = {c.key: c for found in _parallel(scan_group, groups, workers) for c in found}
+    candidates = [
+        c
+        for c in proposed.values()
+        if (c.a.id in touched or c.b.id in touched) and c.key not in known
+    ]
+    stats.update(proposed=len(proposed), candidates=len(candidates))
     check_deadline("scan")
 
-    with cf.ThreadPoolExecutor(workers) as pool:
-        judged = list(pool.map(lambda c: _twice(lambda: judge(by_id[c.a], by_id[c.b], models, scope)), candidates))
-    for c, (_, err) in zip(candidates, judged, strict=True):
+    # 2. Judge each candidate. One whose judging fails twice is left out: it is proposed again
+    #    when either record changes.
+    def judge_pair(c: Candidate) -> tuple[Judgement | None, str]:
+        return _retry_once(lambda: judge(c.a, c.b, models, scope))
+
+    judged: list[tuple[Candidate, Judgement]] = []
+    failed = 0
+    for c, (j, err) in zip(candidates, _parallel(judge_pair, candidates, workers), strict=True):
         if err:
-            log(f"judging {c.a} / {c.b} failed twice, left out: {err}")
-    conflicts = [(c, j) for c, (j, _) in zip(candidates, judged, strict=True) if j is not None and j.verdict == "conflict"]
-    stats.update(judge_failed=sum(bool(err) for _, err in judged),
-                 verdicts=dict(Counter(j.verdict for j, _ in judged if j)), judged_by=dict(Counter(j.by for j, _ in judged if j)))
+            failed += 1
+            log(f"judging {c.a.id} / {c.b.id} failed twice, left out: {err}")
+        else:
+            judged.append((c, j))
+    stats.update(
+        judge_failed=failed,
+        verdicts=dict(Counter(j.verdict for _, j in judged)),
+        judged_by=dict(Counter(j.by for _, j in judged)),
+    )
     check_deadline("judge")
 
-    def arbitrate(c: Candidate) -> Ruling:
-        ruling, err = _twice(lambda: arbiter.arbitrate(by_id[c.a], by_id[c.b], c.why))
+    # 3. Arbitrate each conflict. One whose arbitration fails twice goes to a person.
+    conflicts = [(c, j) for c, j in judged if j.verdict == "conflict"]
+
+    def arbitrate(cj: tuple[Candidate, Judgement]) -> Ruling:
+        c = cj[0]
+        ruling, err = _retry_once(lambda: arbiter.arbitrate(c.a, c.b, c.why))
         return ruling or Ruling(None, {"error": err})
 
-    with cf.ThreadPoolExecutor(workers) as pool:
-        rulings = list(pool.map(lambda cj: arbitrate(cj[0]), conflicts))
-    result = Result([Conflict(by_id[c.a], by_id[c.b], c.group, c.why, j, r, arbiter.name)
-                     for (c, j), r in zip(conflicts, rulings, strict=True)], stats)
-    stats.update(conflicts=len(result.conflicts), auto=sum(c.ruling.keep is not None for c in result.conflicts),
-                 needs_human=sum(c.ruling.keep is None for c in result.conflicts))
-    return result
+    rulings = _parallel(arbitrate, conflicts, workers)
+    out = [
+        Conflict(c.a, c.b, c.group, c.why, j, r, arbiter.name)
+        for (c, j), r in zip(conflicts, rulings, strict=True)
+    ]
+    auto = sum(c.ruling.keep is not None for c in out)
+    stats.update(conflicts=len(out), auto=auto, needs_human=len(out) - auto)
+    return Result(out, stats)

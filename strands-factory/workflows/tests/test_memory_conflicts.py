@@ -1,4 +1,4 @@
-"""memory_conflicts: the pipeline, the code arbiter and the ledger, with real Strands Agents over
+"""memory_conflicts: the pipeline, the code arbiter, the table and the decisions PR, with real Strands Agents over
 fake models (``memory_fakes``), a fake Decider, a fake DynamoDB table and a fake GitHub."""
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ from typing import Any
 
 import httpx
 import pytest
-from memory_fakes import FakeDecider, FakeModel
+from memory_fakes import FakeDecider, FakeModel, FakeTable
 
-from strandly_workflows.memory_conflicts.core import ledger, pipeline
+from strandly_workflows.memory_conflicts.core import decisions_pr, pipeline, table
 from strandly_workflows.memory_conflicts.core.pipeline import (
     HumanArbiter,
     Models,
@@ -265,7 +265,7 @@ def test_the_code_arbiter_settles_only_when_both_agents_name_the_same_rule_with_
     assert "The conflict: why" in first.calls[0][1] and "DOMAIN" in first.calls[0][0]
 
 
-# --- ledger: entries, the file, the table ----------------------------------------------------
+# --- the table and the file ----------------------------------------------------
 
 
 def conflict(a: str, b: str, keep: str | None) -> pipeline.Conflict:
@@ -274,8 +274,8 @@ def conflict(a: str, b: str, keep: str | None) -> pipeline.Conflict:
                              Ruling(keep, {"ref": "o/r@abc"}), "code")  # type: ignore[arg-type]
 
 
-def entry(a: str, b: str, keep: str | None = None) -> ledger.Entry:
-    return ledger.Entry.of(conflict(a, b, keep), run_id="r1", at=T1)
+def entry(a: str, b: str, keep: str | None = None) -> table.Entry:
+    return table.Entry.of(conflict(a, b, keep), run_id="r1", at=T1)
 
 
 def test_an_entry_records_the_conflict_and_the_ruling() -> None:
@@ -283,57 +283,32 @@ def test_an_entry_records_the_conflict_and_the_ruling() -> None:
     assert (auto.status, auto.decision, human.status, human.decision) == ("auto", "keep_r2", "needs_human", None)
     assert auto.r1.metadata == {"module": "m", "trust_tier": "senior"}  # the memory's own keys dropped
     assert auto.arbitration == {"by": "code", "ref": "o/r@abc"} and auto.judged["by"] == "decider"
-    assert auto.id == ledger.entry_id("b", "a") and auto.pair == ("a", "b")
+    assert auto.id == table.entry_id("b", "a") and auto.pair == ("a", "b")
 
 
-def question(a: str, b: str, **update: Any) -> ledger.Question:
-    return ledger.Question.of(entry(a, b)).model_copy(update=update)
+def question(a: str, b: str, **update: Any) -> decisions_pr.Question:
+    return decisions_pr.Question.of(entry(a, b)).model_copy(update=update)
 
 
 def test_a_question_carries_only_what_a_person_needs_to_choose() -> None:
     e = entry("a", "b").model_copy(update={"arbitration": {"by": "code", "passes": [{"follows": "R1"}, {"follows": "not_in_code"}]}})
-    q = ledger.Question.of(e)
+    q = decisions_pr.Question.of(e)
     assert list(q.model_dump().items()) == [  # in reading order: the answer last, after what it chooses between
         ("id", e.id), ("module", "m"), ("conflict", "a vs b"), ("case", "case"), ("r1", "rule a"), ("r2", "rule b"),
         ("code", "agent 1: R1; agent 2: not_in_code"), ("records", ["a", "b"]), ("asked", []), ("decision", None)]
-    lines = ledger.dump([q]).splitlines()
+    lines = decisions_pr.dump([q]).splitlines()
     assert lines[-2:] == ["  asked: []", "  decision: null"]
 
 
 def test_the_file_round_trips_and_its_answered_entries_are_the_human_calls() -> None:
     answered = question("a", "b", decision="keep_both")
-    text = ledger.dump([answered, question("c", "d")])
-    assert text.startswith("# Memory conflicts decided by people") and ledger.load(text) == [answered, question("c", "d")]
-    assert [q.id for q in ledger.human_calls(text)] == [answered.id] and ledger.load(None) == []
+    text = decisions_pr.dump([answered, question("c", "d")])
+    assert text.startswith("# Memory conflicts decided by people") and decisions_pr.load(text) == [answered, question("c", "d")]
+    assert [q.id for q in decisions_pr.human_calls(text)] == [answered.id] and decisions_pr.load(None) == []
 
 
-class FakeTable:
-    """Just enough of a boto3 DynamoDB Table: query by hash key (paged), conditional put, update."""
-
-    def __init__(self) -> None:
-        self.items: dict[tuple[str, str], dict[str, Any]] = {}
-
-    def query(self, **kw: Any) -> dict[str, Any]:
-        scope = kw["KeyConditionExpression"]._values[1]
-        items = sorted((i for (s, _), i in self.items.items() if s == scope), key=lambda i: i["id"])
-        start = kw.get("ExclusiveStartKey", {}).get("id", "")
-        page = [i for i in items if i["id"] > start][:2]
-        return {"Items": page} | ({"LastEvaluatedKey": {"id": page[-1]["id"]}} if len(page) == 2 else {})
-
-    def put_item(self, Item: dict[str, Any], ConditionExpression: str) -> None:  # noqa: N803
-        from botocore.exceptions import ClientError
-
-        if (Item["scope"], Item["id"]) in self.items:
-            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
-        self.items[(Item["scope"], Item["id"])] = dict(Item)
-
-    def update_item(self, Key: dict[str, str], UpdateExpression: str, ExpressionAttributeValues: dict[str, Any]) -> None:  # noqa: N803
-        self.items[(Key["scope"], Key["id"])]["asked_in"] = ExpressionAttributeValues[":u"]
-
-
-@pytest.mark.parametrize("make", [lambda: ledger.MemoryStore(), lambda: ledger.DynamoStore(FakeTable(), "s")])
-def test_the_table_knows_every_conflict_and_hands_out_each_unasked_one_once(make: Any) -> None:
-    store = make()
+def test_the_table_knows_every_conflict_and_hands_out_each_unasked_one_once() -> None:
+    store = table.DecisionsTable(FakeTable(), "s")
     store.put([entry("a", "b", "r1"), entry("c", "d"), entry("e", "f"), entry("g", "h")])
     store.put([entry("a", "b")])  # recorded once: the first record stands
     assert store.known() == {("a", "b"), ("c", "d"), ("e", "f"), ("g", "h")}
@@ -342,7 +317,7 @@ def test_the_table_knows_every_conflict_and_hands_out_each_unasked_one_once(make
     assert sorted(e.r1.id for e in store.pending()) == ["e", "g"]
 
 
-# --- ledger: the monthly PR ------------------------------------------------------------------
+# --- the monthly PR ------------------------------------------------------------------
 
 
 class FakeGitHub:
@@ -406,21 +381,21 @@ class FakeGitHub:
         return self.files[("bot/repo", "b")] or ""
 
 
-TARGET = ledger.Target(repo="up/repo", path="d/x.yaml", fork="bot/repo", branch="b")
+TARGET = decisions_pr.Target(repo="up/repo", path="d/x.yaml", fork="bot/repo", branch="b")
 
 
-def gh(fake: FakeGitHub) -> ledger.GitHub:
-    return ledger.GitHub("tok", client=httpx.Client(transport=httpx.MockTransport(fake.handler)))
+def gh(fake: FakeGitHub) -> decisions_pr.GitHub:
+    return decisions_pr.GitHub("tok", client=httpx.Client(transport=httpx.MockTransport(fake.handler)))
 
 
 def test_a_new_month_opens_one_pr_from_the_fork_with_the_choice_then_three_buttons_per_conflict() -> None:
     fake = FakeGitHub()
-    out = ledger.publish(gh(fake), TARGET, [entry("a", "b"), entry("c", "d")], scope="s", today="2027-01-01")
-    assert out == ledger.Published(pr_url="https://gh/pr/8", created=True, asked=2)
+    out = decisions_pr.publish(gh(fake), TARGET, [entry("a", "b"), entry("c", "d")], scope="s", today="2027-01-01")
+    assert out == decisions_pr.Published(pr_url="https://gh/pr/8", created=True, asked=2)
     (pr,) = fake.created
     assert (pr["head"], pr["base"], pr["maintainer_can_modify"]) == ("bot:b", "main", True)
     assert "2 memory conflict(s) need a person" in pr["body"] and "Commit suggestion" in pr["body"]
-    assert [e.asked for e in ledger.load(fake.file())] == [["2027-01-01"]] * 2
+    assert [e.asked for e in decisions_pr.load(fake.file())] == [["2027-01-01"]] * 2
     (review,) = fake.reviews
     lines = fake.file().splitlines()
     assert len(review["comments"]) == 8
@@ -434,41 +409,41 @@ def test_a_new_month_opens_one_pr_from_the_fork_with_the_choice_then_three_butto
 
 
 def test_an_open_pr_gets_only_the_new_conflicts_and_nothing_new_touches_nothing() -> None:
-    existing = ledger.dump([question("a", "b")])
+    existing = decisions_pr.dump([question("a", "b")])
     fake = FakeGitHub(base_file=existing, open_pr=True)
-    fake.reviews.append({"comments": ledger.review_comments(existing, [question("a", "b")], TARGET.path)})  # already suggested
-    out = ledger.publish(gh(fake), TARGET, [entry("a", "b"), entry("c", "d")], scope="s", today="2027-01-01")
-    assert out == ledger.Published(pr_url="https://gh/pr/7", created=False, asked=1)
+    fake.reviews.append({"comments": decisions_pr.review_comments(existing, [question("a", "b")], TARGET.path)})  # already suggested
+    out = decisions_pr.publish(gh(fake), TARGET, [entry("a", "b"), entry("c", "d")], scope="s", today="2027-01-01")
+    assert out == decisions_pr.Published(pr_url="https://gh/pr/7", created=False, asked=1)
     assert not any("git/refs" in line for line in fake.log)  # the open PR's branch is kept
     assert [len(r["comments"]) for r in fake.reviews] == [4, 4]
     writes = sum(line.startswith("PUT") for line in fake.log)
-    assert ledger.publish(gh(fake), TARGET, [entry("c", "d")], scope="s", today="2027-01-01") is None
+    assert decisions_pr.publish(gh(fake), TARGET, [entry("c", "d")], scope="s", today="2027-01-01") is None
     assert sum(line.startswith("PUT") for line in fake.log) == writes
 
 
 def test_a_new_month_asks_again_what_the_last_one_left_unanswered() -> None:
     answered = question("a", "b", decision="keep_r1", asked=["2027-01-01"])
     still_open = question("c", "d", asked=["2027-01-01"])
-    fake = FakeGitHub(base_file=ledger.dump([answered, still_open]))
-    out = ledger.publish(gh(fake), TARGET, [], scope="s", today="2027-02-01")
+    fake = FakeGitHub(base_file=decisions_pr.dump([answered, still_open]))
+    out = decisions_pr.publish(gh(fake), TARGET, [], scope="s", today="2027-02-01")
     assert out is not None and out.asked == 1
-    written = {q.records[0]: q for q in ledger.load(fake.file())}
+    written = {q.records[0]: q for q in decisions_pr.load(fake.file())}
     assert written["c"].asked == ["2027-01-01", "2027-02-01"] and written["a"].asked == ["2027-01-01"]
-    line = ledger._decision_lines(fake.file(), {still_open.id})[still_open.id]
+    line = decisions_pr.decision_lines(fake.file(), {still_open.id})[still_open.id]
     assert [c["line"] for c in fake.reviews[0]["comments"]] == [line] * 4
-    assert ledger.publish(gh(FakeGitHub(base_file=ledger.dump([answered]))), TARGET, [], scope="s", today="2027-02-01") is None
+    assert decisions_pr.publish(gh(FakeGitHub(base_file=decisions_pr.dump([answered]))), TARGET, [], scope="s", today="2027-02-01") is None
 
 
 def test_a_big_month_is_reviewed_in_paced_batches_and_a_refused_review_is_finished_by_the_next_run() -> None:
     fake = FakeGitHub()
     fake.fail_reviews = 1
-    many = [entry(f"a{i:02}", f"b{i:02}") for i in range(ledger.REVIEW_BATCH * 2 + 1)]
+    many = [entry(f"a{i:02}", f"b{i:02}") for i in range(decisions_pr.REVIEW_BATCH * 2 + 1)]
     with pytest.raises(httpx.HTTPStatusError):
-        ledger.publish(gh(fake), TARGET, many, scope="s", today="2027-01-01", sleep=lambda s: None)
+        decisions_pr.publish(gh(fake), TARGET, many, scope="s", today="2027-01-01", sleep=lambda s: None)
     assert fake.created and fake.reviews == []  # the PR is open, its suggestions are not
     pauses: list[float] = []
-    out = ledger.publish(gh(fake), TARGET, many, scope="s", today="2027-01-01", sleep=pauses.append)
-    assert out == ledger.Published(pr_url="https://gh/pr/8", created=False, asked=0)
-    assert [len(r["comments"]) for r in fake.reviews] == [4 * ledger.REVIEW_BATCH, 4 * ledger.REVIEW_BATCH, 4]
-    assert pauses == [ledger.REVIEW_PAUSE_SECONDS] * 2
-    assert ledger.publish(gh(fake), TARGET, many, scope="s", today="2027-01-01") is None  # all asked, all suggested
+    out = decisions_pr.publish(gh(fake), TARGET, many, scope="s", today="2027-01-01", sleep=pauses.append)
+    assert out == decisions_pr.Published(pr_url="https://gh/pr/8", created=False, asked=0)
+    assert [len(r["comments"]) for r in fake.reviews] == [4 * decisions_pr.REVIEW_BATCH, 4 * decisions_pr.REVIEW_BATCH, 4]
+    assert pauses == [decisions_pr.REVIEW_PAUSE_SECONDS] * 2
+    assert decisions_pr.publish(gh(fake), TARGET, many, scope="s", today="2027-01-01") is None  # all asked, all suggested

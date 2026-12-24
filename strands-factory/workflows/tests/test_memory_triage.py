@@ -8,13 +8,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from memory_fakes import FakeDecider, FakeModel
+from memory_fakes import FakeDecider, FakeModel, FakeTable
 from test_memory_conflicts import FakeGitHub, labels, reading
 
 from strandly_workflows import executor, runs
 from strandly_workflows.definitions import memory_triage as mt
 from strandly_workflows.executor import Invocation, PreparedRun
-from strandly_workflows.memory_conflicts.core import ledger
+from strandly_workflows.memory_conflicts.core import decisions_pr
 from strandly_workflows.memory_conflicts.core.pipeline import (
     HumanArbiter,
     Models,
@@ -22,6 +22,7 @@ from strandly_workflows.memory_conflicts.core.pipeline import (
     Ruling,
     Scope,
 )
+from strandly_workflows.memory_conflicts.core.table import DecisionsTable
 from strandly_workflows.runs import MemoryRunStore
 
 FIRE = datetime(2026, 12, 24, 8, tzinfo=UTC)
@@ -42,7 +43,7 @@ class CodeLike:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     backfilled = datetime(2026, 12, 18, tzinfo=UTC)
-    seen: dict[str, Any] = {"records": [_rec(i, backfilled) for i in "abc"], "store": ledger.MemoryStore(), "now": FIRE,
+    seen: dict[str, Any] = {"records": [_rec(i, backfilled) for i in "abc"], "table": DecisionsTable(FakeTable(), "harness-sdk"), "now": FIRE,
                             "gh": FakeGitHub()}
 
     def scan(text: str) -> dict[str, Any]:
@@ -59,15 +60,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["arbiter_scope"] = scope
         return CodeLike()
 
-    def github(token: str) -> ledger.GitHub:
+    def github(token: str) -> decisions_pr.GitHub:
         seen["token"] = token
         import httpx
-        return ledger.GitHub(token, client=httpx.Client(transport=httpx.MockTransport(seen["gh"].handler)))
+        return decisions_pr.GitHub(token, client=httpx.Client(transport=httpx.MockTransport(seen["gh"].handler)))
 
-    monkeypatch.setitem(mt.TARGETS, "harness-sdk", ledger.Target(repo="up/repo", path="d/x.yaml", fork="bot/repo", branch="b"))
+    monkeypatch.setitem(mt.TARGETS, "harness-sdk", decisions_pr.Target(repo="up/repo", path="d/x.yaml", fork="bot/repo", branch="b"))
     monkeypatch.setattr(mt, "DEPS", mt.Deps(
         secret=lambda key: {mt.GITHUB_TOKEN_KEY: "tok"}.get(key, ""), list_records=lambda ctx, scope: seen["records"],
-        models=models, arbiter=arbiter, store=lambda ctx, scope: seen["store"], github=github,
+        models=models, arbiter=arbiter, table=lambda ctx, scope: seen["table"], github=github,
         now=lambda: seen["now"],  # the runs' clock, not the wall clock
     ))
     return seen
@@ -84,7 +85,7 @@ def test_triage_records_every_conflict_and_opens_no_pr(world: dict[str, Any]) ->
     assert record.status == runs.SUCCEEDED, record.error
     assert (record.summary["conflicts"], record.summary["auto"], record.summary["needs_human"]) == (2, 1, 1)
     assert record.summary["arbiter"] == "code" and world["arbiter_scope"] == mt.SCOPES["harness-sdk"]
-    assert world["store"].known() == {("a", "b"), ("b", "c")} and [e.r1.id for e in world["store"].pending()] == ["b"]
+    assert world["table"].known() == {("a", "b"), ("b", "c")} and [e.r1.id for e in world["table"].pending()] == ["b"]
     assert world["gh"].log == []
 
 
@@ -102,7 +103,7 @@ def test_the_next_window_only_triages_records_changed_since_and_skips_known_pair
 def test_a_triage_run_past_its_deadline_stops_before_judging(world: dict[str, Any]) -> None:
     world["now"] = FIRE + timedelta(hours=5)  # max_duration is 4 h
     record = _run(MemoryRunStore(), "memory-triage", FIRE)
-    assert record.status == runs.FAILED and "deadline after scan" in (record.error or "") and world["store"].known() == set()
+    assert record.status == runs.FAILED and "deadline after scan" in (record.error or "") and world["table"].known() == set()
 
 
 def test_the_monthly_pr_asks_people_the_pending_conflicts_once(world: dict[str, Any]) -> None:
@@ -111,8 +112,8 @@ def test_the_monthly_pr_asks_people_the_pending_conflicts_once(world: dict[str, 
     first = _run(store, "memory-decisions-pr", FIRE + timedelta(days=8))
     assert first.status == runs.SUCCEEDED, first.error
     assert first.summary["published"]["asked"] == 1 and world["token"] == "tok"
-    assert [q.records[0] for q in ledger.load(world["gh"].file())] == ["b"]  # the auto conflict never appears
-    assert world["store"].pending() == []
+    assert [q.records[0] for q in decisions_pr.load(world["gh"].file())] == ["b"]  # the auto conflict never appears
+    assert world["table"].pending() == []
     again = _run(store, "memory-decisions-pr", FIRE + timedelta(days=9))
     assert again.summary == {"pending": 0, "published": None}
 

@@ -54,7 +54,10 @@ class Evidence(BaseModel):
 
 class CodeVerdict(BaseModel):
     follows: Literal["R1", "R2", "both_scoped", "neither", "not_in_code"] = Field(
-        description="Which record the current code follows; not_in_code if the code does not settle it")
+        description=(
+            "Which record the current code follows; not_in_code if the code does not settle it"
+        )
+    )
     evidence: list[Evidence]
     reason: str
 
@@ -64,10 +67,13 @@ class CodeVerdict(BaseModel):
 
 def _headers(token: str) -> dict[str, str]:
     return {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"} | (
-        {"Authorization": f"Bearer {token}"} if token else {})
+        {"Authorization": f"Bearer {token}"} if token else {}
+    )
 
 
-def download(repo: str, ref: str, dest: Path, token: str, *, client: httpx.Client | None = None) -> tuple[Path, str]:
+def download(
+    repo: str, ref: str, dest: Path, token: str, *, client: httpx.Client | None = None
+) -> tuple[Path, str]:
     """Extract ``repo`` at the commit ``ref`` points at under ``dest``: ``(root, sha)``."""
     c = client or httpx.Client(timeout=300, follow_redirects=True)
     resp = c.get(f"{GITHUB_API}/repos/{repo}/commits/{ref}", headers=_headers(token))
@@ -80,7 +86,9 @@ def download(repo: str, ref: str, dest: Path, token: str, *, client: httpx.Clien
         tar.extractall(dest, filter="data")  # refuses absolute paths, links out of dest, devices
     roots = [p for p in dest.iterdir() if p.is_dir()]
     if len(roots) != 1:
-        raise RuntimeError(f"expected one top-level directory in the {repo} tarball, found {len(roots)}")
+        raise RuntimeError(
+            f"expected one top-level directory in the {repo} tarball, found {len(roots)}"
+        )
     return roots[0], sha
 
 
@@ -93,7 +101,11 @@ class Snapshot:
         root = root.resolve()
         for p in sorted(root.rglob("*")):
             rel = p.relative_to(root)
-            if p.is_file() and not SKIP_DIRS.intersection(rel.parts) and p.stat().st_size <= MAX_FILE_BYTES:
+            if (
+                p.is_file()
+                and not SKIP_DIRS.intersection(rel.parts)
+                and p.stat().st_size <= MAX_FILE_BYTES
+            ):
                 raw = p.read_bytes()
                 if b"\0" not in raw[:4096]:
                     self.files[rel.as_posix()] = raw.decode("utf-8", errors="replace")
@@ -104,10 +116,13 @@ class Snapshot:
             rx = re.compile(pattern)
         except re.error as e:
             return f"invalid regex: {e}"
-        hits = [f"{path}:{n}:{line[:200]}"
-                for path, text in self.files.items()
-                if not glob or fnmatch.fnmatch(path, glob) or fnmatch.fnmatch(Path(path).name, glob)
-                for n, line in enumerate(text.splitlines(), 1) if rx.search(line)]
+        hits = [
+            f"{path}:{n}:{line[:200]}"
+            for path, text in self.files.items()
+            if not glob or fnmatch.fnmatch(path, glob) or fnmatch.fnmatch(Path(path).name, glob)
+            for n, line in enumerate(text.splitlines(), 1)
+            if rx.search(line)
+        ]
         more = f"\n... {len(hits) - MAX_GREP_LINES} more" if len(hits) > MAX_GREP_LINES else ""
         return "\n".join(hits[:MAX_GREP_LINES]) + more if hits else "no matches"
 
@@ -171,7 +186,9 @@ class Pass:
 
     def supported(self) -> bool:
         """``follows`` names one record and a verified quote supports it."""
-        return self.follows in ("R1", "R2") and any(e["verified"] and e["supports"] == self.follows for e in self.evidence)
+        return self.follows in ("R1", "R2") and any(
+            e["verified"] and e["supports"] == self.follows for e in self.evidence
+        )
 
 
 class CodeArbiter:
@@ -184,13 +201,27 @@ class CodeArbiter:
         agent = new_agent(model, PROMPT.format(domain=self.scope.domain), self.snapshot.tools())
         text = f"{pair_text(a, b, self.scope.fields)}\n\nThe conflict: {why}"
         v: CodeVerdict = agent(text, structured_output_model=CodeVerdict).structured_output
-        return Pass(v.follows, v.reason,
-                    [e.model_dump() | {"verified": self.snapshot.has_quote(e.path, e.quote)} for e in v.evidence])
+        return Pass(
+            v.follows,
+            v.reason,
+            [
+                e.model_dump() | {"verified": self.snapshot.has_quote(e.path, e.quote)}
+                for e in v.evidence
+            ],
+        )
 
     def arbitrate(self, a: Record, b: Record, why: str) -> Ruling:
         first, second = (self.read_code(m, a, b, why) for m in self.models)
-        details = {"ref": self.snapshot.ref, "passes": [
-            {"follows": p.follows, "reason": p.reason, "evidence": [e for e in p.evidence if e["verified"]][:5]}
-            for p in (first, second)]}
+        details = {
+            "ref": self.snapshot.ref,
+            "passes": [
+                {
+                    "follows": p.follows,
+                    "reason": p.reason,
+                    "evidence": [e for e in p.evidence if e["verified"]][:5],
+                }
+                for p in (first, second)
+            ],
+        }
         agree = first.supported() and second.supported() and first.follows == second.follows
         return Ruling({"R1": "r1", "R2": "r2"}[first.follows] if agree else None, details)  # type: ignore[arg-type]
