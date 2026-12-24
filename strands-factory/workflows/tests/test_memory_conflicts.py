@@ -105,11 +105,8 @@ def test_scan_maps_labels_dedupes_across_passes_and_drops_bad_labels() -> None:
     assert [line.split(": rule ")[1] for line in bodies[0].splitlines()[2:]] == ["b", "c", "a"]  # pass 1 by sort_key
 
 
-def test_scan_skips_a_group_of_one_and_refuses_a_group_over_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_scan_skips_a_group_of_one() -> None:
     assert pipeline.scan("m", [rec("a")], models().fast, SCOPE) == []
-    monkeypatch.setattr(pipeline, "SCAN_TOKEN_BUDGET", 5)
-    with pytest.raises(ValueError, match="finer key"):
-        pipeline.scan("m", [rec("a"), rec("b")], models().fast, SCOPE)
 
 
 # --- judge -----------------------------------------------------------------------------------

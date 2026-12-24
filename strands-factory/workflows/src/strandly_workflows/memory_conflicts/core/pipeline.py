@@ -168,8 +168,6 @@ def new_agent(model: Any, system_prompt: str, tools: list[Any] | None = None) ->
 
 # --- 1. scan ---------------------------------------------------------------------------------
 
-#: Roughly 4 characters a token. The largest review-memory group is ~53k tokens.
-SCAN_TOKEN_BUDGET = 150_000
 SCAN_PASSES = 2
 SCAN_TEXT_CHARS = 600
 
@@ -218,9 +216,6 @@ def scan(group: str, records: list[Record], model: Any, scope: Scope) -> list[Ca
     ``scope.sort_key``, later ones shuffled with a seed, so reruns read the same orders)."""
     if len(records) < 2:
         return []
-    size = sum(len(r.scan_line(0, scope.scan_fields)) for r in records) // 4
-    if size > SCAN_TOKEN_BUDGET:
-        raise ValueError(f"group {group!r} is ~{size} tokens, over the scan budget: group {scope.name} by a finer key")
     orders = [sorted(records, key=lambda r: (r.meta(scope.sort_key), r.id))]
     for i in range(1, SCAN_PASSES):
         shuffled = list(records)
