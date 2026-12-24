@@ -102,10 +102,9 @@ class Question(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    # Field order is the reading order in the PR: the conflict and both rules first, the answer last,
+    # so the suggestions (shown under the ``decision`` line) come after everything they choose between.
     id: str
-    decision: Decision | None = None
-    #: The dates it was put to people (each monthly PR it appeared in).
-    asked: list[str] = Field(default_factory=list)
     module: str = ""
     conflict: str
     #: The case where the two rules collide.
@@ -116,6 +115,10 @@ class Question(BaseModel):
     code: str = ""
     #: The two memory record ids, R1's then R2's.
     records: list[str]
+    #: The dates it was put to people (each monthly PR it appeared in). Next to ``decision`` on
+    #: purpose: asking again changes this line, which puts ``decision`` in the PR's diff.
+    asked: list[str] = Field(default_factory=list)
+    decision: Decision | None = None
 
     @classmethod
     def of(cls, e: Entry) -> Question:

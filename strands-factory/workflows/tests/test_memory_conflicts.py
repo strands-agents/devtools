@@ -293,8 +293,11 @@ def question(a: str, b: str, **update: Any) -> ledger.Question:
 def test_a_question_carries_only_what_a_person_needs_to_choose() -> None:
     e = entry("a", "b").model_copy(update={"arbitration": {"by": "code", "passes": [{"follows": "R1"}, {"follows": "not_in_code"}]}})
     q = ledger.Question.of(e)
-    assert q.model_dump() == {"id": e.id, "decision": None, "asked": [], "module": "m", "conflict": "a vs b", "case": "case",
-                              "r1": "rule a", "r2": "rule b", "code": "agent 1: R1; agent 2: not_in_code", "records": ["a", "b"]}
+    assert list(q.model_dump().items()) == [  # in reading order: the answer last, after what it chooses between
+        ("id", e.id), ("module", "m"), ("conflict", "a vs b"), ("case", "case"), ("r1", "rule a"), ("r2", "rule b"),
+        ("code", "agent 1: R1; agent 2: not_in_code"), ("records", ["a", "b"]), ("asked", []), ("decision", None)]
+    lines = ledger.dump([q]).splitlines()
+    assert lines[-2:] == ["  asked: []", "  decision: null"]
 
 
 def test_the_file_round_trips_and_its_answered_entries_are_the_human_calls() -> None:
