@@ -120,12 +120,6 @@ def test_a_dry_run_reports_what_it_would_retire_and_deletes_nothing() -> None:
     decisions = [decided("a", "b", "keep_r1"), decided("c", "d", "keep_r1"), decided("w", "x", "keep_r1")]
     out = reconcile.reconcile(memory, "mem", decisions)
     assert memory.deleted == []
-    assert out["live"] is False and out["retire"] == 1  # b
-    assert out["skipped"] == {"gone": 1, "changed": 1, "over_cap": 0}  # x gone, d reworded
+    assert out["retire"] == 1  # b
+    assert out["skipped"] == {"gone": 1, "changed": 1}  # x gone, d reworded
 
-
-def test_a_live_run_deletes_at_most_the_cap() -> None:
-    memory = FakeMemory({f"l{i}": f"rule l{i}" for i in range(3)})
-    decisions = [decided(f"w{i}", f"l{i}", "keep_r1") for i in range(3)]
-    out = reconcile.reconcile(memory, "mem", decisions, live=True, cap=2)
-    assert memory.deleted == ["l0", "l1"] and out["skipped"]["over_cap"] == 1

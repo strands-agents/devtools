@@ -151,5 +151,5 @@ def test_a_human_call_is_learned_a_relearned_rule_is_not_asked_again_and_reconci
 
     plan = _run(store, "memory-reconcile", FIRE + timedelta(days=1, hours=1))
     assert plan.status == runs.SUCCEEDED, plan.error
-    assert plan.summary["live"] is False and world["memory"].deleted == []
+    assert world["memory"].deleted == []
     assert [r["record"]["id"] for r in plan.summary["records"] if r["outcome"] == "retire"] == ["b"]

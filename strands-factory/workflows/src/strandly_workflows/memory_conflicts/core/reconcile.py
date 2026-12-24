@@ -5,8 +5,7 @@ decisions file (:func:`decided`). ``keep_both`` retires nothing. A record
 that any decision keeps is never retired, and a record is retired only while it still says what
 it said when triaged (the table holds that copy, which is also what restores it).
 
-``live=False`` (the default, and the only mode deployed for now) deletes nothing: it reports
-what it would retire.
+This is a dry run: it deletes nothing, it reports what it would retire.
 """
 
 from __future__ import annotations
@@ -16,9 +15,6 @@ from typing import Any
 
 from strandly_workflows.memory_conflicts.core.decisions_pr import Question
 from strandly_workflows.memory_conflicts.core.table import AUTO, Decision, Entry, RecordRef
-
-#: At most this many records are retired in one run.
-MAX_PER_RUN = 25
 
 
 @dataclass(frozen=True)
@@ -47,7 +43,7 @@ class Retirement:
     record: RecordRef
     #: The decided conflict it lost.
     conflict: str
-    #: ``retire``, or why it was skipped: ``gone``, ``changed``, ``over_cap``.
+    #: ``retire``, or why it was skipped: ``gone``, ``changed``.
     outcome: str = "retire"
 
 
@@ -76,37 +72,17 @@ def _current_text(client: Any, memory_id: str, record_id: str) -> str | None:
     return str((resp["memoryRecord"].get("content") or {}).get("text") or "").strip()
 
 
-def reconcile(
-    client: Any,
-    memory_id: str,
-    decided: list[Decided],
-    *,
-    live: bool = False,
-    cap: int = MAX_PER_RUN,
-) -> dict[str, Any]:
-    """Check each planned retirement against the memory and, when ``live``, delete it."""
+def reconcile(client: Any, memory_id: str, decided: list[Decided]) -> dict[str, Any]:
+    """Check each planned retirement against the memory and report it. Deletes nothing."""
     checked = []
     for r in plan(decided):
         text = _current_text(client, memory_id, r.record.id)
         outcome = "gone" if text is None else "changed" if text != r.record.text else "retire"
-        if outcome == "retire" and sum(c.outcome == "retire" for c in checked) >= cap:
-            outcome = "over_cap"
         checked.append(Retirement(r.record, r.conflict, outcome))
-    retire = [c for c in checked if c.outcome == "retire"]
-    failed: list[Any] = []
-    if live and retire:
-        resp = client.batch_delete_memory_records(
-            memoryId=memory_id, records=[{"memoryRecordId": c.record.id} for c in retire]
-        )
-        failed = resp.get("failedRecords") or []
     return {
-        "live": live,
         "decided": len(decided),
-        "retire": len(retire),
-        "failed": failed,
-        "skipped": {
-            o: sum(c.outcome == o for c in checked) for o in ("gone", "changed", "over_cap")
-        },
+        "retire": sum(c.outcome == "retire" for c in checked),
+        "skipped": {o: sum(c.outcome == o for c in checked) for o in ("gone", "changed")},
         "records": [
             asdict(c) | {"record": {"id": c.record.id, "text": c.record.text[:200]}}
             for c in checked

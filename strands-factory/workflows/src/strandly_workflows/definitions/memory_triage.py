@@ -257,4 +257,4 @@ def memory_reconcile(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     it would retire, and the role has no permission to delete."""
     deps, scope = DEPS, scope_for(params.repo_config)
     decided = reconcile.decided(deps.table(ctx, scope).entries(), _human_calls(deps, scope))
-    return reconcile.reconcile(deps.memory(ctx), ctx.env(MEMORY_ID_ENV), decided, live=False)
+    return reconcile.reconcile(deps.memory(ctx), ctx.env(MEMORY_ID_ENV), decided)
