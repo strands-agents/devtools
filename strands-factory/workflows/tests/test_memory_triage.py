@@ -11,8 +11,10 @@ import pytest
 from strandly_workflows import executor, runs
 from strandly_workflows.definitions import memory_triage as mt
 from strandly_workflows.executor import Invocation, PreparedRun
-from strandly_workflows.memory_conflicts import arbiter, decisions, github, judge, triage
-from strandly_workflows.memory_conflicts.records import Record
+from strandly_workflows.memory_conflicts.core import arbiter, decisions, github, judge, triage
+from strandly_workflows.memory_conflicts.core.records import Record
+from strandly_workflows.memory_conflicts.core.scope import Scope
+from strandly_workflows.memory_conflicts.pr_review import scopes as review_scopes
 from strandly_workflows.runs import MemoryRunStore
 
 FIRE = datetime(2026, 12, 24, 8, tzinfo=UTC)
@@ -64,6 +66,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
         secret=lambda key: seen["secrets"].get(key, ""),
         list_records=lambda ctx, scope: seen["records"],
         models=models, arbiter=make_arbiter, github=FakeGitHub,
+        now=lambda: seen.get("now", FIRE),  # the runs' clock, not the wall clock
     ))
     return seen
 
@@ -87,8 +90,8 @@ def test_first_run_triages_the_backfilled_store_and_opens_the_pr(world: dict[str
 
 def test_the_review_scope_is_arbitrated_by_its_code_and_a_codeless_scope_by_people(tmp_path: Path) -> None:
     review = mt.SCOPES["harness-sdk"]
-    assert review.code == mt.CodeSource(repo="strands-agents/harness-sdk", ref="main")
-    codeless = mt.Scope(namespaces=("/x/",), group_key="topic", domain="d", target=review.target)
+    assert isinstance(review, review_scopes.ReviewScope) and (review.code_repo, review.code_ref) == ("strands-agents/harness-sdk", "main")
+    codeless = Scope(namespaces=("/x/",), group_key="topic", domain="d", target=review.target)
     assert isinstance(mt._arbiter(None, codeless, tmp_path), arbiter.HumanArbiter)  # type: ignore[arg-type]
 
 
@@ -111,6 +114,12 @@ def test_without_the_decisions_token_the_run_fails_before_any_model_call(world: 
     record = _run(MemoryRunStore(), FIRE)
     assert record.status == runs.FAILED and mt.DECISIONS_TOKEN_KEY in record.error
     assert "models_built" not in world
+
+
+def test_a_run_past_its_deadline_stops_before_judging(world: dict[str, Any]) -> None:
+    world["now"] = FIRE + timedelta(hours=5)  # max_duration is 4 h
+    record = _run(MemoryRunStore(), FIRE)
+    assert record.status == runs.FAILED and "deadline after scan" in (record.error or "") and world["published"] == []
 
 
 def test_a_trial_run_returns_the_entries_and_opens_no_pr(world: dict[str, Any]) -> None:

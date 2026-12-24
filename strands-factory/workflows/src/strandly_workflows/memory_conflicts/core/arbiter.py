@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
-from strandly_workflows.memory_conflicts.records import Record
+from strandly_workflows.memory_conflicts.core.records import Record
 
 AUTO, HUMAN = "auto", "human"
 

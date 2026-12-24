@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from strandly_workflows.memory_conflicts.records import DEFAULT_VIEW, Record, View
+from strandly_workflows.memory_conflicts.core.records import DEFAULT_VIEW, Record, View
 
 VerdictName = Literal["conflict", "intended_exception", "compatible"]
 #: The Decider's answer is final at p(conflict) <= LO or >= HI; in between the strong model judges.

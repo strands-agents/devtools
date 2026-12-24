@@ -7,9 +7,10 @@ the single open PR in the decisions repo (opened only when there is something ne
 entries are applied by memory-reconcile; ``needs_human`` entries wait for a person to set
 ``decision`` and merge. Nothing here writes to the memory.
 
-A scope names its memory namespaces, grouping, what the models see (a ``View``) and its arbiter.
-The PR review memory's rules are about a codebase, so its arbiter reads the code (``CodeArbiter``);
-a scope with no code source sends every conflict to a person until it has a measured arbiter.
+The pipeline is ``memory_conflicts.core``; a scope (``core.scope.Scope``) names its namespaces,
+grouping and what the models see. The PR review memory's scopes (``memory_conflicts.pr_review``)
+are about a codebase, so their arbiter reads the code; any other scope sends every conflict to a
+person until it has a measured arbiter.
 
 The first window starts before the memory's full backfill (2026-12-18), so the first run triages
 the whole store.
@@ -29,9 +30,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from strandly_workflows.context import WorkflowContext
-from strandly_workflows.memory_conflicts import github, records, triage
-from strandly_workflows.memory_conflicts.arbiter import Arbiter, HumanArbiter
-from strandly_workflows.memory_conflicts.records import View
+from strandly_workflows.memory_conflicts.core import github, records, triage
+from strandly_workflows.memory_conflicts.core.arbiter import Arbiter, HumanArbiter
+from strandly_workflows.memory_conflicts.core.scope import Scope
+from strandly_workflows.memory_conflicts.pr_review import scopes as review_scopes
 from strandly_workflows.registry import Window, workflow
 
 INITIAL_START = datetime(2026, 12, 1, tzinfo=UTC)
@@ -49,42 +51,7 @@ READ_MODEL = "global.anthropic.claude-sonnet-5-6"
 STRONG_MODEL = "global.anthropic.claude-opus-5-5"
 
 RepoConfig = Literal["harness-sdk"]
-
-
-@dataclass(frozen=True)
-class CodeSource:
-    """The repository a scope's records are about; its current code decides conflicts."""
-
-    repo: str
-    ref: str = "main"
-
-
-@dataclass(frozen=True)
-class Scope:
-    namespaces: tuple[str, ...]
-    group_key: str
-    domain: str
-    target: github.Target
-    view: View = View()
-    #: None: no code decides this memory's conflicts, so every one goes to a person.
-    code: CodeSource | None = None
-
-
-SCOPES: dict[str, Scope] = {
-    "harness-sdk": Scope(
-        namespaces=("/review-knowledge/repo:strands-agents/harness-sdk/standards/",
-                    "/review-knowledge/repo:strands-agents/harness-sdk/preferences/"),
-        group_key="module",
-        domain=("Records are code-review rules a reviewer agent applies, learned from a repository's past PR "
-                "reviews. [RULE] = a standard, [PREFER] = advisory, [WAIVER] = tells reviewers NOT to flag "
-                "something. Each record shows its enforcement, source PRs and date."),
-        target=github.Target(repo="strands-agents/strandly-platform", path="review-memory/harness-sdk/decisions.yaml"),
-        # The configuration the pipeline was measured with.
-        view=View(keys=("trust_tier", "enforcement", "module", "sdk_language", "source_prs"),
-                  scan_keys=("enforcement", "review_area", "sdk_language"), sort_key="review_area"),
-        code=CodeSource(repo="strands-agents/harness-sdk"),
-    ),
-}
+SCOPES: dict[str, Scope] = dict(review_scopes.SCOPES)
 
 
 class Params(BaseModel):
@@ -105,6 +72,7 @@ class Deps:
     #: ``(ctx, scope, scratch dir) -> Arbiter``.
     arbiter: Callable[[WorkflowContext, Scope, Path], Arbiter]
     github: Callable[[str], github.GitHub]
+    now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
 def _secret(key: str) -> str:
@@ -135,7 +103,7 @@ def _bedrock(ctx: WorkflowContext, model_id: str) -> Any:
 def _models(ctx: WorkflowContext) -> triage.Models:
     from strands.decisions import SageMakerDecisionModel
 
-    from strandly_workflows.memory_conflicts import judge, scan
+    from strandly_workflows.memory_conflicts.core import judge, scan
 
     reader, strong = _bedrock(ctx, READ_MODEL), _bedrock(ctx, STRONG_MODEL)
     dm = SageMakerDecisionModel(ctx.env(DECIDER_ENDPOINT_ENV), region_name=ctx.env(DECIDER_REGION_ENV))
@@ -144,15 +112,12 @@ def _models(ctx: WorkflowContext) -> triage.Models:
 
 
 def _arbiter(ctx: WorkflowContext, scope: Scope, scratch: Path) -> Arbiter:
-    if scope.code is None:
+    if not isinstance(scope, review_scopes.ReviewScope):
         return HumanArbiter()
-    from strandly_workflows.memory_conflicts import evidence, repo
+    from strandly_workflows.memory_conflicts.pr_review import evidence
 
-    token = _secret(CODE_TOKEN_KEY)
-    sha = repo.resolve_ref(scope.code.repo, scope.code.ref, token)
-    snapshot = evidence.Snapshot(repo.download(scope.code.repo, sha, scratch, token), ref=f"{scope.code.repo}@{sha}")
     passes = (evidence.agent_evidence(_bedrock(ctx, READ_MODEL)), evidence.agent_evidence(_bedrock(ctx, STRONG_MODEL)))
-    return evidence.CodeArbiter(snapshot, passes, domain=scope.domain, view=scope.view)
+    return review_scopes.code_arbiter(scope, scratch, token=_secret(CODE_TOKEN_KEY), passes=passes)
 
 
 DEPS = Deps(secret=_secret, list_records=_list_records, models=_models, arbiter=_arbiter, github=github.GitHub)
@@ -177,7 +142,7 @@ def memory_triage(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     known = github.known_ids(gh, scope.target, scope=params.repo_config) if gh else set()
 
     def check_deadline(stage: str) -> None:
-        if datetime.now(UTC) > ctx.deadline:
+        if deps.now() > ctx.deadline:
             raise TimeoutError(f"past the run's deadline after {stage}")
 
     recs = deps.list_records(ctx, scope)

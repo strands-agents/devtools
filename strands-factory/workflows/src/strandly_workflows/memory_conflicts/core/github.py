@@ -12,8 +12,8 @@ from dataclasses import dataclass
 
 import httpx
 
-from strandly_workflows.memory_conflicts import decisions
-from strandly_workflows.memory_conflicts.decisions import DecisionsFile, Entry
+from strandly_workflows.memory_conflicts.core import decisions
+from strandly_workflows.memory_conflicts.core.decisions import DecisionsFile, Entry
 
 API = "https://api.github.com"
 
@@ -97,7 +97,8 @@ def known_ids(gh: GitHub, t: Target, *, scope: str) -> set[str]:
     return ids
 
 
-def pr_body(f: DecisionsFile, path: str) -> str:
+def pr_body(f: DecisionsFile, path: str, base_ids: frozenset[str] | set[str] = frozenset()) -> str:
+    """``base_ids``: the entries already merged (the dismissals this PR adds are counted, not listed)."""
     pending = [e for e in f.entries if e.status == decisions.NEEDS_HUMAN and e.decision is None]
     auto = [e for e in f.entries if e.status == decisions.AUTO and e.applied is None]
     lines = [f"Memory conflicts for `{f.scope}`, from the memory-triage workflow.", ""]
@@ -109,7 +110,14 @@ def pr_body(f: DecisionsFile, path: str) -> str:
         lines += [f"**{len(auto)} settled automatically** (memory-reconcile applies them):", ""]
         lines += [f"- `{e.id}` ({e.group or 'general'}, by {e.arbitration.get('by', '?')}): {e.decision}: {e.conflict}"
                   for e in auto]
-    return "\n".join(lines)
+        lines.append("")
+    dismissed = sum(e.status == decisions.DISMISSED for e in f.entries if e.id not in base_ids)
+    if dismissed:
+        lines.append(f"{dismissed} more pair(s) were judged not to conflict (status `dismissed`), recorded so the "
+                     "pipeline can learn from them. Nothing to do unless one is wrong: then set its `decision:`.")
+    if not pending:
+        lines += ["", "Nothing needs you: merge to record these."]
+    return "\n".join(lines).rstrip()
 
 
 def publish(gh: GitHub, t: Target, new: list[Entry], *, scope: str, run_id: str) -> Published | None:
@@ -123,8 +131,8 @@ def publish(gh: GitHub, t: Target, new: list[Entry], *, scope: str, run_id: str)
     added = f.add(new)
     if not added:
         return None
-    gh.write_file(t, decisions.dump(f), sha, f"memory-triage: {len(added)} new conflict(s) (run {run_id})")
-    body = pr_body(f, t.path)
+    gh.write_file(t, decisions.dump(f), sha, f"memory-triage: {len(added)} new judged pair(s) (run {run_id})")
+    body = pr_body(f, t.path, decisions.load(gh.read_file(t, t.base)[0], scope=scope).ids())
     if created:
         pr = gh.create_pr(t, f"Memory conflicts: {scope}", body)
     else:

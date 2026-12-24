@@ -1,4 +1,9 @@
-"""One triage pass: scan the groups that changed, judge the new pairs, arbitrate the conflicts."""
+"""One triage pass: scan the groups that changed, judge the new pairs, arbitrate the conflicts.
+
+Every judged pair is recorded, conflicts or not, so the decisions file is the pipeline's labelled
+history. One failed model call never fails the run: it is retried once, then the pair goes to a
+person (a deterministic failure would otherwise wedge the window).
+"""
 
 from __future__ import annotations
 
@@ -9,10 +14,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from strandly_workflows.memory_conflicts import decisions, judge, scan
-from strandly_workflows.memory_conflicts.arbiter import AUTO, Arbiter
-from strandly_workflows.memory_conflicts.decisions import Entry, RecordRef
-from strandly_workflows.memory_conflicts.records import DEFAULT_VIEW, Record, View, group_by
+from strandly_workflows.memory_conflicts.core import decisions, judge, scan
+from strandly_workflows.memory_conflicts.core.arbiter import AUTO, HUMAN, Arbiter, Arbitration
+from strandly_workflows.memory_conflicts.core.decisions import Entry, RecordRef
+from strandly_workflows.memory_conflicts.core.records import DEFAULT_VIEW, Record, View, group_by
 
 
 @dataclass(frozen=True)
@@ -45,6 +50,17 @@ class Result:
 def _ref(r: Record) -> RecordRef:
     return RecordRef(id=r.id, text=r.text, source_time=r.source_time.isoformat() if r.source_time else "",
                      metadata={k: v for k, v in r.metadata.items() if not k.startswith("x-amz-")})
+
+
+def _retry(fn: Callable[[], Any], attempts: int = 2) -> tuple[Any, str | None]:
+    """``(value, None)``, or ``(None, error)`` after ``attempts`` failures."""
+    err = ""
+    for _ in range(attempts):
+        try:
+            return fn(), None
+        except Exception as e:  # noqa: BLE001 - see the module docstring
+            err = f"{type(e).__name__}: {str(e)[:300]}"
+    return None, err
 
 
 def run(
@@ -81,34 +97,52 @@ def run(
     stats.update(proposed=len(found), candidates=len(candidates))
     check_deadline("scan")
 
+    def judge_one(c: scan.Candidate) -> judge.Judgement:
+        j, err = _retry(lambda: judge.judge_pair(by_id[c.a], by_id[c.b], domain=settings.domain, read=models.read,
+                                                 decide=models.decide, strong=models.strong, view=settings.view))
+        return j or judge.Judgement(verdict="conflict", judged_by="error", p_conflict=-1.0, case=err or "")
+
     with cf.ThreadPoolExecutor(settings.workers) as pool:
-        judged = list(pool.map(lambda c: judge.judge_pair(by_id[c.a], by_id[c.b], domain=settings.domain, read=models.read,
-                                                          decide=models.decide, strong=models.strong, view=settings.view),
-                               candidates))
-    conflicts = [(c, j) for c, j in zip(candidates, judged, strict=True) if j.verdict == "conflict"]
-    stats["verdicts"] = dict(Counter(j.verdict for j in judged))
+        judged = list(pool.map(judge_one, candidates))
+    stats["verdicts"] = dict(Counter(j.verdict for j in judged if j.judged_by != "error"))
     stats["judged_by"] = dict(Counter(j.judged_by for j in judged))
     check_deadline("judge")
 
+    def arbitrate(c: scan.Candidate, j: judge.Judgement) -> Arbitration | None:
+        if j.verdict != "conflict":
+            return None
+        if j.judged_by == "error":  # unjudged: a person decides whether it is a conflict at all
+            return Arbitration(HUMAN, None, {"error": "judge failed"})
+        ruling, err = _retry(lambda: arbiter.arbitrate(by_id[c.a], by_id[c.b], c.why))
+        return ruling or Arbitration(HUMAN, None, {"error": err})
+
     with cf.ThreadPoolExecutor(settings.workers) as pool:
-        rulings = list(pool.map(lambda cj: arbiter.arbitrate(by_id[cj[0].a], by_id[cj[0].b], cj[0].why), conflicts))
+        rulings = list(pool.map(lambda cj: arbitrate(*cj), zip(candidates, judged, strict=True)))
 
     result = Result(stats=stats)
-    for (c, j), ruling in zip(conflicts, rulings, strict=True):
+    for c, j, ruling in zip(candidates, judged, rulings, strict=True):
         a, b = by_id[c.a], by_id[c.b]
+        if ruling is None:
+            status, proposed, arbitration = decisions.DISMISSED, "keep_both", {}
+        else:
+            status = decisions.AUTO if ruling.status == AUTO else decisions.NEEDS_HUMAN
+            proposed, arbitration = ruling.decision, {"by": arbiter.name, **ruling.details}
         result.entries.append(Entry(
             id=decisions.entry_id(a.id, b.id),
-            status=decisions.AUTO if ruling.status == AUTO else decisions.NEEDS_HUMAN,
-            decision=ruling.decision,
+            status=status,
+            decision=proposed,
+            proposed=proposed,
             group=c.group,
             conflict=c.why,
             r1=_ref(a),
             r2=_ref(b),
-            judged={"by": j.judged_by, "p_conflict": round(j.p_conflict, 3), "case": j.case},
-            arbitration={"by": arbiter.name, **ruling.details},
+            judged={"verdict": j.verdict, "by": j.judged_by, "p_conflict": round(j.p_conflict, 3), "case": j.case},
+            arbitration=arbitration,
             triaged={"run_id": run_id, "at": until.isoformat()},
         ))
-    stats["conflicts"] = len(result.entries)
+    stats["errors"] = sum(j.judged_by == "error" or bool(r and "error" in r.details) for j, r in zip(judged, rulings, strict=True))
+    stats["conflicts"] = sum(e.status != decisions.DISMISSED for e in result.entries)
+    stats["dismissed"] = sum(e.status == decisions.DISMISSED for e in result.entries)
     stats["auto"] = sum(e.status == decisions.AUTO for e in result.entries)
     stats["needs_human"] = sum(e.status == decisions.NEEDS_HUMAN for e in result.entries)
     return result

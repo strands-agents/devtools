@@ -20,8 +20,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from strandly_workflows.memory_conflicts.arbiter import AUTO, HUMAN, Arbitration
-from strandly_workflows.memory_conflicts.records import DEFAULT_VIEW, Record, View
+from strandly_workflows.memory_conflicts.core.arbiter import AUTO, HUMAN, Arbitration
+from strandly_workflows.memory_conflicts.core.records import DEFAULT_VIEW, Record, View
 
 Follows = Literal["R1", "R2", "both_scoped", "neither", "not_in_code"]
 SKIP_DIRS = {".git", "node_modules", "build", "dist", "target", ".venv", "__pycache__"}
@@ -155,10 +155,13 @@ def find(
     a: Record, b: Record, why: str, *, domain: str, snapshot: Snapshot, run: EvidenceFn, view: View = DEFAULT_VIEW
 ) -> CodeFinding:
     text = f"{view.render(1, a)}\n{view.render(2, b)}\n\nThe conflict: {why}"
-    try:
-        v = run(EVIDENCE_PROMPT.format(domain=domain), text, snapshot)
-    except Exception as e:  # noqa: BLE001 - one failed pass routes the pair to a person, not the run to failure
-        return CodeFinding("error", f"{type(e).__name__}: {str(e)[:300]}", [])
+    for attempt in range(2):  # once more on a failure (e.g. a stalled stream), then give up on this pass
+        try:
+            v = run(EVIDENCE_PROMPT.format(domain=domain), text, snapshot)
+            break
+        except Exception as e:  # noqa: BLE001 - one failed pass routes the pair to a person, not the run to failure
+            if attempt:
+                return CodeFinding("error", f"{type(e).__name__}: {str(e)[:300]}", [])
     evidence = [e.model_dump() | {"verified": snapshot.has_quote(e.path, e.quote)} for e in v.evidence]
     return CodeFinding(v.follows, v.reason, evidence)
 

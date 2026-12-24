@@ -11,19 +11,23 @@ from typing import Any
 import httpx
 import pytest
 
-from strandly_workflows.memory_conflicts import (
+from strandly_workflows.memory_conflicts.core import (
     arbiter,
     decisions,
-    evidence,
     github,
     judge,
     records,
     scan,
     triage,
 )
-from strandly_workflows.memory_conflicts.decisions import Entry, RecordRef
-from strandly_workflows.memory_conflicts.evidence import CodeFinding, CodeVerdict, Snapshot
-from strandly_workflows.memory_conflicts.records import Record
+from strandly_workflows.memory_conflicts.core.decisions import Entry, RecordRef
+from strandly_workflows.memory_conflicts.core.records import Record
+from strandly_workflows.memory_conflicts.pr_review import evidence
+from strandly_workflows.memory_conflicts.pr_review.evidence import (
+    CodeFinding,
+    CodeVerdict,
+    Snapshot,
+)
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 T1 = datetime(2026, 12, 20, tzinfo=UTC)
@@ -155,11 +159,22 @@ def test_find_marks_quotes_and_turns_an_agent_failure_into_an_error_finding(snap
     f = evidence.find(rec("a"), rec("b"), "w", domain="d", snapshot=snap, run=lambda p, t, s: verdict)
     assert [e["verified"] for e in f.evidence] == [True, False] and f.supported()
 
+    calls: list[int] = []
+
     def boom(p: str, t: str, s: Snapshot) -> CodeVerdict:
+        calls.append(1)
         raise RuntimeError("throttled")
 
     err = evidence.find(rec("a"), rec("b"), "w", domain="d", snapshot=snap, run=boom)
-    assert err.follows == "error" and "throttled" in err.reason and not err.supported()
+    assert err.follows == "error" and "throttled" in err.reason and not err.supported() and len(calls) == 2
+
+    def flaky(p: str, t: str, s: Snapshot) -> CodeVerdict:
+        calls.append(1)
+        if len(calls) == 3:
+            raise TimeoutError("stalled stream")
+        return verdict
+
+    assert evidence.find(rec("a"), rec("b"), "w", domain="d", snapshot=snap, run=flaky).follows == "R1"  # retried once
 
 
 def _finding(follows: str, verified: bool = True, supports: str | None = None) -> CodeFinding:
@@ -213,10 +228,25 @@ def test_a_view_shows_the_memorys_metadata_or_a_scopes_chosen_keys() -> None:
 # --- decisions -----------------------------------------------------------------------------------
 
 
-def entry(a: str, b: str, status: str = decisions.NEEDS_HUMAN) -> Entry:
-    return Entry(id=decisions.entry_id(a, b), status=status, conflict=f"{a} vs {b}",
-                 r1=RecordRef(id=a, text=a), r2=RecordRef(id=b, text=b),
-                 decision="keep_r1" if status == decisions.AUTO else None)
+def entry(a: str, b: str, status: str = decisions.NEEDS_HUMAN, decision: str | None = "") -> Entry:
+    proposed = {decisions.AUTO: "keep_r1", decisions.DISMISSED: "keep_both"}.get(status)
+    return Entry(id=decisions.entry_id(a, b), status=status, conflict=f"{a} vs {b}",  # type: ignore[arg-type]
+                 r1=RecordRef(id=a, text=a), r2=RecordRef(id=b, text=b), proposed=proposed,  # type: ignore[arg-type]
+                 decision=proposed if decision == "" else decision)  # type: ignore[arg-type]
+
+
+def test_labels_are_the_answered_entries_with_who_answered() -> None:
+    f = decisions.DecisionsFile(scope="s", entries=[
+        entry("a", "b"),                                    # waiting for a person: no label yet
+        entry("a", "c", decision="keep_r2"),                # a person answered
+        entry("a", "d", decisions.AUTO),                    # auto, let stand
+        entry("a", "e", decisions.AUTO, decision="keep_r2"),  # auto, corrected
+        entry("a", "f", decisions.DISMISSED),               # dismissed, let stand
+        entry("a", "g", decisions.DISMISSED, decision="keep_r1"),  # dismissed, but it was a conflict
+    ])
+    got = [(lb.r2.id, lb.conflict, lb.keep, lb.by) for lb in decisions.labels(f)]
+    assert got == [("c", True, "r2", "human"), ("d", True, "r1", "pipeline"), ("e", True, "r2", "human"),
+                   ("f", False, None, "pipeline"), ("g", True, "r1", "human")]
 
 
 def test_entry_ids_ignore_order_and_add_skips_known_ids() -> None:
@@ -309,9 +339,14 @@ def test_known_ids_cover_the_base_and_the_open_branch() -> None:
     assert github.known_ids(gh_for(FakeRepo(base)), TARGET, scope="x") == {decisions.entry_id("a", "b")}
 
 
-def test_pr_body_lists_what_needs_a_person_and_what_the_code_settled() -> None:
-    body = github.pr_body(decisions.DecisionsFile(scope="x", entries=[entry("a", "b"), entry("c", "d", decisions.AUTO)]), "p.yaml")
+def test_pr_body_lists_what_needs_a_person_and_what_the_code_settled_and_counts_new_dismissals() -> None:
+    old, new = entry("e", "f", decisions.DISMISSED), entry("g", "h", decisions.DISMISSED)
+    f = decisions.DecisionsFile(scope="x", entries=[entry("a", "b"), entry("c", "d", decisions.AUTO), old, new])
+    body = github.pr_body(f, "p.yaml", {old.id})
     assert "**1 need you.** In `p.yaml`" in body and "**1 settled automatically**" in body and "keep_r1" in body
+    assert "1 more pair(s) were judged not to conflict" in body and "Nothing needs you" not in body
+    only = github.pr_body(decisions.DecisionsFile(scope="x", entries=[new]), "p.yaml")
+    assert "need you" not in only and "Nothing needs you: merge to record these." in only
 
 
 # --- triage --------------------------------------------------------------------------------------
@@ -338,7 +373,7 @@ def test_triage_scans_only_changed_groups_and_keeps_only_new_unknown_pairs(snap:
                      models=models, arbiter=code, settings=triage.Settings(domain="d", group_key="module", scan_passes=1),
                      run_id="run-1")
     assert scanned == ["Group: m1"]  # m2 had no changed record
-    assert [(e.r1.id, e.r2.id, e.status, e.decision) for e in out.entries] == [("a", "b", "auto", "keep_r2")]
+    assert [(e.r1.id, e.r2.id, e.status, e.decision, e.proposed) for e in out.entries] == [("a", "b", "auto", "keep_r2", "keep_r2")]
     e = out.entries[0]
     assert e.arbitration["by"] == "code" and e.arbitration["ref"] == "o/r@abc" and e.judged["by"] == "decider"
     assert e.triaged["run_id"] == "run-1" and e.r1.metadata == {"module": "m1"}
@@ -352,6 +387,40 @@ def test_without_a_measured_arbiter_every_conflict_goes_to_a_person(snap: Snapsh
     out = triage.run(rs, since=datetime(2026, 12, 10, tzinfo=UTC), until=T1, known=set(), models=models,
                      arbiter=arbiter.HumanArbiter(), settings=triage.Settings(domain="d", group_key="module"), run_id="r")
     assert [(e.status, e.decision, e.arbitration) for e in out.entries] == [("needs_human", None, {"by": "human"})]
+
+
+def test_every_judged_pair_is_recorded_and_a_failing_call_sends_its_pair_to_a_person() -> None:
+    rs = [rec("a", created=datetime(2026, 12, 15, tzinfo=UTC)), rec("b"), rec("c"), rec("d")]
+    pairs = {"b": "dismiss", "c": "judge fails", "d": "arbiter fails"}
+    calls: dict[str, int] = {}
+
+    def scan_fn(prompt: str, body: str) -> list[dict[str, Any]]:
+        ids = [line.split(": rule ", 1)[1] for line in body.splitlines() if ": rule " in line]
+        at = {i: f"R{n + 1}" for n, i in enumerate(ids)}
+        return [{"a": at["a"], "b": at[x], "kind": "tension", "why": pairs[x]} for x in pairs]
+
+    def read(prompt: str, text: str) -> judge.Reading:
+        if "rule c" in text:
+            calls["judge"] = calls.get("judge", 0) + 1
+            raise TimeoutError("stalled")
+        return _reading("compatible" if "rule b" in text else "conflict")
+
+    class Flaky:
+        name = "code"
+
+        def arbitrate(self, a: Record, b: Record, why: str) -> arbiter.Arbitration:
+            calls["arbiter"] = calls.get("arbiter", 0) + 1
+            raise TimeoutError("stalled")
+
+    models = triage.Models(scan=scan_fn, read=read, decide=lambda s, q: 0.5, strong=read)
+    out = triage.run(rs, since=datetime(2026, 12, 10, tzinfo=UTC), until=T1, known=set(), models=models,
+                     arbiter=Flaky(), settings=triage.Settings(domain="d", group_key="module", scan_passes=1), run_id="r")
+    by = {e.r2.id: e for e in out.entries}
+    assert (by["b"].status, by["b"].decision, by["b"].proposed, by["b"].judged["verdict"]) == ("dismissed", "keep_both", "keep_both", "compatible")
+    assert (by["c"].status, by["c"].judged["by"], by["c"].decision) == ("needs_human", "error", None) and "stalled" in by["c"].judged["case"]
+    assert (by["d"].status, by["d"].arbitration["by"]) == ("needs_human", "code") and "stalled" in by["d"].arbitration["error"]
+    assert calls == {"judge": 2, "arbiter": 2}  # each retried once
+    assert (out.stats["conflicts"], out.stats["dismissed"], out.stats["errors"]) == (2, 1, 2)
 
 
 def test_triage_with_no_changed_record_calls_no_model(snap: Snapshot) -> None:

@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from strandly_workflows.memory_conflicts.records import DEFAULT_VIEW, Record, View, parts
+from strandly_workflows.memory_conflicts.core.records import DEFAULT_VIEW, Record, View, parts
 
 Kind = Literal["contradiction", "missing_exception", "tension"]
 
