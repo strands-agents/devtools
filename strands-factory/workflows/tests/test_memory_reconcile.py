@@ -27,8 +27,8 @@ def ref(i: str, text: str = "") -> RecordRef:
     return RecordRef(id=i, text=text or f"rule {i}")
 
 
-def decided(a: str, b: str, decision: str) -> precedent.Precedent:
-    return precedent.Precedent(pair_id(a, b), ref(a), ref(b), decision)  # type: ignore[arg-type]
+def decided(a: str, b: str, decision: str) -> reconcile.Decided:
+    return reconcile.Decided(pair_id(a, b), ref(a), ref(b), decision)  # type: ignore[arg-type]
 
 
 def same_if(pairs: set[tuple[str, str]]) -> FakeModel:
@@ -50,15 +50,15 @@ class Fallback:
         return Ruling(None)
 
 
-# --- precedent -------------------------------------------------------------------------------
+# --- precedent: the human calls are not asked again -------------------------------------------------------------------------------
 
 
-def test_precedents_are_the_auto_decisions_and_the_answered_human_calls() -> None:
+def test_the_decided_conflicts_are_the_auto_ones_and_the_answered_human_calls() -> None:
     from test_memory_conflicts import entry
 
     auto, answered, unanswered = entry("a", "b", "r2"), entry("c", "d"), entry("e", "f")
     calls = [Question.of(answered, "2027-01-01").model_copy(update={"decision": "keep_r1"})]
-    out = precedent.precedents([auto, answered, unanswered], calls)
+    out = reconcile.decided([auto, answered, unanswered], calls)
     assert [(p.id, p.decision) for p in out] == [(auto.id, "keep_r2"), (answered.id, "keep_r1")]
 
 

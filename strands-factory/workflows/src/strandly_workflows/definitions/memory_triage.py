@@ -175,11 +175,17 @@ DEPS = Deps(
 )
 
 
-def _decided(deps: Deps, table: DecisionsTable, scope: Scope) -> list[precedent.Precedent]:
-    """Every decided conflict: auto ones from the table, human calls from the merged file."""
+def _answered(deps: Deps, table: DecisionsTable, scope: Scope) -> list[reconcile.Decided]:
+    """The conflicts a person answered in the merged file, with their full records."""
+    entries = [e for e in table.entries() if e.status == "needs_human"]
+    return reconcile.decided(entries, _human_calls(deps, scope))
+
+
+def _human_calls(deps: Deps, scope: Scope) -> list[decisions_pr.Question]:
+    """The answered questions of the merged decisions file."""
     t = target_for(scope.name)
     text, _ = deps.github(deps.github_token()).read_file(t.repo, t.path, t.base)
-    return precedent.precedents(table.entries(), decisions_pr.human_calls(text))
+    return decisions_pr.human_calls(text)
 
 
 @workflow(
@@ -214,7 +220,7 @@ def memory_triage(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
         scope=scope,
         models=models,
         arbiter=lambda: precedent.PrecedentArbiter(
-            _decided(deps, table, scope), deps.arbiter(ctx, scope), models.fast, scope
+            _answered(deps, table, scope), deps.arbiter(ctx, scope), models.fast, scope
         ),
         save=lambda c: table.put(Entry.of(c, run_id=ctx.run_id, at=ctx.window.end)),
         check_deadline=check_deadline,
@@ -250,5 +256,5 @@ def memory_reconcile(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     """Retire the losing record of each decided conflict. Dry run only for now: it reports what
     it would retire, and the role has no permission to delete."""
     deps, scope = DEPS, scope_for(params.repo_config)
-    decided = _decided(deps, deps.table(ctx, scope), scope)
+    decided = reconcile.decided(deps.table(ctx, scope).entries(), _human_calls(deps, scope))
     return reconcile.reconcile(deps.memory(ctx), ctx.env(MEMORY_ID_ENV), decided, live=False)

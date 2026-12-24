@@ -1,10 +1,11 @@
-"""Learning from decided conflicts, so a decided question is never asked again.
+"""Learning from the human calls in the decisions file, so a person is never asked twice.
 
-A decided conflict (by the code, or by a person in the decisions file) is a precedent. When the
-memory re-learns a rule, the new record is a new pair with the same other record, so triage
-would ask the same question again. :class:`PrecedentArbiter` answers it first: if a new pair
-shares one record with a decided pair and its other record restates the decided pair's other
-side, the new pair gets the same answer.
+When the memory re-learns a rule a person retired, the new record makes a new pair with the
+same other record, so triage would ask the same question again. :class:`PrecedentArbiter`
+answers it first, from the merged file's answers (joined to the table for the full records):
+if a new pair shares one record with an answered conflict and its other record restates that
+conflict's other rule, it gets the same answer.
+(Auto decisions need no memory: the code arbiter reads the same code and decides the same way.)
 
 Whether one record restates another is a Sonnet agent's call. Measured on 185 pairs from the
 review memory (113 rules stored twice, 72 different, 68 of them known conflicts), with one
@@ -15,13 +16,11 @@ differ, and unsure when they are the same.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel
 
-from strandly_workflows.memory_conflicts.core.decisions_pr import Question
 from strandly_workflows.memory_conflicts.core.pipeline import (
     Arbiter,
     Record,
@@ -30,7 +29,8 @@ from strandly_workflows.memory_conflicts.core.pipeline import (
     new_agent,
     pair_text,
 )
-from strandly_workflows.memory_conflicts.core.table import AUTO, Decision, Entry, RecordRef
+from strandly_workflows.memory_conflicts.core.reconcile import Decided
+from strandly_workflows.memory_conflicts.core.table import Decision, RecordRef
 
 PROMPT = (
     "You compare two records in a knowledge store. {domain}\n\n"
@@ -55,28 +55,9 @@ def restates(a: Record, b: Record, model: Any, scope: Scope) -> bool:
     return agent(text, structured_output_model=Restatement).structured_output.restates
 
 
-@dataclass(frozen=True)
-class Precedent:
-    """A decided conflict: its id, both records as they were, and the answer."""
-
-    id: str
-    r1: RecordRef
-    r2: RecordRef
-    decision: Decision
-
-
-def precedents(entries: list[Entry], human_calls: list[Question]) -> list[Precedent]:
-    """Every decided conflict: the auto ones, and the ones a person answered in the file."""
-    answered = {q.id: q.decision for q in human_calls}
-    out = []
-    for e in entries:
-        decision = e.decision if e.status == AUTO else answered.get(e.id)
-        if decision is not None:
-            out.append(Precedent(e.id, e.r1, e.r2, decision))
-    return out
-
-
 def _record(ref: RecordRef) -> Record:
+    """A rule of a decided conflict as triaged (with its metadata, which the match was measured
+    with: text alone took a known conflict for a restatement)."""
     source = datetime.fromisoformat(ref.source_time) if ref.source_time else None
     return Record(ref.id, ref.text, ref.namespace, ref.metadata, source)
 
@@ -85,19 +66,19 @@ class PrecedentArbiter:
     """Answers a conflict the way a decided one was answered, when it is the same conflict;
     otherwise asks ``fallback``."""
 
-    def __init__(self, decided: list[Precedent], fallback: Arbiter, model: Any, scope: Scope):
-        self.decided, self.fallback, self.model, self.scope = decided, fallback, model, scope
+    def __init__(self, human_calls: list[Decided], fallback: Arbiter, model: Any, scope: Scope):
+        self.calls, self.fallback, self.model, self.scope = human_calls, fallback, model, scope
         self.name = f"precedent+{fallback.name}"
 
     def arbitrate(self, a: Record, b: Record, why: str) -> Ruling:
-        for p in self.decided:
-            sides = {p.r1.id: ("r1", p.r2), p.r2.id: ("r2", p.r1)}
+        for d in self.calls:
+            sides = {d.r1.id: ("r1", d.r2), d.r2.id: ("r2", d.r1)}
             for shared, other, other_pos in ((a, b, "r2"), (b, a, "r1")):
-                if shared.id not in sides or other.id in (p.r1.id, p.r2.id):
+                if shared.id not in sides or other.id in (d.r1.id, d.r2.id):
                     continue
                 shared_side, old_other = sides[shared.id]
                 if restates(_record(old_other), other, self.model, self.scope):
-                    return Ruling(_carry(p.decision, shared_side, other_pos), {"precedent": p.id})
+                    return Ruling(_carry(d.decision, shared_side, other_pos), {"precedent": d.id})
         return self.fallback.arbitrate(a, b, why)
 
 

@@ -1,7 +1,7 @@
 """Retire the losing record of each decided conflict from the memory.
 
-The decisions are the precedents (:func:`~.precedent.precedents`): auto ones from the table and
-the ones a person answered in the merged decisions file. ``keep_both`` retires nothing. A record
+The decisions are the auto ones from the table and the ones a person answered in the merged
+decisions file (:func:`decided`). ``keep_both`` retires nothing. A record
 that any decision keeps is never retired, and a record is retired only while it still says what
 it said when triaged (the table holds that copy, which is also what restores it).
 
@@ -14,11 +14,32 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from strandly_workflows.memory_conflicts.core.precedent import Precedent
-from strandly_workflows.memory_conflicts.core.table import RecordRef
+from strandly_workflows.memory_conflicts.core.decisions_pr import Question
+from strandly_workflows.memory_conflicts.core.table import AUTO, Decision, Entry, RecordRef
 
 #: At most this many records are retired in one run.
 MAX_PER_RUN = 25
+
+
+@dataclass(frozen=True)
+class Decided:
+    """A decided conflict: its id, both records as triaged, and the answer."""
+
+    id: str
+    r1: RecordRef
+    r2: RecordRef
+    decision: Decision
+
+
+def decided(entries: list[Entry], human_calls: list[Question]) -> list[Decided]:
+    """Every decided conflict: the auto ones, and the ones a person answered in the file."""
+    answered = {q.id: q.decision for q in human_calls}
+    out = []
+    for e in entries:
+        decision = e.decision if e.status == AUTO else answered.get(e.id)
+        if decision is not None:
+            out.append(Decided(e.id, e.r1, e.r2, decision))
+    return out
 
 
 @dataclass(frozen=True)
@@ -30,7 +51,7 @@ class Retirement:
     outcome: str = "retire"
 
 
-def plan(decided: list[Precedent]) -> list[Retirement]:
+def plan(decided: list[Decided]) -> list[Retirement]:
     """The losing record of each decision, once each, except those another decision keeps."""
     kept, losers = set(), {}
     for p in decided:
@@ -58,7 +79,7 @@ def _current_text(client: Any, memory_id: str, record_id: str) -> str | None:
 def reconcile(
     client: Any,
     memory_id: str,
-    decided: list[Precedent],
+    decided: list[Decided],
     *,
     live: bool = False,
     cap: int = MAX_PER_RUN,
