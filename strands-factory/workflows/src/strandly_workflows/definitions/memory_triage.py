@@ -150,11 +150,9 @@ def _arbiter(ctx: WorkflowContext, scope: Scope, scratch: Path) -> Arbiter:
         return HumanArbiter()
     from strandly_workflows.memory_conflicts.pr_review import code_arbiter
 
-    root, sha = code_arbiter.download(CODE[scope.name], "main", scratch, _secret(GITHUB_TOKEN_KEY))
-    snapshot = code_arbiter.Snapshot(root, ref=f"{CODE[scope.name]}@{sha}")
-    return code_arbiter.CodeArbiter(
-        snapshot, (_bedrock(ctx, FAST_MODEL), _bedrock(ctx, STRONG_MODEL)), scope
-    )
+    checkout = code_arbiter.download(CODE[scope.name], "main", scratch, _secret(GITHUB_TOKEN_KEY))
+    models = (_bedrock(ctx, FAST_MODEL), _bedrock(ctx, STRONG_MODEL))
+    return code_arbiter.CodeArbiter(checkout, models, scope)
 
 
 def _table(ctx: WorkflowContext, scope: Scope) -> DecisionsTable:

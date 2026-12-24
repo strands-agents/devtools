@@ -208,22 +208,28 @@ def test_a_run_with_no_changed_record_calls_no_model() -> None:
 
 
 @pytest.fixture
-def snap(tmp_path: Path) -> code_arbiter.Snapshot:
+def snap(tmp_path: Path) -> code_arbiter.Checkout:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.py").write_text("def f():\n    raise TypeError('unsupported')\n")
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules" / "x.js").write_text("raise TypeError('unsupported')\n")
     (tmp_path / "blob.bin").write_bytes(b"\0\1\2")
-    return code_arbiter.Snapshot(tmp_path, ref="o/r@abc")
+    return code_arbiter.Checkout(tmp_path, ref="o/r@abc")
 
 
-def test_snapshot_grep_read_and_quote_check(snap: code_arbiter.Snapshot) -> None:
-    assert set(snap.files) == {"src/a.py"}
+def test_checkout_grep_read_and_quote_check(snap: code_arbiter.Checkout) -> None:
     assert snap.grep("TypeError") == "src/a.py:2:    raise TypeError('unsupported')" and snap.grep("(").startswith("invalid regex")
     assert snap.grep("TypeError", "*.ts") == "no matches"
     assert snap.read("./src/a.py", 2, 2) == "2:     raise TypeError('unsupported')"
-    assert snap.has_quote("src/a.py", "raise   TypeError('unsupported')") and not snap.has_quote("src/a.py", "raise")
-    assert not snap.has_quote("src/b.py", "raise TypeError('unsupported')")
+    assert snap.quoted("src/a.py", "raise   TypeError('unsupported')") and not snap.quoted("src/a.py", "raise")
+    assert not snap.quoted("src/b.py", "raise TypeError('unsupported')")
+
+
+def test_checkout_tools_cannot_leave_the_checkout(snap: code_arbiter.Checkout, tmp_path: Path) -> None:
+    outside = tmp_path.parent / "secret.txt"
+    outside.write_text("TOKEN=abcdefgh\n")
+    for path in ("../secret.txt", str(outside), "/etc/hosts"):
+        assert snap.read(path).startswith("no such file") and not snap.quoted(path, "TOKEN=abcdefgh")
 
 
 def test_download_extracts_the_commit_ref_points_at(tmp_path: Path) -> None:
@@ -240,9 +246,9 @@ def test_download_extracts_the_commit_ref_points_at(tmp_path: Path) -> None:
         assert req.url.path == "/repos/o/r/tarball/abc123" and req.headers["Authorization"] == "Bearer tok"
         return httpx.Response(200, content=buf.getvalue())
 
-    root, sha = code_arbiter.download("o/r", "main", tmp_path / "x", "tok",
-                                      client=httpx.Client(transport=httpx.MockTransport(handler)))
-    assert sha == "abc123" and (root / "main.py").read_text() == "print(1)\n"
+    checkout = code_arbiter.download("o/r", "main", tmp_path / "x", "tok",
+                                     client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert checkout.ref == "o/r@abc123" and checkout.read("main.py") == "1: print(1)"
 
 
 def verdict(follows: str, quote: str = "raise TypeError('unsupported')") -> FakeModel:
@@ -259,7 +265,7 @@ def verdict(follows: str, quote: str = "raise TypeError('unsupported')") -> Fake
     (verdict("R1"), verdict("R1", quote="a line that is not in the file"), None),
 ])
 def test_the_code_arbiter_settles_only_when_both_agents_name_the_same_rule_with_a_real_quote(
-        snap: code_arbiter.Snapshot, first: FakeModel, second: FakeModel, keep: str | None) -> None:
+        snap: code_arbiter.Checkout, first: FakeModel, second: FakeModel, keep: str | None) -> None:
     ruling = code_arbiter.CodeArbiter(snap, (first, second), SCOPE).arbitrate(rec("a"), rec("b"), "why")
     assert ruling.keep == keep and ruling.details["ref"] == "o/r@abc" and len(ruling.details["passes"]) == 2
     assert "The conflict: why" in first.calls[0][1] and "DOMAIN" in first.calls[0][0]
