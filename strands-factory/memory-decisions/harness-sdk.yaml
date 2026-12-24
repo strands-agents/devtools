@@ -1,0 +1,3452 @@
+# Memory conflicts decided by people, from the memory-triage workflow (strands-factory/workflows).
+# Each entry is a pair of records that cannot both be followed, which the code did not settle.
+# To answer: in the monthly pull request, commit the "keep R1", "keep R2" or "keep both"
+# suggestion on the entry's `decision:` line, then merge. Unanswered entries are asked again.
+# memory-reconcile applies the answers. Do not edit ids.
+entries:
+- id: c-dc6e73620708a354
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: agent
+  conflict: When adding native structured output to a provider used by Agent.invoke, defaulting the provider to
+    "auto" (native first) per R131 pushes native output on by default, although R125 requires it to be opt-in with
+    the tool-based approach remaining the default.
+  r1:
+    id: mem-f9d9aace-d6f6-47a9-b10d-ef967fd6cc29
+    text: '[RULE] Make Agent.invoke''s use of model-native structured output opt-in, via an explicit mode option
+      on the agent or invoke call (e.g. structured_output_mode="native" | "tool"). Keep the tool-based approach
+      as the existing behavior. When: wiring native structured output into the agent invoke path. Why: preserves
+      backwards compatibility and keeps the devx explicit.'
+    source_time: '2026-05-28T09:10:33-04:00'
+    metadata:
+      source_prs: '2093'
+      trust_tier: senior
+      enforcement: blocking
+      review_tag: standard
+      review_area: design-api,maintainability
+      sdk_language: python
+      module: agent
+  r2:
+    id: mem-def21e8a-b30c-46fd-8644-755b99a38da0
+    text: '[PREFER] Default the model provider''s structured-output mode to "auto": try the native structured output
+      first, then fall back to the tool-based approach on failure. Still accept explicit True/False. When: adding
+      native structured output to a provider such as Bedrock. Why: users get the better native experience by default.'
+    source_time: '2026-05-28T09:10:33-04:00'
+    metadata:
+      source_prs: '2093'
+      trust_tier: senior
+      module: agent
+      enforcement: advisory
+      sdk_language: python
+      review_area: design-api,security-reliability
+      review_tag: standard
+  judged:
+    by: strong
+    p_conflict: 0.859
+    case: A PR adds native structured output support to the Bedrock provider and connects it to Agent.invoke. A
+      user then calls agent.invoke(..., structured_output_model=X) on a Bedrock-backed agent and does not set any
+      mode.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: neither
+      reason: 'Native structured output is an automatic fallback in the Bedrock and Anthropic providers, which matches
+        neither record.
+
+
+        - **Order:** the providers try forcing the structured output tool first, then native output, then auto tool
+        choice.
+
+        - **When it applies:** the event loop passes `structured_output_model` to the provider only on the forced
+        retry, or to providers flagged `_supports_structured_output`, per the check at line 967 of `event_loop.py`,
+        which I did not examine further. The normal path therefore stays tool-based.
+
+        - **Against R1:** native output is used without any opt-in when the model is known or learned to reject
+        forced tool choice. My searches found no `structured_output_mode` option on the agent, the invoke call or
+        a provider. The tool-based default that R1 asks for is kept, but the opt-in requirement is not.
+
+        - **Against R2:** there is no native-first "auto" mode with True/False overrides. The `"auto"` in the mechanism
+        list means auto tool choice and is the last resort, not R2''s mode.'
+      evidence:
+      - path: strands-py/src/strands/models/_native_output.py
+        quote: 'STRUCTURED_OUTPUT_MECHANISMS: tuple[StructuredOutputMechanism, ...] = ("forced", "native", "auto")'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/models/_native_output.py
+        quote: '    forces_tool = tool_choice is not None and ("any" in tool_choice or "tool" in tool_choice)'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/event_loop/event_loop.py
+        quote: '                    structured_output_context.structured_output_model if structured_output_context.forced_mode
+          else None'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/event_loop/event_loop.py
+        quote: '    structured_output_context.set_forced_mode({"tool": {"name": tool_spec["name"]}} if tool_spec
+          else None)'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '        if mechanism == "native":'
+        supports: neither
+        verified: true
+    - follows: R2
+      reason: 'Bedrock and Anthropic use native structured output automatically, and fall back to tool-based output
+        when the model rejects it. Nothing asks the user to turn it on: a search for `structured_output_mode` or
+        a similar native/tool option returned nothing. That breaks R1''s opt-in requirement and matches R2''s auto-with-fallback
+        default. The match with R2 isn''t exact. The order is forced tool (only when tool_choice forces a tool),
+        then native, then auto tool choice. No explicit True/False switch exists either; native is skipped only
+        when the model is known not to support it, the schema can''t be expressed, or botocore is too old.'
+      evidence:
+      - path: strands-py/src/strands/models/_native_output.py
+        quote: 'STRUCTURED_OUTPUT_MECHANISMS: tuple[StructuredOutputMechanism, ...] = ("forced", "native", "auto")'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/_native_output.py
+        quote: '    """List the mechanisms to try, strongest first.'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '        """Send a structured output request with the strongest mechanism the model accepts.'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/_native_output.py
+        quote: '            f"Native structured output rejected {output_model.__name__} ({message}); using auto
+          tool choice instead",'
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-9164f82dbb6008a8
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: team
+  conflict: When designing an LLM-backed decision answer, R1 requires returning probabilities and a confidence value,
+    while R28 says never to expose numeric scores or confidence in the interface.
+  r1:
+    id: mem-7ea820af-245a-4e33-9b54-76fdb4b473e3
+    text: '[RULE] Never ask an LLM to self-report decision confidence. When an LLM-backed DecisionModel answers:
+      derive probabilities from the answer token''s logprobs renormalised over the labels, with confidence as the
+      peak. Without logprobs, return one-hot probabilities and confidence=None. Why: self-reported LLM confidence
+      is poorly calibrated.'
+    source_time: '2026-09-28T16:56:10-04:00'
+    metadata:
+      source_prs: '4558'
+      trust_tier: senior
+      enforcement: blocking
+      module: team
+      review_area: correctness,design-api
+      review_tag: api-bar-raiser
+      sdk_language: python,typescript,rust
+  r2:
+    id: mem-91a3ba79-ad82-464c-b35b-2296d9e4b3f4
+    text: '[RULE] Decision answers are bool or an Enum member only; express ''none of these'' as an optional Choice
+      (X | None). Never expose numeric Score, confidence, or UNCERTAIN answers in the interface. When: designing
+      decision-model answer types. Why: these are meaningless for LLMs and force custom handling.'
+    source_time: '2026-10-01T14:24:04-04:00'
+    metadata:
+      source_prs: '4558'
+      enforcement: blocking
+      module: team
+      sdk_language: python,typescript,rust
+      review_area: design-api,correctness,maintainability
+      trust_tier: senior
+      review_tag: api-bar-raiser
+  judged:
+    by: decider
+    p_conflict: 0.926
+    case: A developer adds or changes an LLM-backed DecisionModel and defines the answer type it returns, in Python,
+      TypeScript or Rust. The provider may or may not expose token logprobs. The reviewer has to decide whether
+      the returned answer should carry probabilities and a confidence value.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: neither
+      reason: 'Neither record matches the current Python and TypeScript code.
+
+
+        **R1:** `LLMDecisionModel` does not derive probabilities from answer-token logprobs, and it returns no one-hot
+        fallback. Its metadata carries only latency, so probabilities and confidence are absent. The code I read
+        asks the LLM for an answer and an optional reason, not a confidence score. That meets R1''s "no self-report"
+        and "confidence=None" points, but not its probability requirements.
+
+
+        **R2:** The public interface does what R2 forbids:
+
+        - Answers can be `Uncertain` as well as a bool or choice. The LLM adapter adds an `''uncertain''` option
+        by default.
+
+        - Choices are string literals rather than Enum members.
+
+        - `DecisionMetadata` exposes `probabilities` and a numeric `confidence`, which the System One adapters fill
+        in.
+
+        - Questions accept a `min_confidence` threshold.
+
+
+        My search of the Rust files found no decision-model implementation, so Rust does not settle the question.'
+      evidence:
+      - path: strands-py/src/strands/decisions/llm_decision_model.py
+        quote: '        return DecisionResult(answers=answers, usage=usage, metadata=DecisionMetadata(latency_ms=latency_ms))'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/decisions/llm_decision_model.py
+        quote: '    return [*base, _UNCERTAIN_LITERAL] if allow_uncertain else base'
+        supports: neither
+        verified: true
+      - path: strands-ts/src/decisions/llm-decision-model.ts
+        quote: '      metadata: { latencyMs },'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/decisions/types.py
+        quote: '    answers: dict[str, bool | str | Uncertain]'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/decisions/types.py
+        quote: '    confidence: dict[str, float] | None = None'
+        supports: neither
+        verified: true
+    - follows: neither
+      reason: 'The current code follows neither record. Against R1: `LLMDecisionModel` makes one structured-output
+        call and returns only `DecisionMetadata(latency_ms=...)`. It does not use logprobs, and it does not return
+        one-hot probabilities with confidence=None either. The types docstring says probabilities and confidence
+        are simply left `None` for `LLMDecisionModel`. Against R2: the public interface puts `probabilities` and
+        `confidence` on `DecisionMetadata`, which the System One HTTP adapter fills in. Answers can also be an `Uncertain`
+        value (the LLM model adds an ''uncertain'' option to its answer choices), and R2 forbids exactly these.
+        The one part of R1 the code satisfies is that it never asks the LLM to rate its own confidence.'
+      evidence:
+      - path: strands-py/src/strands/decisions/types.py
+        quote: '    confidence: dict[str, float] | None = None'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/decisions/types.py
+        quote: '    only by implementations that report them (e.g. System One models); they are ``None`` for'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/decisions/types.py
+        quote: '    implementations that do not, such as ``LLMDecisionModel``.'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/decisions/llm_decision_model.py
+        quote: '        return DecisionResult(answers=answers, usage=usage, metadata=DecisionMetadata(latency_ms=latency_ms))'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/decisions/llm_decision_model.py
+        quote: _UNCERTAIN_LITERAL = "uncertain"
+        supports: neither
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-eaf69cd49b086aa3
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: team
+  conflict: When writing a client-side summary fallback on a signed-thinking model, R9 says to strip thinking blocks
+    from kept turns, but R11 forbids rewriting or dropping anything the model has already seen, and neither acknowledges
+    the other.
+  r1:
+    id: mem-90567d76-67c5-4e96-b8f8-29566317f959
+    text: '[RULE] When falling back to a client-written summary on signed-thinking models, strip every thinking
+      block from the kept turns. Alternatively, use the provider''s server-signed compaction block. When: implementing
+      summarizing compaction. Why: kept thinking blocks were signed against deleted turns and will be rejected.'
+    source_time: '2026-09-30T16:39:30-04:00'
+    metadata:
+      source_prs: '4742'
+      sdk_language: python,typescript,rust
+      review_area: correctness,security-reliability
+      enforcement: blocking
+      review_tag: standard
+      trust_tier: senior
+      module: team
+  r2:
+    id: mem-b3b52012-45a8-4798-a9aa-f4a007d7ca21
+    text: '[RULE] Never rewrite, truncate, or drop messages the model has already seen when the provider signs thinking
+      blocks against prior context. Truncate oversized tool results eagerly when the message is added, before it
+      is first sent. When: any conversation-management or tool-result truncation path. Why: an edited prefix invalidates
+      thinking signatures and returns a 400.'
+    source_time: '2026-09-30T16:39:30-04:00'
+    metadata:
+      source_prs: '4742'
+      enforcement: blocking
+      review_tag: standard
+      trust_tier: senior
+      module: team
+      review_area: correctness,security-reliability
+      sdk_language: python,typescript,rust
+  judged:
+    by: decider
+    p_conflict: 0.915
+    case: A developer adds summarizing compaction for a signed-thinking model. No server-signed compaction block
+      is used, so the client writes its own summary of older turns, deletes those turns and keeps the recent ones.
+      This is a conversation-management path that drops messages the model has already seen.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: neither
+      reason: 'In the disputed case, a client-side summary fallback on a signed-thinking model, the Python code
+        follows neither rule as written.
+
+
+        - **Against R2:** `_place_text_summary` removes already-seen messages and puts a summary in their place.
+        `SummarizingConversationManager` also reassigns `agent.messages`.
+
+        - **Against R1:** the fallback does not strip thinking blocks from the kept turns. It only warns that they
+        "will be dropped". The provider layer sends them, and if the API rejects them as bound to a different conversation,
+        it retries with `drop_block` so the API skips the stale blocks. The docs say the same.
+
+
+        **Where parts of each rule do appear:**
+
+        - Server-side compaction, which R1 offers as an alternative, is used when both models support it, before
+        any client-side summary.
+
+        - Eager per-block summarizing or truncation, as R2 asks, is available and documented as keeping thinking
+        valid. It is not the only path.
+
+        - Reasoning is stripped client-side only from summarizer requests (a different summarizer model, or merged
+        turns), not from the kept history. The CLI also strips it when restoring a snapshot without `preserveReasoning`,
+        which is not a compaction path.
+
+
+        I checked the Python summarization paths in detail. For TypeScript I only saw that the providers have the
+        same `drop_block` retry, and I did not check Rust.'
+      evidence:
+      - path: strands-py/src/strands/_context_manager/strategies/offload/summarize.py
+        quote: '            "model=<%s> | no server-side summary | the client-side summary rewrites history,"'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/_context_manager/strategies/offload/summarize.py
+        quote: '            " so thinking blocks kept after it will be dropped",'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/_context_manager/strategies/offload/summarize.py
+        quote: '        return await remove_messages('
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/agent/conversation_manager/summarizing_conversation_manager.py
+        quote: '        agent.messages[:] = protected_to_preserve + [self._summary_message] + remaining_messages'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/models/_thinking_binding.py
+        quote: '    return {**thinking, "block_binding": {"prefix_mismatch_behavior": "drop_block"}}'
+        supports: neither
+        verified: true
+    - follows: R1
+      reason: 'The code follows R1. The summarizing strategy in summarize.py first tries the provider''s server-signed
+        compaction block and puts it in place of the covered messages. When the provider doesn''t write a summary,
+        `_place_text_summary` falls back to a client-written summary. That fallback still rewrites history with
+        `remove_messages`, and it logs that the thinking blocks kept after the summary will be dropped. This is
+        R1''s pattern: use the server-signed compaction where possible, otherwise accept a client summary and drop
+        the thinking blocks. R2 says never to rewrite or drop messages the model has already seen, and both paths
+        here replace earlier history, so the code does not follow R2.'
+      evidence:
+      - path: strands-py/src/strands/_context_manager/strategies/offload/summarize.py
+        quote: '        # Only a summary the provider wrote can be replayed by the agent''s model.'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/_context_manager/strategies/offload/summarize.py
+        quote: '        messages[1 : len(covered)] = [new_message("assistant", content)]'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/_context_manager/strategies/offload/summarize.py
+        quote: '            " so thinking blocks kept after it will be dropped",'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/_context_manager/strategies/offload/summarize.py
+        quote: '        return await remove_messages('
+        supports: R1
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-f6263193f01d0d71
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: team
+  conflict: For a mid-conversation tool or system change on a provider without a native mechanism, R59 says to apply
+    it to toolSchema, but R8 requires the tools list and system prompt to stay byte-identical.
+  r1:
+    id: mem-123d0e5e-fad8-4e56-a95d-f68d66246596
+    text: '[RULE] Keep the tools list and system prompt sent to the model byte-identical across a conversation,
+      including restored sessions. Append changes as new messages and never edit earlier ones. Treat the tool registry
+      as inventory separate from the model-visible list. When: registry or plugin changes under prompt caching.
+      Why: any change invalidates caches.'
+    source_time: '2026-10-15T13:24:26-04:00'
+    metadata:
+      source_prs: '5161'
+      enforcement: blocking
+      sdk_language: python,typescript,rust
+      trust_tier: senior
+      module: team
+      review_tag: standard
+      review_area: correctness,performance,design-api
+  r2:
+    id: mem-a2095107-7bff-4e7b-be65-caa9dba92302
+    text: '[RULE] Support mid-conversation tool/system changes on every provider via dedicated messages (add_tool,
+      remove_tool, update_system_message). Map them to native mechanisms (Anthropic deferral, OpenAI tool search),
+      else apply to toolSchema. Append, never replace. When: designing dynamic tool management. Why: provider-agnostic,
+      cache-friendly.'
+    source_time: '2026-10-15T13:24:26-04:00'
+    metadata:
+      source_prs: '5161'
+      enforcement: blocking
+      review_tag: standard
+      sdk_language: python,typescript,rust
+      trust_tier: senior
+      module: team
+      review_area: design-api,performance,maintainability
+  judged:
+    by: decider
+    p_conflict: 0.964
+    case: A plugin registers a new tool partway through a cached conversation, and the provider in use has no native
+      mechanism for mid-conversation tool changes (no Anthropic-style deferral or OpenAI-style tool search). The
+      same applies to a restored session.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: neither
+      reason: 'For a general mid-conversation tool change, the code follows neither record as written.
+
+
+        - **Registry is the model-visible list:** Python, TypeScript and Rust build each call''s tool specs from
+        the live registry. An MCP tool-list refresh or other registry change therefore rewrites the tools list on
+        the next call. This breaks R1''s byte-identical rule and its separation of inventory from the visible list.
+
+        - **No dedicated messages:** Searches of the source found no `add_tool`, `remove_tool` or `update_system_message`
+        change messages, only unrelated helpers with similar names. R2''s append-only design therefore isn''t implemented.
+        Changing the tool schema happens as a replacement, which R2 also forbids ("Append, never replace").
+
+        - **Narrow exception (opt-in, experimental deferred loading):** `Offload.defer` uses native deferral or
+        stubs and aims to keep the tools list stable, in line with R1. Under `search: ''client''`, a model that
+        can''t take stubs gets a tools list that changes with each load.
+
+
+        This exception covers only deferred loading, not general tool changes, so it doesn''t make the code follow
+        either record overall. I did not check how system prompt changes or restored sessions are handled.'
+      evidence:
+      - path: strands-py/src/strands/event_loop/event_loop.py
+        quote: '            tool_specs = agent.tool_registry.get_all_tool_specs()'
+        supports: neither
+        verified: true
+      - path: strands-ts/src/agent/agent.ts
+        quote: '      toolSpecs: deepCopy(this._toolRegistry.toolSpecs()) as unknown as ToolSpec[],'
+        supports: neither
+        verified: true
+      - path: strands-rs/strands/src/agent/event_loop.rs
+        quote: '        self.local.tool_registry().tool_specs()'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/tools/registry.py
+        quote: '                    registry._queue_provider_refresh(provider_key, refreshed)'
+        supports: neither
+        verified: true
+      - path: strands-ts/src/context-manager/strategies/deferred-tool-loading.ts
+        quote: ' * enough; with none, it defers at any tool count. The same tools and conditions always defer the
+          same tools, so the'
+        supports: R1
+        verified: true
+    - follows: R2
+      reason: 'The code goes against R1 and is closer to R2''s fallback, though it only partly matches R2. In the
+        Python SDK, the tool registry listens for MCP tool-list changes. It swaps the refreshed tools straight into
+        the registry that feeds the model''s tool list, including just before a model call in the middle of an invocation
+        (`_apply_provider_refreshes_before_model_call`). So the tool list the model sees does change partway through
+        a conversation. That is R2''s "apply to toolSchema" path. It breaks R1''s rule that the list stay byte-identical
+        and that the registry be kept separate from what the model sees. One caveat: I found no dedicated add_tool,
+        remove_tool or update_system_message messages, and no mapping to native provider mechanisms. The code only
+        implements R2''s fallback behaviour, not its full design.'
+      evidence:
+      - path: strands-py/src/strands/tools/registry.py
+        quote: '    def _apply_provider_refreshes_before_model_call(self) -> None:'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/tools/registry.py
+        quote: '        """Swap in refreshed provider tools, keeping each provider''s position in the tool order.'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/tools/registry.py
+        quote: '                self._registry = dict(before + [(tool.tool_name, tool) for tool in accepted] + after)'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/tools/registry.py
+        quote: '            provider._add_tools_changed_listener(self._registry_id, queue_refresh)'
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-5ac6eb1f7081398a
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: multiagent
+  conflict: When a Graph or Swarm re-executes a node, R9 requires resetting its messages and state from the init
+    snapshot, while R49 forbids the orchestrator from resetting them unless the user opts in (default off).
+  r1:
+    id: mem-332d5260-c065-42cf-ba3b-5d76277f0ec0
+    text: '[RULE] Reset each reused node''s messages, state, and stateful-model conversation state (e.g. response_id)
+      from deep copy of orchestrator-init snapshot; never clear messages or share references. When: re-executing
+      Swarm/Graph nodes. Why: preserves primed context; prevents cross-run pollution and server-side branching.'
+    source_time: '2026-03-30T12:16:57-04:00'
+    metadata:
+      source_prs: 2004,416
+      enforcement: blocking
+      module: multiagent
+      trust_tier: senior
+      review_area: correctness,design-api
+      sdk_language: python
+      review_tag: standard
+  r2:
+    id: mem-38185b8d-e858-4f49-b8d8-bd902b140ce4
+    text: '[RULE] Orchestrators must not silently reset agent messages/state between node executions; make reset
+      opt-in (default off), delegated to an agent reset API, preserving user-primed initial messages. When: re-executed
+      nodes or shared agents. Why: reset is agent-owned; avoids losing context.'
+    source_time: '2025-08-07T11:47:42-04:00'
+    metadata:
+      source_prs: 497,416
+      review_area: design-api,correctness
+      module: multiagent
+      sdk_language: python
+      enforcement: blocking
+      review_tag: standard
+      trust_tier: senior
+  judged:
+    by: decider
+    p_conflict: 0.923
+    case: A Swarm or Graph re-executes a node (e.g. a cycle in a Graph, or a handoff back to an agent in a Swarm)
+      using an agent with user-primed initial messages, and the user has not enabled any reset option. The PR author
+      must decide whether the orchestrator resets the node's messages and state before this re-execution.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The split is by orchestrator.
+
+
+        **Swarm follows R1.** `_execute_node` calls `node.reset_executor_state()` before every node execution, with
+        no opt-in. It restores messages, state, model state and system prompt from deep copies of the snapshot taken
+        when the node was created. The exception is resuming from an interrupt, where it restores from the saved
+        interrupt context instead.
+
+
+        **Graph follows R2 on whether to reset.** A revisited node is reset only if `reset_on_revisit` is enabled,
+        and it defaults to False. By default, the node keeps its messages and state across revisits. When a reset
+        does happen, it uses R1''s method of deep-copying the init snapshot. Graph also resets all nodes when `deserialize_state`
+        loads a payload with no pending or interrupted nodes.
+
+
+        **Where neither record is met exactly:** R2 asks for the reset to be delegated to an agent reset API. Both
+        orchestrators instead assign the agent''s fields directly.'
+      evidence:
+      - path: strands-py/src/strands/multiagent/swarm.py
+        quote: '            node.reset_executor_state()'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/swarm.py
+        quote: '        self.executor.messages = copy.deepcopy(self._initial_messages)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/swarm.py
+        quote: '        self.executor._model_state = copy.deepcopy(self._initial_model_state)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/graph.py
+        quote: '        reset_on_revisit: bool = False,'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/multiagent/graph.py
+        quote: '        if self.reset_on_revisit and node in self.state.completed_nodes:'
+        supports: R2
+        verified: true
+    - follows: both_scoped
+      reason: 'Swarm follows R1: it calls node.reset_executor_state() before every node execution, with no condition.
+        That restores messages, state, model state and system prompt from deep copies taken at init. Graph follows
+        R2: a node is only reset on revisit if reset_on_revisit is set, and it defaults to False. When a reset does
+        happen, both orchestrators restore from the deep-copied init snapshot as R1 describes.'
+      evidence:
+      - path: strands-py/src/strands/multiagent/swarm.py
+        quote: '            node.reset_executor_state()'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/swarm.py
+        quote: '        self.executor._model_state = copy.deepcopy(self._initial_model_state)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/graph.py
+        quote: '            self.executor._model_state = copy.deepcopy(self._initial_model_state)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/graph.py
+        quote: '        reset_on_revisit: bool = False,'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/multiagent/graph.py
+        quote: '        if self.reset_on_revisit and node in self.state.completed_nodes:'
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-739b061208d67080
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: multiagent
+  conflict: 'For the base multi-agent stream_async fallback, R47 requires yielding {"result": ...} around a multi-agent
+    result, while R48 forbids using the ''result'' key for a multi-agent final result that is not an AgentResult.'
+  r1:
+    id: mem-0d98e16c-84d0-415b-8289-e8f57616ea73
+    text: '[RULE] Keep the base multi-agent stream_async default as a fallback that awaits invoke_async and yields
+      one {"result": ...} event; do not raise NotImplementedError. When: adding streaming APIs to extensible base
+      classes. Why: preserves backward compatibility for custom user subclasses.'
+    source_time: '2025-10-29T09:08:39-04:00'
+    metadata:
+      source_prs: '961'
+      trust_tier: senior
+      review_area: design-api,correctness
+      sdk_language: python
+      review_tag: standard
+      module: multiagent
+      enforcement: blocking
+  r2:
+    id: mem-158c1c12-74ea-4c2f-95d5-973086105ff8
+    text: '[RULE] Do not reuse the single-agent ''result'' event key/shape for multi-agent final results unless
+      the payload is an AgentResult; use a distinct name/type. When: emitting final events from Swarm/Graph stream_async.
+      Why: avoids conflicting event types for consumers.'
+    source_time: '2025-10-10T17:16:44-04:00'
+    metadata:
+      source_prs: '961'
+      sdk_language: python
+      enforcement: blocking
+      trust_tier: senior
+      review_area: design-api,correctness
+      module: multiagent
+      review_tag: standard
+  judged:
+    by: strong
+    p_conflict: 0.155
+    case: Implementing or reviewing the default MultiAgentBase.stream_async in the Python SDK, which custom subclasses
+      and the shared multi-agent streaming path inherit. The fallback awaits invoke_async, which returns a MultiAgentResult
+      rather than an AgentResult, and then emits a single final event.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The code splits by situation.
+
+
+        - **Base fallback (R1):** `MultiAgentBase.stream_async` awaits `invoke_async` and yields one bare `{"result":
+        result}` event, without raising NotImplementedError. The payload is a `MultiAgentResult`, not an `AgentResult`,
+        and has no distinct type. On the exact point in conflict, the base class therefore does what R1 says and
+        not what R2 says.
+
+        - **Swarm and Graph (R2''s stated scope):** both emit `MultiAgentResultEvent`, which adds the distinct `"type":
+        "multiagent_result"`.
+
+
+        Caveat: Swarm and Graph still use the `result` key. They satisfy R2 through the distinct type, not a distinct
+        key. R2 should be read as applying to the Swarm and Graph overrides, with R1 covering the base-class fallback.'
+      evidence:
+      - path: strands-py/src/strands/multiagent/base.py
+        quote: '        yield {"result": result}'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/base.py
+        quote: '        result = await self.invoke_async('
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/types/_events.py
+        quote: '        super().__init__({"type": "multiagent_result", "result": result})'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/multiagent/graph.py
+        quote: '            yield MultiAgentResultEvent(result=result).as_dict()'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/multiagent/swarm.py
+        quote: '            yield MultiAgentResultEvent(result=result).as_dict()'
+        supports: R2
+        verified: true
+    - follows: both_scoped
+      reason: 'The base MultiAgentBase.stream_async fallback awaits invoke_async and yields one {"result": result}
+        event, kept for backward compatibility, so it follows R1. Swarm and Graph stream_async emit their final
+        event through MultiAgentResultEvent, which adds a separate type "multiagent_result" that the single-agent
+        {"result": result} event lacks, so they follow R2. Each record is followed in a different situation. Caveat:
+        the multi-agent event still uses the ''result'' key alongside the type tag, so R2 is met through the type,
+        not a renamed key. For the base fallback the records clash over, the code follows R1.'
+      evidence:
+      - path: strands-py/src/strands/multiagent/base.py
+        quote: '        # Default implementation for backward compatibility'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/base.py
+        quote: '        yield {"result": result}'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/types/_events.py
+        quote: '        super().__init__({"type": "multiagent_result", "result": result})'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/types/_events.py
+        quote: '        super().__init__({"result": result})'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/multiagent/swarm.py
+        quote: '            yield MultiAgentResultEvent(result=result).as_dict()'
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-f9969d50793e6030
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: multiagent
+  conflict: When a single shared agent with a session manager is passed to the A2A executor, R81 says to keep the
+    single-agent constructor working with snapshot/restore isolation, while R41 says to raise.
+  r1:
+    id: mem-8d2b1758-6d2b-48e7-b61f-2a2c5a9ea8bf
+    text: '[RULE] Raise if a single shared agent with a session manager is passed to the A2A executor; direct users
+      to agent_factory and document the limitation. When: legacy single-agent executor construction. Why: snapshot
+      switching persists interleaved messages from different contexts in one session.'
+    source_time: '2026-06-08T09:42:27-04:00'
+    metadata:
+      source_prs: '2628'
+      sdk_language: python
+      trust_tier: senior
+      enforcement: blocking
+      module: multiagent
+      review_area: correctness,security-reliability,design-api
+      review_tag: standard
+  r2:
+    id: mem-131e9799-0561-403f-a777-8f3257a61d14
+    text: '[RULE] A2A executors must accept agent factory creating one agent per context (no snapshotting); keep
+      deprecated single-agent constructor for backwards compatibility, isolating per-context state via snapshot/restore
+      plus locking. When: multi-context A2A servers. Why: prevents cross-conversation leakage without breaking callers.'
+    source_time: '2026-06-08T09:42:27-04:00'
+    metadata:
+      source_prs: '2628'
+      review_tag: standard
+      enforcement: blocking
+      trust_tier: senior
+      review_area: design-api,security-reliability,correctness
+      sdk_language: python
+      module: multiagent
+  judged:
+    by: decider
+    p_conflict: 0.933
+    case: A multi-context A2A server builds the executor with the deprecated single-agent constructor, and the shared
+      agent has a session manager attached.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The Python `StrandsA2AExecutor` follows each record in a different case.
+
+
+        - **Single agent with a session manager (the disputed case):** it raises `ValueError`, points users to `agent_factory`,
+        and documents the limitation. This is R1.
+
+        - **Single agent without a session manager:** the deprecated constructor still works, with a `DeprecationWarning`,
+        and swaps each context''s snapshot on and off the agent under a lock. This is R2.
+
+        - **Factory mode:** it builds one agent per context with no snapshotting, also as R2 says.
+
+
+        So R1 works as a narrow exception to R2''s backwards-compatibility rule. R2 should be scoped to exclude
+        single agents that have a session manager.'
+      evidence:
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '            if isinstance(getattr(agent, "_session_manager", None), SessionManager):'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '                    "A single ''agent'' with a session_manager is not supported: the session manager
+          "'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '          conversation state is swapped on/off this instance under a lock, so requests are'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '            self._template_snapshot = self._capture_state(agent)  # type: ignore[arg-type]'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '                entry = _ContextEntry(agent=self._agent_factory(context_id), lock=asyncio.Lock())  #
+          type: ignore[misc]'
+        supports: R2
+        verified: true
+    - follows: R1
+      reason: The code follows R1 for the case in dispute. The executor still accepts the deprecated single `agent`
+        and keeps contexts apart with snapshot/restore under a lock, and it offers `agent_factory`, which matches
+        R2 in general. But in the disputed case, a single shared agent that has a session manager, the constructor
+        raises a ValueError that points users to `agent_factory`. The docstring also documents this limitation,
+        citing interleaved session persistence.
+      evidence:
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '            if isinstance(getattr(agent, "_session_manager", None), SessionManager):'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '                    "A single ''agent'' with a session_manager is not supported: the session manager
+          "'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '          persist into one interleaved session — use ``agent_factory`` instead.'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '            # Single-agent mode: reuse one agent, swapping each context''s snapshot on/off it.'
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-8816bbf6cb0392a9
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: models
+  conflict: R19 strips reasoningContent from Chat Completions requests without any warning, while R63 forbids silent
+    drops and requires at least a warning.
+  r1:
+    id: mem-69f687fd-aa75-4b8c-9f0b-65b4cf714319
+    text: '[RULE] Strip reasoningContent blocks (alongside toolUse/toolResult) when formatting request messages
+      for the OpenAI Chat Completions provider; direct users needing reasoning round-trips to the Responses API
+      provider. When: OpenAI Chat Completions request formatting. Why: Chat Completions rejects reasoning content
+      as input.'
+    source_time: '2025-10-29T10:26:45-04:00'
+    metadata:
+      source_prs: '1099'
+      review_area: correctness,design-api
+      sdk_language: python
+      trust_tier: senior
+      enforcement: blocking
+      review_tag: standard
+      module: models
+  r2:
+    id: mem-f9a123fc-eead-4095-a77b-89d0bada2664
+    text: '[RULE] Never silently drop unsupported content blocks; raise TypeError("content_type=<...> | unsupported
+      type") or at minimum log a warning naming the block type, and never drop whole turns. When: formatting messages
+      for a provider. Why: silent data loss and broken role alternation/tool_use-tool_result pairing.'
+    source_time: '2026-08-07T08:47:55-04:00'
+    metadata:
+      source_prs: '1217'
+      enforcement: blocking
+      review_tag: api-bar-raiser
+      sdk_language: python
+      trust_tier: high_volume
+      review_area: correctness,security-reliability
+      module: models
+  judged:
+    by: decider
+    p_conflict: 0.936
+    case: A Python PR changes the OpenAI Chat Completions request formatter. A conversation history holds an assistant
+      message with a reasoningContent block, for example after switching from a reasoning-capable model. The formatter
+      must decide what to do with that block.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'Chat Completions formatting strips reasoningContent, as R1 says, but not silently. It counts each
+        skipped block and logs a warning naming reasoningContent, which meets R2''s "at minimum log a warning".
+        Other unsupported block types that reach format_request_message_content raise TypeError in R2''s format.
+        So reasoning blocks are handled as R1 describes, and other unsupported types as R2 describes.
+
+
+        The premise that the strip happens without a warning does not match the current code, and R1''s text does
+        not itself require silence.
+
+
+        Two gaps remain:
+
+        - The warning does not point users to the Responses API, which R1 asks for. I did not check the docs for
+        that guidance.
+
+        - A turn containing only reasoningContent ends up with neither content nor tool_calls, so line 652 removes
+        the whole turn. This goes against R2''s "never drop whole turns", although the skipped block is still warned
+        about.'
+      evidence:
+      - path: strands-py/src/strands/models/openai.py
+        quote: '                if "reasoningContent" in content:'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '                        "reasoningContent is not supported in multi-turn conversations with the
+          Chat Completions API"'
+        supports: both
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '        _log_skipped_blocks(logger, skipped)'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/_validation.py
+        quote: '        logger.warning("count=<%d> | %s", count, message)'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '        raise TypeError(f"content_type=<{next(iter(content))}> | unsupported type")'
+        supports: R2
+        verified: true
+    - follows: R2
+      reason: The Chat Completions formatter still removes reasoningContent blocks, as R1 says, but it no longer
+        does it silently. Each removed block is counted in `skipped`, and `_log_skipped_blocks` logs a warning with
+        the block type and the count. A test checks for that warning. So the drop is not silent, which is R2's minimum
+        bar. The part of R1 that conflicts (stripping without any warning) is not how the code works now.
+      evidence:
+      - path: strands-py/src/strands/models/openai.py
+        quote: '                if "reasoningContent" in content:'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '                        "reasoningContent is not supported in multi-turn conversations with the
+          Chat Completions API"'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '        _log_skipped_blocks(logger, skipped)'
+        supports: R2
+        verified: true
+      - path: strands-py/tests/strands/models/test_openai.py
+        quote: '        "count=<3> | reasoningContent is not supported in multi-turn conversations with the Chat
+          Completions API"'
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-dfd97f9830893f5a
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: models
+  conflict: For a provider's request-formatting hook, R89 describes exposing format_request publicly as the single
+    entry point, while R111 says to keep format_request private.
+  r1:
+    id: mem-f643876a-52ce-4a27-9f35-f678a131686d
+    text: '[RULE] Make the public method (e.g., `format_request`) the single entry point that the model invokes
+      internally. When: publicly exposing a model''s request-formatting or response-conversion hooks. Why: user
+      overrides of the public method take effect consistently.'
+    source_time: '2026-05-26T14:22:49-04:00'
+    metadata:
+      source_prs: '2315'
+      review_area: design-api,correctness
+      sdk_language: python
+      enforcement: blocking
+      module: models
+      review_tag: standard
+      trust_tier: senior
+  r2:
+    id: mem-318a5328-3618-4ce1-8955-0fac8ac5de64
+    text: '[RULE] Only update_config, get_config, structured_output, and stream are public on model providers; keep
+      helpers like format_request private. Expose provider features via config params, but behavior-changing options
+      (e.g., stateful=True) as explicit top-level config. When: implementing model providers. Why: limits API surface;
+      keeps key behaviors discoverable.'
+    source_time: '2026-03-30T16:56:24-04:00'
+    metadata:
+      source_prs: 2004,725,585
+      review_area: design-api,maintainability
+      sdk_language: python
+      enforcement: blocking
+      module: models
+      review_tag: standard
+      trust_tier: senior
+  judged:
+    by: decider
+    p_conflict: 0.983
+    case: A PR on a Python model provider exposes request formatting as a public `format_request` method, perhaps
+      so users can override it, and the model calls it internally.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The code is split by provider. Bedrock, OpenAI, Anthropic, Ollama, Mistral, Writer, LlamaAPI, LiteLLM
+        and SageMaker define a public format_request, and the internal call sites I saw invoke it, so a user override
+        takes effect (R1). Gemini, llama.cpp and OpenAI Responses keep _format_request private (R2).
+
+
+        The split follows which provider it is, and I found no stated design rule for it. Most providers follow
+        R1, so R2''s "keep format_request private" does not describe the codebase as a whole. I did not check git
+        history or R2''s other claims about config options.'
+      evidence:
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '    def format_request('
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '            request = self.format_request(messages, tool_specs, system_prompt_content)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '        request = self.format_request(messages, tool_specs, system_prompt, tool_choice, agent_metadata=agent_metadata)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/anthropic.py
+        quote: '        request = self.format_request(messages, tool_specs, system_prompt, system_prompt_content=system_prompt_content)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/gemini.py
+        quote: '    def _format_request('
+        supports: R2
+        verified: true
+    - follows: R1
+      reason: Most Python providers (anthropic, bedrock, litellm, llamaapi, mistral, ollama, openai, sagemaker,
+        writer) define a public `format_request` and call `self.format_request(...)` inside stream and structured_output,
+        so it is the single entry point. That is R1's pattern. Three providers (gemini, llamacpp, openai_responses)
+        still keep a private `_format_request`, which matches R2. These look like leftovers, not a different situation
+        where R2 is meant to apply. The dominant pattern, and R1 being the newer rule, mean the codebase follows
+        R1.
+      evidence:
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '    def format_request('
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '            request = self.format_request(messages, tool_specs, system_prompt_content)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/anthropic.py
+        quote: '        request = self.format_request(messages, tool_specs, system_prompt, system_prompt_content=system_prompt_content)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '        request = self.format_request(messages, tool_specs, system_prompt, tool_choice, agent_metadata=agent_metadata)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/gemini.py
+        quote: '    def _format_request('
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-cebe3f6b68ba1cb4
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: models
+  conflict: When users request access to format_request, R108 allows promoting it to public, while R111 requires
+    it to stay private with no such exception.
+  r1:
+    id: mem-245f2057-0100-44ae-ad2d-18768690c336
+    text: '[RULE] Keep model provider helpers (_format_tools, _estimate_tokens) private until requested; expose
+      features via config `params`. When promoting one (e.g., format_request), rename directly to public without
+      deprecation shims. When: implementing model providers. Why: limits API surface; private API has no compatibility
+      guarantee.'
+    source_time: '2026-05-26T14:22:49-04:00'
+    metadata:
+      source_prs: 2315,725,585,2031
+      sdk_language: python
+      trust_tier: senior
+      review_area: design-api,maintainability
+      enforcement: blocking
+      review_tag: standard
+      module: models
+  r2:
+    id: mem-318a5328-3618-4ce1-8955-0fac8ac5de64
+    text: '[RULE] Only update_config, get_config, structured_output, and stream are public on model providers; keep
+      helpers like format_request private. Expose provider features via config params, but behavior-changing options
+      (e.g., stateful=True) as explicit top-level config. When: implementing model providers. Why: limits API surface;
+      keeps key behaviors discoverable.'
+    source_time: '2026-03-30T16:56:24-04:00'
+    metadata:
+      source_prs: 2004,725,585
+      review_area: design-api,maintainability
+      sdk_language: python
+      enforcement: blocking
+      module: models
+      review_tag: standard
+      trust_tier: senior
+  judged:
+    by: decider
+    p_conflict: 0.967
+    case: A PR on a Python model provider responds to a user request by renaming `_format_request` to a public `format_request`,
+      with no deprecation shim.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: not_in_code
+      reason: 'The records differ only on whether a private helper such as format_request may be made public when
+        users ask for it. The code does not settle that.
+
+
+        - **Public `format_request`:** Bedrock, Anthropic, OpenAI, LiteLLM, Mistral, Ollama, Writer, SageMaker and
+        LlamaAPI all define it this way.
+
+        - **Private `_format_request`:** Gemini, llama.cpp and OpenAI Responses keep it private, which fits both
+        records.
+
+        - **No sign of promotion:** my searches found no comment or note saying any public `format_request` was
+        promoted on request, or renamed from a private name. I did not check git history.
+
+
+        The public methods go against R2''s literal wording. They do not show that R1''s exception was used, since
+        they may simply predate either rule.'
+      evidence:
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '    def format_request('
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '    def format_request('
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/models/gemini.py
+        quote: '    def _format_request('
+        supports: both
+        verified: true
+      - path: strands-py/src/strands/models/openai_responses.py
+        quote: '    def _format_request('
+        supports: both
+        verified: true
+      - path: strands-py/src/strands/models/llamacpp.py
+        quote: '    def _format_request('
+        supports: both
+        verified: true
+    - follows: R1
+      reason: Most providers (bedrock, anthropic, openai, litellm, mistral, ollama, sagemaker, writer, llamaapi)
+        expose format_request as a public method. No private _format_request alias or deprecation shim exists next
+        to them, so it was renamed directly. That breaks R2's rule that format_request stays private and matches
+        R1's exception for promoting it. A few providers (gemini, llamacpp, openai_responses) still keep _format_request
+        private, which fits R1's "private until requested".
+      evidence:
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '    def format_request('
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/anthropic.py
+        quote: '    def format_request('
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '    def format_request('
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/gemini.py
+        quote: '    def _format_request('
+        supports: neither
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-37e8a4a75c14d59d
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: models
+  conflict: With a caller-injected client, R53 requires a per-request client used in async with rather than a shared
+    instance, while R153 supports injected clients and forbids closing them.
+  r1:
+    id: mem-702c36df-5333-4aa7-8e44-d672595079dd
+    text: '[RULE] Create the async model client (e.g., openai.AsyncOpenAI) per request inside an `async with` context,
+      not as a long-lived shared instance, and document why in code. When: model providers stream across separate
+      per-request event loops. Why: pooled httpx connections are bound to their event loop. Reusing them across
+      loops breaks, so connections must be closed per request.'
+    source_time: '2025-09-12T18:39:56-04:00'
+    metadata:
+      source_prs: '856'
+      review_area: correctness,security-reliability
+      review_tag: standard
+      trust_tier: senior
+      enforcement: blocking
+      sdk_language: python
+      module: models
+  r2:
+    id: mem-f84f163c-de0b-4375-a179-e724f175076e
+    text: '[RULE] Record client ownership as a single boolean when the client is created, and close only SDK-owned
+      clients, never injected ones. When: model providers accept a custom or injected client (e.g., OpenAIModel,
+      GeminiModel). Why: keeps close logic in one place and avoids closing a caller-owned client.'
+    source_time: '2025-12-19T10:52:26-05:00'
+    metadata:
+      source_prs: '1366'
+      review_area: design-api,security-reliability,maintainability
+      sdk_language: python
+      enforcement: blocking
+      review_tag: standard
+      module: models
+      trust_tier: senior
+  judged:
+    by: decider
+    p_conflict: 0.926
+    case: A PR changes the Python OpenAIModel so it accepts a caller-injected openai.AsyncOpenAI and reuses it across
+      requests. The provider may stream across separate per-request event loops.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The code splits by who created the client.
+
+
+        - **SDK-created OpenAI clients (R1):** `OpenAIModel` and the Responses model open a new `AsyncOpenAI` inside
+        `async with` for each request. `openai.py` has a comment explaining the event-loop reason.
+
+        - **Caller-injected clients (R2):** the same `_get_client` yields the shared injected instance and never
+        closes it. The docstring says the caller manages its lifecycle and should not share it across event loops.
+
+
+        **Where the code differs from the records'' wording:**
+
+        - No ownership boolean is stored, as R2 asks. Ownership is inferred from `_custom_client is not None`.
+
+        - `GeminiModel` returns the injected client without closing it. When none is injected, it builds a new `genai.Client`
+        per call, and `_get_client` does not use `async with` or close it.
+
+        - Other providers were not fully checked against R1. For example, `AnthropicModel` creates one long-lived
+        async client at construction.
+
+
+        So the verdict rests on the OpenAI providers for R1, and on the handling of injected clients for R2.'
+      evidence:
+      - path: strands-py/src/strands/models/openai.py
+        quote: '        if self._custom_client is not None:'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '            yield self._custom_client'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '            async with openai.AsyncOpenAI(**self._resolve_client_args()) as client:'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '            # httpx client. The asyncio event loop does not allow connections to be shared. For
+          more details, please'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '                When provided, this client will be reused for all requests and will NOT be closed'
+        supports: R2
+        verified: true
+    - follows: both_scoped
+      reason: 'OpenAIModel._get_client follows each record depending on where the client comes from. When the SDK
+        creates the client, it builds a new AsyncOpenAI for each request inside `async with`, and a code comment
+        explains why (the event-loop/httpx issue). That is R1. When the caller passes in a client, it is handed
+        back as-is and never closed, so the caller manages it. That is R2. One gap on the R2 side: ownership is
+        not stored as a dedicated boolean. The code checks `_custom_client is not None` instead, and nothing named
+        like `_owns_client` exists in the models package.'
+      evidence:
+      - path: strands-py/src/strands/models/openai.py
+        quote: '            async with openai.AsyncOpenAI(**self._resolve_client_args()) as client:'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '        Note: We create a new client per request to avoid connection sharing in the underlying'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '        if self._custom_client is not None:'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '            # Use the injected client (caller manages lifecycle)'
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-39ff7456469273a0
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: models
+  conflict: For a content type the provider cannot send, R148 accepts silently filtering it if commented, while
+    R33 forbids dropping it and requires a TypeError.
+  r1:
+    id: mem-977fc143-0e41-459c-a1be-4c1c1bb81857
+    text: '[RULE] Model provider formatters must raise TypeError naming unsupported content blocks, document or
+      image formats; never json.dumps, warn-and-drop, or send undeliverable requests. When: converting messages
+      for a provider request. Why: silent fallbacks drop user context and send malformed requests.'
+    source_time: '2026-08-13T14:11:10-04:00'
+    metadata:
+      source_prs: 3790,144
+      review_tag: standard
+      module: models
+      sdk_language: python,typescript,rust
+      enforcement: blocking
+      review_area: correctness,security-reliability,design-api
+      trust_tier: senior
+  r2:
+    id: mem-a651a037-d0a4-4730-be1b-f08e8a3fe483
+    text: '[RULE] Add an explanatory code comment whenever a model provider silently filters or drops a content
+      block type from requests. When: provider message formatters exclude content types. Why: non-obvious API limitations
+      must be documented for future maintainers.'
+    source_time: '2025-10-29T10:26:45-04:00'
+    metadata:
+      source_prs: '1099'
+      enforcement: blocking
+      review_tag: standard
+      module: models
+      trust_tier: senior
+      sdk_language: python
+      review_area: maintainability
+  judged:
+    by: decider
+    p_conflict: 0.973
+    case: A PR in a Python model provider formatter silently filters out a content block type the provider API can't
+      accept (for example, reasoning content in multi-turn history) while converting messages for a request.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The current code splits by situation.
+
+
+        **Raises TypeError (R1):** The per-block formatters raise on content types they can''t convert. Anthropic
+        also raises on unsupported document and image formats.
+
+
+        **Skips and continues (against R1''s ban on warn-and-drop):** The message-level formatters drop certain
+        known provider limitations and log them. These include location sources, and for some providers cachePoint
+        or reasoningContent blocks. Several of these sites have a code comment, as R2 asks.
+
+
+        **Limits of this finding:**
+
+        - R2 is only partly followed. Some comments just restate what the code does, and some drop sites have none,
+        such as the cachePoint skip in OpenAI''s formatter.
+
+        - The drops aren''t silent, because they are logged.
+
+        - The TypeScript adapters also warn and skip in many places. I saw this only in search results and did not
+        check their comments. Rust was not checked.'
+      evidence:
+      - path: strands-py/src/strands/models/anthropic.py
+        quote: '        raise TypeError(f"content_type=<{next(iter(content))}> | unsupported type")'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/anthropic.py
+        quote: '                raise TypeError(f"content_type=<image>, format=<{image_format}> | unsupported format")'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '        raise TypeError(f"content_type=<{next(iter(content))}> | unsupported type")'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '            # Filter out content blocks that shouldn''t be formatted'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '                    skipped["Location sources are not supported by OpenAI | skipping content block"]
+          += 1'
+        supports: R2
+        verified: true
+    - follows: both_scoped
+      reason: 'The current code does both, depending on the case. When a provider formatter gets a content type
+        it doesn''t recognize, or a document or image format it doesn''t support, it raises a TypeError that names
+        the type or format. That matches R1, and it happens in anthropic, gemini, openai, mistral, bedrock and others.
+        But a few known-unsupported cases are dropped on purpose with a warning and a comment saying why, which
+        is what R2 describes: location sources, cachePoint blocks in Gemini/Mistral/Ollama, and non-S3 locations
+        and injected blocks in Bedrock. So R1 covers unknown types and formats, and R2''s commented filtering covers
+        those specific known-unsupported blocks.'
+      evidence:
+      - path: strands-py/src/strands/models/gemini.py
+        quote: '    raise TypeError(f"content_type=<{next(iter(item))}> | unsupported type")'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/anthropic.py
+        quote: '                raise TypeError(f"content_type=<document>, format=<{document_format}> | unsupported
+          format")'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/gemini.py
+        quote: '                # Check for location sources and skip with warning'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/gemini.py
+        quote: '                    skipped["cachePoint content block is not supported by Gemini | skipping"] +=
+          1'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '            logger.warning("Non s3 location sources are not supported by Bedrock | skipping content
+          block")'
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-2843cb4fd41d081d
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: ''
+  conflict: When a TypeScript or Rust agent gets an MCP tools-changed notification while idle, R21 says to queue
+    it until the next model call, but R50 says to apply it immediately.
+  r1:
+    id: mem-414b2d7c-ecef-48fb-a9c4-604dba910f6b
+    text: '[RULE] Queue MCP tool-list refreshes and apply them at the start of the next model call, never mid-turn.
+      When: handling an MCP tools-changed notification. Why: token estimates, BeforeModelCallEvent hooks, the context
+      manager, the router and later tools in a running batch must all see the same tool list as the model request.'
+    source_time: '2026-12-17T13:20:58-05:00'
+    metadata:
+      source_prs: '7146'
+      trust_tier: team
+      review_area: correctness,design-api
+      review_tag: api-bar-raiser
+      enforcement: blocking
+      sdk_language: python,typescript,rust
+  r2:
+    id: mem-fc5b409c-c3b2-46db-9d65-595f3f7a4d94
+    text: '[RULE] Apply MCP tool-list change notifications immediately while the agent is idle; defer them only
+      during an active invocation. When: handling MCP onToolsChanged/tool refreshes. Why: idle readers (agent.tools,
+      registry, CLI tool lists, context meters, direct agent.tool.X() calls, span attributes) otherwise see stale
+      tools.'
+    source_time: '2026-12-15T10:34:38-05:00'
+    metadata:
+      source_prs: '7161'
+      review_area: correctness,design-api
+      trust_tier: team
+      review_tag: api-bar-raiser
+      enforcement: blocking
+      sdk_language: typescript,rust
+  judged:
+    by: decider
+    p_conflict: 0.971
+    case: A TypeScript or Rust PR handles an MCP tools-changed notification that arrives while the agent is idle,
+      with no invocation running. Before the next model call, the user reads agent.tools or makes a direct agent.tool.X()
+      call.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The split is by language.
+
+
+        TypeScript follows R2. The tools-changed listener stores the new list and applies it at once when `_isInvoking`
+        is false. During an invocation it waits for the next model call (`_invokeModel`) or the end of the invocation.
+
+
+        Rust follows R1''s queueing for idle notifications. The callback only pushes the change onto a queue. An
+        idle agent''s `tool_registry()` and `tools()` stay stale, as their docs say. The queue is applied at the
+        start of the next model call.
+
+
+        Rust does not follow R1 to the letter. It also applies the queue earlier at several points outside a turn:
+        on a direct `tool()` call, on `tool_registry_mut()`, and when an invocation ends or is dropped. So direct
+        tool calls see fresh tools, as R2 wants, but passive idle readers do not.
+
+
+        Neither language applies a refresh mid-turn on the paths I read.'
+      evidence:
+      - path: strands-ts/src/agent/agent.ts
+        quote: '      if (!agent._isInvoking) agent._applyMcpRefreshes()'
+        supports: R2
+        verified: true
+      - path: strands-ts/src/agent/agent.ts
+        quote: '    // While invoking, refreshes wait for the next model call so a turn''s hooks, request and tool
+          calls see one list.'
+        supports: both
+        verified: true
+      - path: strands-rs/strands/src/agent/mcp_tools.rs
+        quote: '                        .push((index, new_tools));'
+        supports: R1
+        verified: true
+      - path: strands-rs/strands/src/agent/agent.rs
+        quote: '    /// The agent''s tools. While the agent is idle, an MCP tool-list change shows here only after'
+        supports: R1
+        verified: true
+      - path: strands-rs/strands/src/agent/event_loop.rs
+        quote: '            self.mcp.apply_changes(self.local.tool_registry_mut());'
+        supports: both
+        verified: true
+    - follows: R2
+      reason: The TS agent's tools-changed listener stores the refreshed list, then applies it right away if the
+        agent isn't invoking (`if (!agent._isInvoking) agent._applyMcpRefreshes()`). It only holds the refresh until
+        the next model call during an active invocation. For the idle case in dispute, the code applies immediately,
+        as R2 says, and does not queue as R1 says.
+      evidence:
+      - path: strands-ts/src/agent/agent.ts
+        quote: '      if (!agent._isInvoking) agent._applyMcpRefreshes()'
+        supports: R2
+        verified: true
+      - path: strands-ts/src/agent/agent.ts
+        quote: '    // While invoking, refreshes wait for the next model call so a turn''s hooks, request and tool
+          calls see one list.'
+        supports: both
+        verified: true
+      - path: strands-ts/src/agent/agent.ts
+        quote: '      refreshedByClient[index] = newTools'
+        supports: neither
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-d5fd2a200515529f
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: ''
+  conflict: For a broadly beneficial change to an SDK default, R201 says not to block it as breaking, while R202
+    requires it to be opt-in and the old default kept until v2.
+  r1:
+    id: mem-7fdbb43c-b7ad-4756-b8cd-09518a2c31e5
+    text: '[WAIVER] Do not block changes to SDK defaults as breaking when the new default is a straightforward improvement
+      for ~95% of users, such as a default model timeout or retry on throttling. When: reviewing default-value changes.
+      Why: maintainers agreed beneficial defaults may change even if not strictly bug fixes.'
+    source_time: '2026-12-17T16:10:29-05:00'
+    metadata:
+      source_prs: '7286'
+      review_area: design-api,maintainability
+      review_tag: standard
+      sdk_language: python,typescript,rust
+      trust_tier: high_volume
+      enforcement: review_waiver
+  r2:
+    id: mem-8222b95e-e361-4377-8375-0e800a852e61
+    text: '[RULE] Ship renames of public tool names or SDK defaults as opt-in configuration; keep the existing default
+      until the next major version (v2). When: changing user-visible names/defaults in core SDK (e.g., background-task
+      management tool name). Why: avoids breaking existing customers.'
+    source_time: '2026-11-17T14:41:02-05:00'
+    metadata:
+      source_prs: '6178'
+      review_area: design-api,maintainability
+      trust_tier: senior
+      sdk_language: python,typescript,rust
+      enforcement: blocking
+      review_tag: api-bar-raiser
+  judged:
+    by: decider
+    p_conflict: 0.964
+    case: A PR changes an SDK default in the core SDK (e.g. raises the default model timeout or turns on retry-on-throttling
+      by default), which improves things for about 95% of users, without opt-in configuration and before v2.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: R2
+      reason: 'The code follows R2 where it shows how a changed default was handled, though the evidence is narrow.
+
+
+        - **Tool name:** the Python SDK still defaults to `strands_manage_background_task`, and the shorter name
+        is opt-in through `manage_tool_name`. The harness sets the new name itself. DIVERGENCES.md says the TS and
+        Python SDKs keep the old default so existing sessions don''t break. The TS default is taken from that document;
+        I did not open the TS source.
+
+        - **A2A streaming:** the spec-compliant behaviour is opt-in through `enable_a2a_compliant_streaming`, and
+        the warning says it becomes the default only in the next major version. This is an improvement that was
+        still not made the default.
+
+        - **Rust:** it defaults to `manage_background_task`, a documented divergence from the other two SDKs. I
+        did not establish whether this changed an already released Rust default.
+
+
+        **Limit on R1:** the Bedrock read timeout (`DEFAULT_READ_TIMEOUT = 120`) and default retries are the kind
+        of defaults R1 mentions. The current code doesn''t show whether they were changed in place or shipped that
+        way, so they support neither record. I found nothing showing a beneficial default changed without opt-in,
+        but I did not check git history.'
+      evidence:
+      - path: strands-py/src/strands/background_tasks/_background_tasks.py
+        quote: _MANAGE_TOOL_NAME = "strands_manage_background_task"
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/background_tasks/_background_tasks.py
+        quote: '            name=config.get("manage_tool_name", _MANAGE_TOOL_NAME),'
+        supports: R2
+        verified: true
+      - path: strands-rs/docs/DIVERGENCES.md
+        quote: '  and strands-harness gets it from this default instead of setting it; the TS and Python SDKs keep
+          the old default so'
+        supports: R2
+        verified: true
+      - path: harness-py/src/strands_harness/agent.py
+        quote: '    resolved: BackgroundTasksConfig = {"manage_tool_name": "manage_background_task", **policy}'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '                "In the next major version release, this will be the default behavior.",'
+        supports: R2
+        verified: true
+    - follows: both_scoped
+      reason: The background-tasks management tool keeps its old default name (strands_manage_background_task),
+        and the new name is opt-in through manage_tool_name, which follows R2 for tool-name renames. The Bedrock
+        model read timeout default was changed directly to 120s with no opt-in flag, which follows R1 for broadly
+        beneficial default improvements. Git history was not checked, so the earlier timeout value (presumably botocore's
+        60s) is inferred.
+      evidence:
+      - path: strands-py/src/strands/background_tasks/_background_tasks.py
+        quote: _MANAGE_TOOL_NAME = "strands_manage_background_task"
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/background_tasks/_background_tasks.py
+        quote: '            name=config.get("manage_tool_name", _MANAGE_TOOL_NAME),'
+        supports: R2
+        verified: true
+      - path: harness-py/src/strands_harness/agent.py
+        quote: '    resolved: BackgroundTasksConfig = {"manage_tool_name": "manage_background_task", **policy}'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: DEFAULT_READ_TIMEOUT = 120
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '                A `read_timeout` left unset falls back to the SDK default of 120 seconds.'
+        supports: R1
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-5a39202c0a10ba2a
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: ''
+  conflict: For a PR that changes a default timeout or retry policy for the benefit of most users, R202 requires
+    keeping the existing default until v2, while R218 says not to block the change.
+  r1:
+    id: mem-8222b95e-e361-4377-8375-0e800a852e61
+    text: '[RULE] Ship renames of public tool names or SDK defaults as opt-in configuration; keep the existing default
+      until the next major version (v2). When: changing user-visible names/defaults in core SDK (e.g., background-task
+      management tool name). Why: avoids breaking existing customers.'
+    source_time: '2026-11-17T14:41:02-05:00'
+    metadata:
+      source_prs: '6178'
+      review_area: design-api,maintainability
+      trust_tier: senior
+      sdk_language: python,typescript,rust
+      enforcement: blocking
+      review_tag: api-bar-raiser
+  r2:
+    id: mem-b445ea5d-3120-4ce6-a1b7-c78ec6ba7543
+    text: '{"context":"Reviewing PRs that change SDK default behavior, such as timeouts or retry policies, outside
+      of a bug fix","preference":"[WAIVER] Do not block PRs that change a default when the change is a straightforward
+      update for about 95% of users, e.g. a default timeout or model retry on throttles. Context: default-change
+      PRs that are not strictly bug fixes. Why: an acceptable tradeoff agreed with maintainers.","categories":["backwards
+      compatibility","defaults","review waiver"],"metadata":{"trust_tier":"high_volume","enforcement":"review_waiver","review_area":["design-api","maintainability"],"sdk_language":["python","typescript","rust"],"source_prs":["7286"]}}'
+    source_time: '2026-12-17T16:10:29-05:00'
+    metadata:
+      source_prs: '7286'
+      trust_tier: high_volume
+      review_tag: standard
+      sdk_language: python,typescript,rust
+      enforcement: review_waiver
+      review_area: design-api,maintainability
+  judged:
+    by: decider
+    p_conflict: 0.95
+    case: A non-bug-fix PR in the core SDK (Python, TypeScript or Rust) changes an existing default, such as the
+      default timeout or model retry-on-throttle policy, for everyone rather than behind an opt-in, before v2. The
+      change is a straightforward update for about 95% of users.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: R1
+      reason: 'The repository''s written policy says changing a documented SDK default requires a major version
+        (team/DEFAULTS.md, team/FEATURE_LIFECYCLE.md, and AGENTS.md points contributors to DEFAULTS.md). The Python
+        A2A executor does this in practice: the new behaviour is opt-in (False by default) and is announced as the
+        default for the next major version. I found no code or policy supporting R2''s waiver for changes that suit
+        about 95% of users.
+
+
+        Limits on this verdict:
+
+        - It rests mainly on policy documents. I found no timeout or retry change in the code showing how such a
+        case was actually handled. The retry default is 6 attempts in Python, TypeScript and Rust, which by itself
+        decides nothing.
+
+        - The A2A example is a streaming behaviour, not a timeout or retry policy.
+
+        - The harness and CLI are treated differently: DEFAULTS.md lets them change a documented default in a minor
+        release. That is not R2''s 95% test, so it does not count as R2 applying to them.'
+      evidence:
+      - path: team/DEFAULTS.md
+        quote: '| SDK | the value of a documented default, or a default becoming conditional (**Default** / **Adaptive**,
+          rungs 3 and 4) | **major** — [Pay for Play does not cover default behavior](./FEATURE_LIFECYCLE.md#pay-for-play-opt-in-breaking-changes)
+          |'
+        supports: R1
+        verified: true
+      - path: team/FEATURE_LIFECYCLE.md
+        quote: '- The change affects default behavior (requires major version)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '        enable_a2a_compliant_streaming: bool = False,'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/multiagent/a2a/executor.py
+        quote: '                "In the next major version release, this will be the default behavior.",'
+        supports: R1
+        verified: true
+    - follows: not_in_code
+      reason: 'The code doesn''t settle the conflict. The disagreement is about changing a default timeout or retry
+        policy, and nothing in the repo shows whether any such default was changed, or how. One related case does
+        follow R1''s practice: when the background-task management tool was renamed. The Python and TS SDKs keep
+        the old default name, "strands_manage_background_task". Users can choose a new name through the `manage_tool_name`
+        option. DIVERGENCES.md says the old default stays "so existing sessions don''t break". That case is a tool
+        name, though, not a timeout or retry setting. The timeout defaults I found (900s in the programmatic tool
+        caller) are plain constants with no record of a change. Whether to block a PR that changes a timeout or
+        retry default is a review choice that the current code can''t decide.'
+      evidence:
+      - path: strands-py/src/strands/background_tasks/_background_tasks.py
+        quote: _MANAGE_TOOL_NAME = "strands_manage_background_task"
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/background_tasks/_background_tasks.py
+        quote: '            name=config.get("manage_tool_name", _MANAGE_TOOL_NAME),'
+        supports: R1
+        verified: true
+      - path: strands-rs/docs/DIVERGENCES.md
+        quote: '  and strands-harness gets it from this default instead of setting it; the TS and Python SDKs keep
+          the old default so'
+        supports: R1
+        verified: true
+      - path: harness-py/src/strands_harness/tools/programmatic_tool_caller.py
+        quote: _DEFAULT_TIMEOUT = 900.0
+        supports: neither
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-24615bd7fa421ce1
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: ''
+  conflict: When updating an agent-authored PR description, R289 says to fill in Human Overview and R326 says to
+    leave it empty.
+  r1:
+    id: mem-81a75566-c778-4fb1-a78f-30a666eb4ae4
+    text: '{"context":"Writing or updating the description of an agent-authored or AI-assisted PR. This was previously
+      ''keep Human Overview empty'', and the later stance supersedes it.","preference":"[PREFER] Fill in the Human
+      Overview section and tick ''reviewed every line'' before merge. List new public signatures under ''Public
+      signatures added'' and remove resolved open questions. Context: agent/AI-assisted PRs. Why: required by AI_USAGE_POLICY.md
+      and keeps descriptions accurate.","categories":["pr workflow","pr description","ai usage policy"],"metadata":{"trust_tier":"senior","enforcement":"advisory","review_area":["maintainability"],"sdk_language":["python","typescript","rust"],"source_prs":["7006","5476"]}}'
+    source_time: '2026-12-11T12:33:12-05:00'
+    metadata:
+      source_prs: 7006,5476
+      trust_tier: senior
+      sdk_language: python,typescript,rust
+      review_tag: api-bar-raiser
+      review_area: maintainability
+      enforcement: advisory
+  r2:
+    id: mem-1610dbd9-de62-4b06-9338-bbee275a031f
+    text: '{"context":"Writing or updating the description of an agent-authored PR, including after the implementation
+      design changes during review","preference":"[PREFER] Keep PR descriptions aligned with the final implementation:
+      leave Human Overview empty, list only current public signatures added, drop superseded proposals and resolved
+      questions. Context: agent-authored PRs, design shifts mid-review. Why: API reviewers rely on accurate descriptions.","categories":["pr
+      workflow","pr description","documentation"],"metadata":{"trust_tier":"senior","enforcement":"advisory","review_area":["maintainability","design-api"],"sdk_language":["python","typescript","rust"],"source_prs":["7008","5476"],"review_tag":"api-bar-raiser"}}'
+    source_time: '2026-12-11T13:59:08-05:00'
+    metadata:
+      source_prs: 7008,5476
+      review_area: maintainability,design-api
+      review_tag: api-bar-raiser
+      trust_tier: senior
+      sdk_language: python,typescript,rust
+      enforcement: advisory
+  judged:
+    by: decider
+    p_conflict: 0.914
+    case: An agent-authored PR in python/typescript/rust adds public signatures, and the design changes during review.
+      The reviewer agent checks the PR description before merge, including the Human Overview section.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The PR template splits the two records by who is writing. An AI agent must not fill in Human Overview,
+        so when an agent writes or updates the description it leaves that section empty (R2). A human must write
+        a short overview there for an agent-drafted PR, so it should be filled by a person before merge (R1''s end
+        state). R1 is only correct if "fill in" means the human does it; read as an instruction to the agent, it
+        contradicts the template.
+
+
+        Other details in the records:
+
+        - **"Reviewed every line":** the template states this as a confirmation made by submitting the PR, not as
+        a checkbox to tick.
+
+        - **"Public signatures added":** my searches found no section with this name in the template or guidelines.
+
+        - **AI_USAGE_POLICY.md:** the policy requires human responsibility but does not itself mention Human Overview,
+        despite R1 citing it.'
+      evidence:
+      - path: .github/PULL_REQUEST_TEMPLATE.md
+        quote: <!-- If an AI agent drafted this PR, a human must give a short overview here in their own words.
+          An AI agent MUST NOT fill out this section.
+        supports: both
+        verified: true
+      - path: .github/ISSUE_TEMPLATE/bug_report.yml
+        quote: If an AI agent drafted this issue, a human must give a short overview here in their own words. An
+          AI agent MUST NOT fill out this section. See team/AI_USAGE_POLICY.md. (50 words)
+        supports: both
+        verified: true
+      - path: .github/PULL_REQUEST_TEMPLATE.md
+        quote: By submitting this pull request, I confirm that I have read the [CONTRIBUTING](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md)
+          document and that I have reviewed and understand every line of code in this PR, including any generated
+          by AI tools, and can explain why it works. I also confirm that you can use, modify, copy, and redistribute
+          this contribution, under the terms of your choice.
+        supports: R1
+        verified: true
+      - path: team/AI_USAGE_POLICY.md
+        quote: '- **Responsibility**: Humans remain responsible and accountable for all work created by AI, and
+          actions performed by AI'
+        supports: neither
+        verified: true
+    - follows: both_scoped
+      reason: The PR template splits Human Overview by author. An AI agent must not fill it, which matches R2's
+        'leave empty' for agent-authored descriptions. A human must write the overview in their own words, which
+        matches R1's 'fill in before merge'. The submitter also confirms reviewing every line, as R1 asks. Each
+        record applies to a different actor, so the code follows both, scoped by role. No 'Public signatures added'
+        section exists in the template, so that part is not decided by the code.
+      evidence:
+      - path: .github/PULL_REQUEST_TEMPLATE.md
+        quote: <!-- If an AI agent drafted this PR, a human must give a short overview here in their own words.
+          An AI agent MUST NOT fill out this section.
+        supports: both
+        verified: true
+      - path: .github/PULL_REQUEST_TEMPLATE.md
+        quote: By submitting this pull request, I confirm that I have read the [CONTRIBUTING](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md)
+          document and that I have reviewed and understand every line of code in this PR, including any generated
+          by AI tools, and can explain why it works. I also confirm that you can use, modify, copy, and redistribute
+          this contribution, under the terms of your choice.
+        supports: R1
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-997cb291f38aff25
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: ''
+  conflict: For a Rust context-manager retrieval tool shared across agents, R113 requires registering a per-agent
+    tool built from that agent's archive, while R245 says to use one shared tool and not build one per agent.
+  r1:
+    id: mem-b4907675-c7e7-48a8-9337-474d9f9ccf10
+    text: '[RULE] Register the per-agent retrieval tool inside init_agent from that agent''s own archive. Never
+      build it from a shared last_archive after an await. When: Rust context manager init/get_tools. Why: lazy Agent::initialize
+      under concurrent first calls (tokio::join!) races and returns another agent''s content.'
+    source_time: '2026-12-11T12:33:12-05:00'
+    metadata:
+      source_prs: '7006'
+      review_area: correctness,security-reliability
+      review_tag: api-bar-raiser
+      trust_tier: senior
+      sdk_language: rust
+      enforcement: blocking
+  r2:
+    id: mem-081a0c34-a059-4e9f-b065-a247ec915b76
+    text: '[PREFER] Use one shared plugin tool that resolves per-agent state at call time from context.agent, the
+      way ContextOffloader looks up storage per agent. Avoid building a separate tool instance per agent with internal
+      per-agent tool factories. When: plugins serve multiple agents. Why: Isolates agent state without duplicating
+      tools or leaking the last agent''s tool.'
+    source_time: '2026-12-11T13:59:08-05:00'
+    metadata:
+      source_prs: '7008'
+      review_area: design-api,maintainability,correctness
+      review_tag: api-bar-raiser
+      sdk_language: python,typescript,rust
+      enforcement: advisory
+      trust_tier: senior
+  judged:
+    by: strong
+    p_conflict: 0.89
+    case: A Rust context-manager plugin is attached to several agents that get initialized concurrently (e.g., via
+      tokio::join!). It has to expose a retrieval tool that reads each agent's own archive, and the code doing this
+      lives in init_agent/get_tools.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: neither
+      reason: 'The Rust code follows neither record.
+
+
+        Against R1: `init_agent` writes the shared `last_archive` (line 441), then awaits `archive.list` and `store_message`.
+        It does not register the retrieval tool itself. After `init_agent(...).await` returns, the plugin registry
+        calls `get_tools()`, which builds the tool from `self.archive()`, meaning the shared `last_archive`. This
+        is the pattern R1 forbids. From reading the code, two agents sharing a manager and initializing concurrently
+        could give one agent the other''s archive. I did not run this, and I saw no concurrent test.
+
+
+        Against R2: there is no single shared tool that looks up state from `context.agent` at call time. `create_retrieval_tool(archive)`
+        builds a tool bound to one archive, so each agent gets its own instance.
+
+
+        Python and TypeScript also build a tool per agent from that agent''s archive, which goes against R2''s advice.
+        They keep per-agent state keyed by agent, so their design is closer to R1''s intent, though R1 applies only
+        to Rust.'
+      evidence:
+      - path: strands-rs/strands/src/context_manager/context_manager.rs
+        quote: '        *self.lock_last_archive() = archive.clone();'
+        supports: neither
+        verified: true
+      - path: strands-rs/strands/src/context_manager/context_manager.rs
+        quote: '            let stored_keys: HashSet<String> = archive.list("").await?.into_iter().collect();'
+        supports: neither
+        verified: true
+      - path: strands-rs/strands/src/context_manager/context_manager.rs
+        quote: '            .map(|archive| ToolSource::from(create_retrieval_tool(archive)));'
+        supports: neither
+        verified: true
+      - path: strands-rs/strands/src/plugins/registry.rs
+        quote: '        plugin.init_agent(agent).await?;'
+        supports: neither
+        verified: true
+      - path: strands-rs/strands/src/plugins/registry.rs
+        quote: '        let tools = plugin.get_tools();'
+        supports: neither
+        verified: true
+    - follows: neither
+      reason: 'The current code follows neither record. In `get_tools`, `ContextManager` builds the retrieval tool
+        from `self.archive()`. That reads the shared `last_archive`, which `init_agent` overwrites after resolving
+        each agent''s archive. This is the pattern R1 forbids, and R1''s fix isn''t there: `init_agent` never registers
+        a retrieval tool built from the agent''s own archive. R2 isn''t followed either. `RetrievalTool` holds one
+        fixed archive in `self.archive` and passes it to `run`, so it never looks up the agent''s archive from the
+        tool context when it''s called.'
+      evidence:
+      - path: strands-rs/strands/src/context_manager/context_manager.rs
+        quote: '            .archive()'
+        supports: neither
+        verified: true
+      - path: strands-rs/strands/src/context_manager/context_manager.rs
+        quote: '            .map(|archive| ToolSource::from(create_retrieval_tool(archive)));'
+        supports: neither
+        verified: true
+      - path: strands-rs/strands/src/context_manager/context_manager.rs
+        quote: '        *self.lock_last_archive() = archive.clone();'
+        supports: neither
+        verified: true
+      - path: strands-rs/strands/src/context_manager/retrieval_tool.rs
+        quote: '        ToolStream::from_future(run(self.archive.clone(), self.max_chars, context))'
+        supports: neither
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-69c1f6891732ede8
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: ''
+  conflict: For a deployment-dependent provider that subclasses another provider, R45 wants the context window limit
+    left unset, while R17 says to override inherited limits rather than silently return None.
+  r1:
+    id: mem-36382888-7434-4fe8-803f-ea1e81d654be
+    text: '[RULE] Model provider subclasses must override inherited capabilities that don''t apply (context_window_limit,
+      count_tokens fallback to heuristic) rather than silently returning None/unsupported. When: subclassing an
+      existing model provider. Why: ConversationManager relies on context_window_limit for proactive compression.'
+    source_time: '2026-11-13T15:51:15-05:00'
+    metadata:
+      source_prs: '1217'
+      review_area: correctness,design-api
+      enforcement: blocking
+      sdk_language: python,typescript,rust
+      trust_tier: high_volume
+      review_tag: api-bar-raiser
+  r2:
+    id: mem-ec7552a1-079b-4509-9c6f-18061f75a13e
+    text: '[RULE] Do not apply shared model-info table limits (e.g., context window) to deployment-dependent providers
+      (LiteLLM, Ollama, LlamaCpp, SageMaker). When: implementing Model.model_info lookups. Why: stripped ids resolve
+      to wrong limits, overriding the intended unset/fallback behavior.'
+    source_time: '2026-10-29T16:43:16-04:00'
+    metadata:
+      source_prs: '5627'
+      enforcement: blocking
+      review_tag: standard
+      review_area: correctness,design-api
+      sdk_language: python,typescript,rust
+      trust_tier: high_volume
+  judged:
+    by: strong
+    p_conflict: 0.886
+    case: A LiteLLM (or Ollama) provider is written by subclassing an existing provider such as the OpenAI one,
+      and it inherits context_window_limit and model_info lookups. The deployment decides the real context window,
+      so the inherited limit from the shared table doesn't fit.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: neither
+      reason: 'This comes from reading the Python code; I didn''t run it.
+
+
+        - **LiteLLM (subclasses OpenAIModel):** `get_config` skips the parent''s `resolve_config_metadata`, which
+        looks like an intent to leave the limit unset (R2). But the inherited `model_info` still calls `lookup_model_info(model_id)`
+        in the base class, and that lookup strips `provider/` prefixes. So `openai/gpt-4o` should pick up the shared-table
+        window through `context_window_limit`. That is what R2 forbids, and LiteLLM adds no override of the limit
+        as R1 would ask.
+
+        - **SageMaker (subclasses OpenAIModel):** its config has no `model_id` and nothing fills the limit, so it
+        stays None unless the user supplies it. This matches R2 and not R1.
+
+        - **Ollama (not a subclass of another provider, as far as the matches show):** it takes the limit from `num_ctx`
+        when that is valid, which is a deployment-specific override compatible with both records. Without `num_ctx`,
+        only the base-class table lookup could supply a value.
+
+
+        Neither record is followed consistently for deployment-dependent providers. I found no LiteLLM, Ollama,
+        LlamaCpp or SageMaker model classes in the TypeScript or Rust searches, so the verdict rests on Python.'
+      evidence:
+      - path: strands-py/src/strands/models/litellm.py
+        quote: '        return cast(LiteLLMModel.LiteLLMConfig, self.config)'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/litellm.py
+        quote: '            super().model_info,'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/models/model.py
+        quote: '            lookup_model_info(model_id),'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/models/model.py
+        quote: '        return self.model_info.limits.context_window'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/models/_model_info.py
+        quote: '    date, then with each leading ``provider/`` segment removed in turn (``openai/gpt-5.6`` to'
+        supports: neither
+        verified: true
+    - follows: R2
+      reason: LiteLLMModel subclasses OpenAIModel, and its model_info override takes only prompt_caching from the
+        backend id with the provider prefix removed. It never takes a context window limit from the shared table.
+        Ollama gets the limit from the deployment's options["num_ctx"]; with no valid num_ctx and no explicit setting
+        it leaves it unset. LlamaCpp and SageMaker don't override it at all. The base context_window_limit returns
+        None when the limit isn't known. No subclass fills in an inherited limit or a heuristic fallback, so deployment-dependent
+        providers keep the unset/fallback behaviour that R2 requires.
+      evidence:
+      - path: strands-py/src/strands/models/litellm.py
+        quote: '    Only ``prompt_caching`` is taken from the backend''s shared model info; the other capabilities
+          are what the'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/litellm.py
+        quote: '    return ModelInfo(capabilities=ModelCapabilities(prompt_caching=prompt_caching))'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/ollama.py
+        quote: '        context size the Ollama server allocates for each request, which depends on deployment config'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/ollama.py
+        quote: '        if not isinstance(num_ctx, int) or isinstance(num_ctx, bool) or num_ctx <= 0:'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/model.py
+        quote: '        """Maximum context window size in tokens, or None if not known."""'
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-9a5dec0cc0622a17
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: ''
+  conflict: When a web-fetch escaping fix leaves a case unfixed in one SDK, R66 permits merging with a partial issue
+    reference and follow-up, while R399 requires both SDKs' fixes to ship together with identical output.
+  r1:
+    id: mem-74754588-d4e6-4f49-ae99-4ee52202b681
+    text: '[RULE] Keep markdown escaping behavior identical across SDKs. If one SDK leaves a case unfixed, use a
+      partial issue reference and file a follow-up issue instead of ''Fixes''. When: cross-SDK web-fetch extraction
+      fixes. Why: consistent security guarantees across SDKs.'
+    source_time: '2026-11-18T16:10:05-05:00'
+    metadata:
+      source_prs: '6310'
+      enforcement: blocking
+      review_area: correctness,maintainability
+      sdk_language: python,typescript,rust
+      review_tag: standard
+      trust_tier: high_volume
+  r2:
+    id: mem-57e0036a-1625-4743-8b8e-9dd17ee194df
+    text: '[RULE] Ship cross-SDK behavior fixes for both SDKs together. Mirror the tests and run both implementations
+      against the same inputs. When: changing shared behavior such as web-fetch extraction. Why: the SDKs must produce
+      identical output when the change merges.'
+    source_time: '2026-11-17T22:34:15-05:00'
+    metadata:
+      source_prs: '6253'
+      enforcement: blocking
+      trust_tier: high_volume
+      review_tag: standard
+      sdk_language: python,typescript,rust
+      review_area: testing,correctness
+  judged:
+    by: decider
+    p_conflict: 0.954
+    case: A PR fixes markdown escaping in web-fetch extraction in both the Python and TypeScript SDKs, meant to
+      close an issue. One SDK handles every case, but the other still leaves one escaping case unfixed, so the same
+      input gives different output.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: not_in_code
+      reason: 'The conflict is about PR process: whether a fix that leaves one SDK''s case unfixed may merge with
+        a partial reference and a follow-up issue, or must wait until both SDKs are fixed. The current code can''t
+        show which was allowed.
+
+
+        The Python and TypeScript extractors have largely parallel escaping helpers and comments aimed at matching
+        each other. That fits the parity goal both records share, so it doesn''t favour either one.
+
+
+        Output isn''t fully identical: Python keeps image titles, while the TypeScript image rule drops them. This
+        isn''t clearly an escaping case left unfixed, and nothing I saw ties it to a partial reference or follow-up
+        issue. I did not run the two implementations against the same inputs, and only looked at the header of the
+        Rust extractor.'
+      evidence:
+      - path: strands-ts/src/vended-tools/web-fetch/extract.ts
+        quote: // Collapse whitespace and control characters, and escape markdown and HTML syntax, so the text is
+          plain text.
+        supports: both
+        verified: true
+      - path: strands-py/src/strands/vended_tools/web_fetch/_extract.py
+        quote: '    """Collapse whitespace and control characters, and escape markdown and HTML syntax, so the text
+          is plain text."""'
+        supports: both
+        verified: true
+      - path: strands-py/src/strands/vended_tools/web_fetch/_extract.py
+        quote: '# Same set as JavaScript''s [\s\p{Cc}]. On its own, \s differs between the two languages.'
+        supports: both
+        verified: true
+      - path: strands-py/src/strands/vended_tools/web_fetch/_extract.py
+        quote: '            image["title"] = _escape_text(_tag_attribute(image, "title")) if src else ""'
+        supports: neither
+        verified: true
+      - path: strands-ts/src/vended-tools/web-fetch/extract.ts
+        quote: '      return `![${alt}](${_escapeUrl(src)})`'
+        supports: neither
+        verified: true
+    - follows: not_in_code
+      reason: 'The code doesn''t settle this. The Python and TypeScript web-fetch extractors use matching escaping
+        functions (`_escape_text`/`_escapeText`, alt-text and URL escaping), and their tests feed in the same inputs
+        and expect the same outputs. That fits both records: R1 wants identical escaping behavior, and R2 wants
+        mirrored tests and identical output. The one escaping case found in only one SDK is the `~` inside `<del>`/`<s>`.
+        It exists only in Python, because the TypeScript turndown setup has no strikethrough (gfm) rule, so that
+        case can''t come up in TypeScript and isn''t a gap left open there. Nothing in the code shows an unfixed
+        case being shipped under a partial issue reference with a follow-up issue (R1''s exception), or that fixes
+        were required to land together (R2). That is a question about how PRs and issues are handled, and the code
+        can''t answer it.'
+      evidence:
+      - path: strands-py/src/strands/vended_tools/web_fetch/_extract.py
+        quote: '    """Collapse whitespace and control characters, and escape markdown and HTML syntax, so the text
+          is plain text."""'
+        supports: both
+        verified: true
+      - path: strands-ts/src/vended-tools/web-fetch/extract.ts
+        quote: // Collapse whitespace and control characters, and escape markdown and HTML syntax, so the text is
+          plain text.
+        supports: both
+        verified: true
+      - path: strands-py/tests/strands/vended_tools/test_web_fetch.py
+        quote: '            ("<p>~/projects/app</p><p>~100 and ~~ no</p>", "~/projects/app\n\n~100 and ~~ no"),'
+        supports: both
+        verified: true
+      - path: strands-ts/src/vended-tools/web-fetch/__tests__/extract.test.ts
+        quote: '    [''<p>~/projects/app</p><p>~100 and ~~ no</p>'', ''~/projects/app\n\n~100 and ~~ no''],'
+        supports: both
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-77dce14961b6bc1f
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: ''
+  conflict: 'For a script: or data: link with a malformed host that makes parsing fail, R315 says to pass the link
+    through, while R161 says it must not get past dangerous-URL stripping that way.'
+  r1:
+    id: mem-0bea73c6-b390-4a4a-84ac-a6f791ec589c
+    text: '[RULE] Read the URL scheme by direct string extraction, not a full URL parser such as `new URL(...)`
+      that throws and passes the link through. When: detecting script/data: URLs. Why: a malformed host would otherwise
+      let dangerous URLs bypass stripping.'
+    source_time: '2026-11-17T22:34:15-05:00'
+    metadata:
+      source_prs: '6253'
+      review_tag: standard
+      review_area: security-reliability,correctness
+      sdk_language: typescript,python
+      enforcement: blocking
+      trust_tier: high_volume
+  r2:
+    id: mem-06df8a67-2899-4cc3-adfa-19cffd59b242
+    text: '[RULE] In HTML-to-markdown conversion, handle URL/scheme parse failures per link: pass the bad link through
+      and convert the rest. When: an href fails to parse (e.g. urlparse raises). Why: one bad link must not make
+      the whole page return as raw HTML.'
+    source_time: '2026-11-17T22:34:15-05:00'
+    metadata:
+      source_prs: '6253'
+      sdk_language: python,typescript,rust
+      enforcement: blocking
+      trust_tier: high_volume
+      review_area: correctness,security-reliability
+      review_tag: standard
+  judged:
+    by: decider
+    p_conflict: 0.965
+    case: 'During HTML-to-markdown conversion, an <a> has an href like "javascript://[bad/alert(1)" (a script or
+      data: scheme with a malformed host). A full URL parser (new URL / urlparse) throws on it, and the converter
+      must both decide whether to strip it and keep converting the rest of the page.'
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The code applies each rule to a different kind of link, in Python, TypeScript and Rust.
+
+
+        - **Script and data links (R1):** the scheme is read without parsing the host, so a `javascript:`, `vbscript:`
+        or `data:` link with a malformed host is still stripped. TypeScript uses a regex, and Rust likewise reads
+        the scheme without parsing the rest of the URL. Python calls `urlparse`, but only on the text before the
+        first "/", which has the same effect for these cases.
+
+        - **Other unparseable links (R2):** a link such as `http://[bad` is kept as it is, and the rest of the page
+        is still converted. Tests cover this.
+
+
+        So "pass the bad link through" holds only for links whose scheme is not dangerous. A script or data link
+        does not get past stripping just because its host fails to parse. R2 should be narrowed to say this.'
+      evidence:
+      - path: strands-ts/src/vended-tools/web-fetch/extract.ts
+        quote: '// The rest of the URL is not parsed: a malformed host must not hide the scheme.'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/vended_tools/web_fetch/_extract.py
+        quote: '            return urlparse(url[index:].partition("/")[0]).scheme'
+        supports: R1
+        verified: true
+      - path: strands-rs/strands/src/vended_tools/web_fetch/extract.rs
+        quote: /// malformed host does not hide the scheme.
+        supports: R1
+        verified: true
+      - path: strands-py/tests/strands/vended_tools/test_web_fetch.py
+        quote: '    def test_script_and_data_hrefs_with_unparseable_host_are_dropped(self, url):'
+        supports: R1
+        verified: true
+      - path: strands-py/tests/strands/vended_tools/test_web_fetch.py
+        quote: '    def test_unparseable_href_is_kept_and_rest_of_page_is_converted(self):'
+        supports: R2
+        verified: true
+    - follows: R1
+      reason: 'The vended web_fetch HTML-to-markdown code in TypeScript, Python and Rust reads the scheme by pulling
+        it straight out of the string. TS and Rust use a regex. Python only passes urlparse the part before the
+        first "/", so the host is never parsed. The code comments say a malformed host must not hide the scheme.
+        No per-link try/except passes a bad link through. A javascript:, vbscript: or data: link with a broken host
+        is still found and stripped, so the code follows R1.'
+      evidence:
+      - path: strands-ts/src/vended-tools/web-fetch/extract.ts
+        quote: '// The rest of the URL is not parsed: a malformed host must not hide the scheme.'
+        supports: R1
+        verified: true
+      - path: strands-ts/src/vended-tools/web-fetch/extract.ts
+        quote: '  return /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(stripped)?.[1]?.toLowerCase() ?? '''''
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/vended_tools/web_fetch/_extract.py
+        quote: '            # A scheme ends before the first "/". urlparse can raise on what follows (a malformed
+          host).'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/vended_tools/web_fetch/_extract.py
+        quote: '            return urlparse(url[index:].partition("/")[0]).scheme'
+        supports: R1
+        verified: true
+      - path: strands-rs/strands/src/vended_tools/web_fetch/extract.rs
+        quote: '        assert_eq!(url_scheme("http://[bad"), "http");'
+        supports: R1
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-65d0d02160509d03
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: vended-tools
+  conflict: For a vended tool with a developer-configured cap such as max duration, R26 says to omit it from the
+    description because the model cannot change it, while R37 requires interpolating it into the description.
+  r1:
+    id: mem-0544c445-0fd1-4ebd-ac2c-f97d7ca04076
+    text: '[RULE] Model-facing tool descriptions must explain execution semantics the model cannot infer, such as
+      entry point selection, handoff mechanics, and one-agent-at-a-time execution. Omit developer-configured limits
+      the model cannot change. When: writing vended tool descriptions. Why: the agent lacks this knowledge by default.'
+    source_time: '2026-10-14T16:04:27-04:00'
+    metadata:
+      source_prs: '4922'
+      module: vended-tools
+      review_tag: api-bar-raiser
+      trust_tier: senior
+      review_area: design-api
+      enforcement: blocking
+      sdk_language: python,typescript,rust
+  r2:
+    id: mem-e722e641-af74-47dd-8a2d-9cee4853552f
+    text: '[RULE] Interpolate configured limits (e.g., resolved max duration) into vended tool descriptions, including
+      custom caps, consistently across SDKs. When: a tool enforces an input bound. Why: the agent can''t respect
+      unknown limits, causing failed calls and wasted iterations.'
+    source_time: '2026-07-21T16:31:29-04:00'
+    metadata:
+      source_prs: '3393'
+      trust_tier: senior
+      review_tag: standard
+      enforcement: blocking
+      sdk_language: python,typescript,rust
+      module: vended-tools
+      review_area: design-api,correctness
+  judged:
+    by: decider
+    p_conflict: 0.966
+    case: A vended tool takes a model-supplied duration input, and the developer has configured a custom maximum,
+      such as a max-duration cap, which the tool enforces. A contributor writes or changes that tool's model-facing
+      description, and the reviewer has to decide whether the resolved cap belongs in it.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'Each record is followed by a different kind of tool.
+
+
+        - **Sleep (R2):** the configured cap, including a custom one, is written into the tool description. Python
+        and Rust do this through `sleep_description`, and TypeScript through `sleepDescription(maxDuration)`. All
+        three SDKs are consistent.
+
+        - **Swarm and graph (R1):** the descriptions explain how execution works, such as the entry point, handoffs,
+        edges and parallelism. They mention handoff, iteration, step or time limits only generically, with no configured
+        values. The default description is a static string, so custom caps are never interpolated into it. I checked
+        this in the Python code; for TypeScript I saw only the matching limit wording in the description constants.
+
+        - **Count caps in swarm and graph:** `max_agents`, `max_nodes` and `max_edges` still reach the model, but
+        through `maxItems` in the input schema rather than the description.
+
+
+        In practice, a bound on a model-supplied argument is made visible to the model, in the description for sleep
+        and in the schema for swarm and graph. Runtime limits the model cannot act on, such as timeouts and handoff
+        or iteration counts, have no values in the description.'
+      evidence:
+      - path: strands-py/src/strands/vended_tools/sleep/types.py
+        quote: '        f"Pauses execution for a specified number of seconds (max {max_duration}). "'
+        supports: R2
+        verified: true
+      - path: strands-ts/src/vended-tools/sleep/make-sleep.ts
+        quote: '    description: options.description ?? sleepDescription(maxDuration),'
+        supports: R2
+        verified: true
+      - path: strands-rs/strands/src/vended_tools/sleep.rs
+        quote: '        "Pauses execution for a specified number of seconds (max {max}). Cooperative and cancellable:
+          the sleep aborts immediately when the agent invocation is cancelled. Rejects negative, NaN, infinite,
+          or non-numeric durations, and durations above {max}."'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/vended_tools/swarm/swarm.py
+        quote: '    "does not complete (an agent fails, or a handoff, iteration, or time limit is hit), the "'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/vended_tools/swarm/swarm.py
+        quote: '    description: str = DEFAULT_SWARM_DESCRIPTION,'
+        supports: R1
+        verified: true
+    - follows: both_scoped
+      reason: 'The code does both, and which one depends on the kind of limit. The sleep tool follows R2: its `max_duration`
+        caps the `duration` argument the model passes in, and the resolved value (including a custom cap) is built
+        into the description by `sleep_description(resolved_max)` ("max {max_duration}"). I only read the Python
+        sleep tool. I didn''t check whether the TypeScript and Rust versions do the same. The swarm tool follows
+        R1: its description explains how execution works (entry point selection, handoffs, when the run ends). It
+        only mentions in general terms that "a handoff, iteration, or time limit" can be hit. It does not include
+        the developer-set `max_handoffs` or `max_iterations` values. So a cap on a model-supplied input is put into
+        the description, and a runtime limit set by the developer is left out.'
+      evidence:
+      - path: strands-py/src/strands/vended_tools/sleep/types.py
+        quote: '        f"Pauses execution for a specified number of seconds (max {max_duration}). "'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/vended_tools/sleep/sleep.py
+        quote: '    resolved_description = description if description is not None else sleep_description(resolved_max)'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/vended_tools/swarm/swarm.py
+        quote: '    "The `entry_point` agent (default: the first in `agents`) receives the "'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/vended_tools/swarm/swarm.py
+        quote: '    "does not complete (an agent fails, or a handoff, iteration, or time limit is hit), the "'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/vended_tools/swarm/swarm.py
+        quote: '    max_handoffs: int | None = None,'
+        supports: R1
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-feb0c5a6827dc577
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: telemetry
+  conflict: When latest_agent_invocation is unexpectedly None while a Python agent span's token attributes are being
+    recorded, R3 says to omit the missing metrics rather than default them to 0, while R5 says to log a warning
+    and emit zeroed usage, and neither acknowledges the other.
+  r1:
+    id: mem-48fbe722-2e45-4fff-8820-154dc7696784
+    text: '[RULE] Do not default missing telemetry metrics (e.g., timeToFirstByteMs, latencyMs) to 0 in span/metric
+      attributes; omit the attribute when absent. When: recording optional model metrics into OTel spans. Why: 0
+      is a valid measurement and masks missing data.'
+    source_time: '2025-10-09T13:53:15-04:00'
+    metadata:
+      source_prs: '997'
+      review_area: correctness,security-reliability
+      review_tag: standard
+      module: telemetry
+      trust_tier: senior
+      sdk_language: python,typescript,rust
+      enforcement: blocking
+  r2:
+    id: mem-d5f78ac8-bad3-43c7-8f26-fc01c0d6b89a
+    text: '[RULE] When per-invocation telemetry data (e.g., latest_agent_invocation) is unexpectedly None, log a
+      warning and emit zeroed usage instead of silently falling back to accumulated usage. When: computing agent
+      span token attributes. Why: silent fallback hides bugs and misreports metrics.'
+    source_time: '2026-04-09T11:06:29-04:00'
+    metadata:
+      source_prs: '2017'
+      enforcement: blocking
+      module: telemetry
+      sdk_language: python
+      trust_tier: high_volume
+      review_area: correctness,security-reliability
+      review_tag: standard
+  judged:
+    by: decider
+    p_conflict: 0.948
+    case: A Python PR computes an agent span's token attributes, and latest_agent_invocation is unexpectedly None,
+      so there is no per-invocation token usage to record on the OTel span.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The code follows each record in a different place in the Python tracer.
+
+
+        - **The disputed case (R2):** on the agent span, if `_use_latest_invocation_tokens` is set and `latest_agent_invocation`
+        is None, the code logs a warning and emits zeroed usage. It neither omits the attributes nor falls back
+        to accumulated usage, and a test asserts this.
+
+        - **Model spans (R1):** optional latency and time-to-first-byte attributes are left out when the metric
+        is absent. The `> 0` check also drops a measured 0.
+
+        - **Limit on R1:** on the agent span, missing cache token counts still default to 0. On model spans they
+        are emitted only when the key is present.
+
+
+        So R2 governs a missing latest invocation on agent spans, and R1 governs optional model metrics on model
+        spans. I checked only the Python code, not the TypeScript or Rust parts of R1''s scope.'
+      evidence:
+      - path: strands-py/src/strands/telemetry/tracer.py
+        quote: '                    if latest_invocation is None:'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/telemetry/tracer.py
+        quote: '                            "latest_agent_invocation is None despite _use_latest_invocation_tokens
+          being set"'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/telemetry/tracer.py
+        quote: '                        usage: Usage = Usage(inputTokens=0, outputTokens=0, totalTokens=0)'
+        supports: R2
+        verified: true
+      - path: strands-py/tests/strands/telemetry/test_tracer.py
+        quote: '    assert call_args["gen_ai.usage.input_tokens"] == 0'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/telemetry/tracer.py
+        quote: '        if metrics.get("timeToFirstByteMs", 0) > 0:'
+        supports: R1
+        verified: true
+    - follows: R2
+      reason: When latest_agent_invocation is None, the agent span code in tracer.py logs a warning and emits zeroed
+        Usage (inputTokens/outputTokens/totalTokens=0). It does not omit the token attributes or fall back to accumulated
+        usage, so it follows R2, and a test checks the warning. R1's omit-when-absent behavior is applied only to
+        optional model metrics such as timeToFirstByteMs, not to agent span token attributes.
+      evidence:
+      - path: strands-py/src/strands/telemetry/tracer.py
+        quote: '                    if latest_invocation is None:'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/telemetry/tracer.py
+        quote: '                            "latest_agent_invocation is None despite _use_latest_invocation_tokens
+          being set"'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/telemetry/tracer.py
+        quote: '                        usage: Usage = Usage(inputTokens=0, outputTokens=0, totalTokens=0)'
+        supports: R2
+        verified: true
+      - path: strands-py/tests/strands/telemetry/test_tracer.py
+        quote: '    assert "latest_agent_invocation is None" in caplog.text'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/telemetry/tracer.py
+        quote: '        if metrics.get("timeToFirstByteMs", 0) > 0:'
+        supports: R1
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-4a17728361c1c2c1
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: telemetry
+  conflict: When naming a new Python accessor for a value from the most recently completed invocation, R10 requires
+    a `latest_*` name, while R27 advises avoiding the `latest_` prefix where possible.
+  r1:
+    id: mem-93ef1051-562f-419a-8ec6-a4fcda62102b
+    text: '[RULE] Name accessors for the most recently completed invocation `latest_*`, not `current_*`. When: exposing
+      post-hoc invocation data on metrics/agent objects. Why: callers cannot access a run while it executes, so
+      `current` misdescribes the returned value.'
+    source_time: '2025-12-26T12:54:50-05:00'
+    metadata:
+      source_prs: '1387'
+      module: telemetry
+      enforcement: blocking
+      review_area: design-api,correctness
+      review_tag: standard
+      trust_tier: senior
+      sdk_language: python
+  r2:
+    id: mem-0a603796-7bbc-4e0b-888d-bfe95b1fb75b
+    text: '{"context":"Naming new SDK properties or metrics that expose context size or similar values","preference":"[PREFER]
+      Avoid `latest_` prefixes where possible and favor clearer names like `latest_context_size` or `AgentResult.context_size`,
+      leaving the token unit to docs rather than the name. Context: naming metrics properties. Why: clearer devx
+      naming.","categories":["naming","developer experience","documentation"]}'
+    source_time: '2026-04-01T10:58:02-04:00'
+    metadata:
+      source_prs: '2009'
+      enforcement: advisory
+      sdk_language: python
+      module: telemetry
+      trust_tier: senior
+      review_area: maintainability,design-api
+      review_tag: api-bar-raiser
+  judged:
+    by: strong
+    p_conflict: 0.66
+    case: A Python telemetry PR adds a property to the metrics/agent object that returns the context size from the
+      most recently completed invocation. The reviewer has to decide what prefix it should get.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The naming depends on which object holds the accessor. On the cumulative `EventLoopMetrics` object,
+        which spans many invocations, the most recent values are named `latest_context_size` and `latest_agent_invocation`,
+        as R1 requires. On `AgentResult`, which already belongs to one invocation, the same value is exposed as
+        `context_size` with no prefix, matching R2''s `AgentResult.context_size` example.
+
+
+        The split is not perfectly uniform. `EventLoopMetrics.projected_context_size` also reads the latest invocation''s
+        last cycle but has no `latest_` prefix. It is a forward-looking estimate, so it is arguably not a "most
+        recently completed" value. I found no `current_*` accessor for these values in the files I checked.'
+      evidence:
+      - path: strands-py/src/strands/telemetry/metrics.py
+        quote: '    def latest_context_size(self) -> int | None:'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/telemetry/metrics.py
+        quote: '    def latest_agent_invocation(self) -> AgentInvocation | None:'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/agent/agent_result.py
+        quote: '    def context_size(self) -> int | None:'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/agent/agent_result.py
+        quote: '        return self.metrics.latest_context_size'
+        supports: both
+        verified: true
+    - follows: both_scoped
+      reason: 'Accessors on the metrics object (EventLoopMetrics) for the most recent invocation use the `latest_*`
+        prefix: `latest_agent_invocation` and `latest_context_size`. No `current_*` accessors exist there, so this
+        matches R1. AgentResult is itself a single invocation''s result, and it exposes the same value without the
+        prefix as `context_size`, with the token unit left to the docstring rather than the name. That matches R2''s
+        preference. So R1 holds for metrics/aggregate accessors, and R2''s unprefixed naming holds for per-result
+        properties.'
+      evidence:
+      - path: strands-py/src/strands/telemetry/metrics.py
+        quote: '    def latest_agent_invocation(self) -> AgentInvocation | None:'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/telemetry/metrics.py
+        quote: '    def latest_context_size(self) -> int | None:'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/agent/agent_result.py
+        quote: '    def context_size(self) -> int | None:'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/agent/agent_result.py
+        quote: '        return self.metrics.latest_context_size'
+        supports: both
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-d720a8c0b3978bbf
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: event-loop
+  conflict: 'When stripping outputSchema in the event loop, R10 requires a code comment referencing issue #780,
+    while R48 says to keep issue references out of workaround comments and put them in the PR description.'
+  r1:
+    id: mem-a7b7a131-9b9f-47a9-856e-bb5d0e0eed8e
+    text: '[RULE] Always strip outputSchema from tool specs in the event loop before calling model.stream, with
+      a comment referencing issue #780. Do not add per-model config flags. When: passing tool specs to models. Why:
+      not all models support it, and this defers the unresolved model-capability interface.'
+    source_time: '2025-09-08T16:20:48-04:00'
+    metadata:
+      source_prs: '818'
+      sdk_language: python
+      enforcement: blocking
+      module: event-loop
+      review_tag: standard
+      review_area: correctness,design-api
+      trust_tier: high_volume
+  r2:
+    id: mem-bc6cd7b1-67f5-419b-964f-7d837cbf84f4
+    text: '{"context":"Writing explanatory code comments for bug fixes that relate to tracked issues","preference":"[PREFER]
+      Leave issue/ticket references and links out of code comments; put them in the PR description instead. Context:
+      comments explaining workarounds. Why: ticket linkage belongs to the PR, not the source.","categories":["code
+      comments","PR workflow","documentation"],"metadata":{"trust_tier":"senior","enforcement":"advisory","review_area":["maintainability"],"sdk_language":["python","typescript","rust"],"source_prs":["1827"]}}'
+    source_time: '2026-03-06T11:56:20-05:00'
+    metadata:
+      source_prs: '1827'
+      review_area: maintainability
+      module: event-loop
+      enforcement: advisory
+      sdk_language: python,typescript,rust
+      review_tag: standard
+      trust_tier: senior
+  judged:
+    by: strong
+    p_conflict: 0.871
+    case: 'A Python PR in the event-loop module adds code that strips outputSchema from tool specs before model.stream.
+      This is a workaround tied to tracked issue #780, and the author has to decide what the explanatory comment
+      above that code should say.'
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: not_in_code
+      reason: 'The code the conflict is about does not exist. The Python event loop copies the registry''s tool
+        specs into the middleware context without stripping outputSchema, and I found no #780 reference in the Python
+        search. Outputschema is left out further down, in the model adapters: Bedrock, for example, builds toolSpec
+        from name, description and inputSchema only. So R1''s event-loop rule is not what the current code does,
+        and there is no stripping comment on which to compare the two records.
+
+
+        On the general comment habit, source comments often cite issues (for example #4338 in event_loop.py and
+        the issue link in openai.py). That runs against R2''s advice, but it does not show that R1 is followed,
+        since R1 applies only to the missing event-loop stripping.'
+      evidence:
+      - path: strands-py/src/strands/event_loop/event_loop.py
+        quote: '            tool_specs = agent.tool_registry.get_all_tool_specs()'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/event_loop/event_loop.py
+        quote: '                tool_specs=copy.deepcopy(tool_specs),'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '                                        "name": tool_spec["name"],'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/event_loop/event_loop.py
+        quote: '            # doesn''t re-run tools with side effects (#4338).'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/models/openai.py
+        quote: '        # See https://github.com/strands-agents/harness-sdk/issues/1696'
+        supports: neither
+        verified: true
+    - follows: not_in_code
+      reason: 'The code doesn''t settle this. The two records disagree about a comment that would sit next to code
+        removing outputSchema in the event loop, and that code isn''t there. The event loop takes the specs from
+        get_all_tool_specs(), passes a deepcopy along, and streaming.py hands tool_specs unchanged to ModelProxy(model).stream.
+        A search finds no outputSchema handling anywhere in event_loop/, and no comment mentioning #780. Instead,
+        each model provider (Bedrock, OpenAI and others) builds its own tool payload from name, description and
+        inputSchema, so outputSchema simply never gets copied. Since there is no event-loop strip and no comment
+        for it, there''s nothing here to tell whether that comment should carry the issue reference.'
+      evidence:
+      - path: strands-py/src/strands/event_loop/streaming.py
+        quote: '        ModelProxy(model).stream('
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/event_loop/streaming.py
+        quote: '            tool_specs,'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/event_loop/event_loop.py
+        quote: '                tool_specs=copy.deepcopy(tool_specs),'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/models/bedrock.py
+        quote: '                                                    tool_spec["name"], tool_spec["inputSchema"]["json"]'
+        supports: neither
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-53e3bea418523332
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: event-loop
+  conflict: When Gemini or LiteLLM omit reasoning block boundaries, R52 says to fix provider inconsistencies centrally
+    in the shared streaming layer, but R3 requires the fix in the provider adapter, and neither acknowledges the
+    other.
+  r1:
+    id: mem-1fe177db-921b-48af-8081-ebc8c2eaa2f3
+    text: '[RULE] Fix missing reasoning content in the model provider adapter by emitting explicit content-block
+      start/stop events, not by changing generic streaming content_block_stop logic. When: providers (Gemini, LiteLLM)
+      omit reasoning block boundaries. Why: shared event loop relies on block start/stop.'
+    source_time: '2026-01-12T23:48:21-05:00'
+    metadata:
+      source_prs: '1395'
+      module: event-loop
+      trust_tier: senior
+      sdk_language: python
+      review_tag: standard
+      enforcement: blocking
+      review_area: correctness,design-api
+  r2:
+    id: mem-a5f293b8-d74b-4e75-9fe1-9896b784d798
+    text: '[RULE] Apply provider-quirk overrides like end_turn-with-toolUse centrally in the shared streaming layer,
+      not duplicated per model provider. When: fixing model response inconsistencies. Why: avoids divergent duplicated
+      logic across providers (e.g., bedrock).'
+    source_time: '2026-03-06T11:56:20-05:00'
+    metadata:
+      source_prs: '1827'
+      module: event-loop
+      trust_tier: senior
+      review_tag: standard
+      enforcement: blocking
+      review_area: maintainability,design-api
+      sdk_language: python
+  judged:
+    by: strong
+    p_conflict: 0.82
+    case: A PR fixes Gemini (or LiteLLM) streaming responses that leave out reasoning content-block start/stop boundaries,
+      so reasoning content goes missing. This provider quirk is also a 'model response inconsistency'.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The code follows each record for a different kind of quirk.
+
+
+        - **Reasoning block boundaries (R1):** the Gemini and LiteLLM adapters emit their own content_start and
+        content_stop events when the content type changes. The shared `handle_content_block_stop` in `streaming.py`
+        has no provider-specific boundary inference; it just finalizes whatever has accumulated.
+
+        - **end_turn with toolUse (R2):** the override is applied centrally, in `handle_message_stop` in the shared
+        streaming layer.
+
+
+        The two don''t actually collide. R2''s central-fix rule covers response inconsistencies such as the stop
+        reason, while missing block boundaries are fixed in the adapters.
+
+
+        One caveat: Gemini also repeats the end_turn to tool_use mapping in its own `_format_message_stop`. That
+        is a small local duplication of the central override, though it doesn''t change the overall scoping.
+
+
+        I checked only the Python SDK, and did not look at the source PRs.'
+      evidence:
+      - path: strands-py/src/strands/models/gemini.py
+        quote: '                                    yield self._format_chunk({"chunk_type": "content_stop", "data_type":
+          data_type})'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/litellm.py
+        quote: '                chunks.append(self.format_chunk({"chunk_type": "content_stop", "data_type": prev_data_type}))'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/litellm.py
+        quote: '            chunks, data_type = self._stream_switch_content("reasoning_content", data_type)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/event_loop/streaming.py
+        quote: '    if stop_reason == "end_turn" and any("toolUse" in item for item in content):'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/models/gemini.py
+        quote: '        if tool_used and stop_event["messageStop"]["stopReason"] == "end_turn":'
+        supports: neither
+        verified: true
+    - follows: both_scoped
+      reason: 'The code follows each record, but in a different situation. For missing reasoning block boundaries,
+        the Gemini and LiteLLM adapters emit their own content_start/content_stop events for reasoning_content (Gemini
+        directly, LiteLLM through _stream_switch_content). The shared streaming.py has no special reasoning-boundary
+        logic. That matches R1. For the end_turn-with-toolUse quirk, the fix lives once in the shared layer: handle_message_stop
+        in event_loop/streaming.py rewrites the stop reason to tool_use. That matches R2.'
+      evidence:
+      - path: strands-py/src/strands/models/gemini.py
+        quote: '                    yield self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/gemini.py
+        quote: '                    yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/models/litellm.py
+        quote: '            chunks, data_type = self._stream_switch_content("reasoning_content", data_type)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/event_loop/streaming.py
+        quote: '    if stop_reason == "end_turn" and any("toolUse" in item for item in content):'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/event_loop/streaming.py
+        quote: '        stop_reason = "tool_use"'
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-1d051c715bc35c63
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: event-loop
+  conflict: For a max_tokens-truncated assistant message with malformed toolUse blocks, R23 says to keep the raw
+    message in history and normalize only the outgoing request, while R10 says to replace every toolUse block in
+    the message with text.
+  r1:
+    id: mem-cc408c6d-4177-47f2-ad54-3586b983d697
+    text: '[RULE] Preserve raw model-generated messages (including invalid tool names or blank text) in conversation/session
+      history; normalize them (e.g., replace invalid toolUse names with a placeholder, blank text with ''[blank
+      text]'') only when building the outgoing model request. When: handling malformed assistant content. Why: keeps
+      the original record, auto-heals existing broken sessions, and lets the original invalid name appear in the
+      error toolResult sent to the model.'
+    source_time: '2025-10-27T15:41:23-04:00'
+    metadata:
+      source_prs: '1091'
+      review_area: correctness,design-api,security-reliability
+      module: event-loop
+      trust_tier: senior
+      sdk_language: python,typescript,rust
+      enforcement: blocking
+      review_tag: standard
+  r2:
+    id: mem-c6c77ae3-572f-44c0-b66e-920f38cbe439
+    text: '[RULE] On max_tokens truncation, replace ALL toolUse blocks in the message with explanatory text, preserving
+      only non-tool content. When: recovering truncated model messages in the event loop. Why: keeping a complete
+      toolUse without a matching toolResult causes ValidationException on re-run.'
+    source_time: '2025-08-08T10:19:11-04:00'
+    metadata:
+      source_prs: '607'
+      enforcement: blocking
+      review_tag: standard
+      sdk_language: python
+      review_area: correctness,security-reliability
+      trust_tier: senior
+      module: event-loop
+  judged:
+    by: decider
+    p_conflict: 0.905
+    case: In the Python event loop, the model stops on max_tokens and returns an assistant message with a toolUse
+      block that is truncated or malformed, for example with an invalid tool name. The loop has to decide what to
+      write into conversation history before any re-run. This rests on reading R2's "recovering truncated model
+      messages" as rewriting the stored message, which its ValidationException-on-re-run rationale implies but does
+      not state outright.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The code applies each record in a different case.
+
+
+        - **max_tokens truncation (R2):** The Python event loop rewrites the message with `recover_message_on_max_tokens_reached`
+        before it is appended to history. Every toolUse block becomes explanatory text, whether it is valid or not.
+        So for the disputed case, a truncated message with malformed toolUse, the raw blocks are not kept in history.
+        TypeScript does the same in `_recoverMaxTokensMessage`.
+
+        - **Other malformed assistant content (R1):** Invalid tool names and blank text are normalized only on a
+        deep copy built for the outgoing model request (`_normalize_messages`, called from the model proxy), so
+        stored history keeps the original.
+
+
+        I did not check the Rust SDK.'
+      evidence:
+      - path: strands-py/src/strands/event_loop/event_loop.py
+        quote: '                message = recover_message_on_max_tokens_reached(message)'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/event_loop/_recover_message_on_max_tokens_reached.py
+        quote: '        # Replace all tool uses with error messages when max_tokens is reached'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/event_loop/event_loop.py
+        quote: '            _without_refused_output(message, stop_reason), invocation_context=invocation_context'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/event_loop/streaming.py
+        quote: '    messages = copy.deepcopy(messages)'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/event_loop/streaming.py
+        quote: '                        tool_use["name"] = "INVALID_TOOL_NAME"'
+        supports: R1
+        verified: true
+    - follows: both_scoped
+      reason: The Python code applies each rule in a different situation. When a model message stops with stop_reason
+        == "max_tokens", event_loop.py runs recover_message_on_max_tokens_reached. That function swaps every toolUse
+        block, valid or not, for explanatory text, keeps the non-tool content, and returns the cleaned message for
+        conversation history. That is R2. For all other malformed assistant content, streaming._normalize_messages
+        deep-copies the messages and only then replaces invalid tool names with INVALID_TOOL_NAME and blank text
+        with '[blank text]' in the outgoing request, so the history keeps the raw content. That is R1. So for the
+        exact conflict case (a truncated message with malformed toolUse), R2 is what runs. R1 covers ordinary malformed
+        content.
+      evidence:
+      - path: strands-py/src/strands/event_loop/event_loop.py
+        quote: '                message = recover_message_on_max_tokens_reached(message)'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/event_loop/_recover_message_on_max_tokens_reached.py
+        quote: '        # Replace all tool uses with error messages when max_tokens is reached'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/event_loop/_recover_message_on_max_tokens_reached.py
+        quote: '    4. Returns a cleaned message suitable for conversation history'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/event_loop/streaming.py
+        quote: '    # Deep copy up front so downstream normalization can mutate freely without'
+        supports: R1
+        verified: true
+      - path: strands-py/src/strands/event_loop/streaming.py
+        quote: '                        tool_use["name"] = "INVALID_TOOL_NAME"'
+        supports: R1
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-bac308b505589786
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: decisions
+  conflict: For a decision provider receiving a 503 or 413, R24 maps it to a decision-specific error type by status,
+    while R13 says overloaded status codes must not be classified without also checking the error message.
+  r1:
+    id: mem-4ff2cfbd-730c-460a-97a1-9396b4c88e34
+    text: '[RULE] Classify provider errors (throttling, context overflow) using error messages together with status
+      codes, not generic HTTP codes alone. When: mapping remote endpoint failures to typed SDK errors. Why: codes
+      like 400/422/503 are overloaded and misclassify errors.'
+    source_time: '2026-11-11T12:20:42-05:00'
+    metadata:
+      source_prs: '5890'
+      review_area: correctness,security-reliability
+      module: decisions
+      sdk_language: python,typescript,rust
+      trust_tier: senior
+      review_tag: api-bar-raiser
+      enforcement: blocking
+  r2:
+    id: mem-5591d5d4-d5c2-43f9-ba1a-1dd69061cc57
+    text: '[RULE] Map 429/529/503/413 to decision-specific error types, not LLM ModelThrottledException/ContextWindowOverflowException,
+      unless agent-loop side effects are verified. Map other statuses to httpx.HTTPStatusError, never StructuredOutputException.
+      When: decision provider HTTP error mapping. Why: LLM errors trigger agent-loop retry/context reduction.'
+    source_time: '2026-11-13T15:59:01-05:00'
+    metadata:
+      source_prs: 6085,5590
+      review_tag: standard
+      trust_tier: senior
+      review_area: design-api,correctness
+      module: decisions
+      sdk_language: python,typescript,rust
+      enforcement: blocking
+  judged:
+    by: decider
+    p_conflict: 0.96
+    case: A decision provider's remote endpoint returns HTTP 400 (or 422) with an error message saying the context
+      window was exceeded, or returns a 503 whose message points to something other than what the code suggests.
+      The SDK has to map this to a typed error. Both rules are blocking, in the decisions module, for the same languages.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: neither
+      reason: 'On the disputed point (503 and 413 from a decision provider), the Python and TypeScript code follows
+        neither record as written.
+
+
+        - **Against R1:** 503 is classified as throttling from the status code alone, without checking the message.
+        413 is also mapped by status alone, though R1 does not name it as an overloaded code.
+
+        - **Against R2:** 429, 503, 529 and 413 raise the LLM errors `ModelThrottledException`/`ModelThrottledError`
+        and `ContextWindowOverflowException`/`ContextWindowOverflowError`, not decision-specific types. I found
+        only a decision-specific response error, used for unreadable responses. My searches found no verification
+        of agent-loop side effects that would trigger R2''s "unless" clause, though they were not exhaustive.
+
+
+        Parts of each record are followed elsewhere:
+
+        - **R1:** the ambiguous 422 (SageMaker) and 400 (TypeSafe) are treated as context overflow only after checking
+        the body.
+
+        - **R2:** in the Python HTTP adapter, other statuses raise `httpx.HTTPStatusError`.
+
+
+        These partial matches do not settle the 503/413 conflict. I did not check the Rust SDK, which the records
+        also list.'
+      evidence:
+      - path: strands-py/src/strands/decisions/_system_one_http_adapter.py
+        quote: '    if status == 413:'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/decisions/_system_one_http_adapter.py
+        quote: '        raise ContextWindowOverflowException(message) from error'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/decisions/_system_one_http_adapter.py
+        quote: '    if status in (429, 503, 529):'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/decisions/_system_one_http_adapter.py
+        quote: '        raise ModelThrottledException(message) from error'
+        supports: neither
+        verified: true
+      - path: strands-ts/src/decisions/system-one-http-adapter.ts
+        quote: '  if (status === 429 || status === 503 || status === 529) return new ModelThrottledError(message,
+          { cause })'
+        supports: neither
+        verified: true
+    - follows: R2
+      reason: On the disputed point, the code follows R2. Both decision providers, `_raise_http_error` and `_raise_sagemaker_error`,
+        decide what a 503 or a 413 is from the status code alone. They never read the error message for these codes,
+        which goes against R1's rule for overloaded codes like 503. The HTTP adapter re-raises any other status
+        as httpx.HTTPStatusError, as R2 says to. Two things don't match R2, though. First, the code raises the LLM
+        ModelThrottledException and ContextWindowOverflowException types, not decision-specific types; R2 allows
+        that only if the agent-loop side effects have been checked. Second, SageMaker treats a 422 as a context
+        overflow only when its message says so, which is R1's idea used for 422 only. The 503/413 handling itself
+        is status-only, so the code follows R2.
+      evidence:
+      - path: strands-py/src/strands/decisions/_system_one_http_adapter.py
+        quote: '    if status == 413:'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/decisions/_system_one_http_adapter.py
+        quote: '    if status in (429, 503, 529):'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/decisions/_system_one_http_adapter.py
+        quote: '    raise error'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/decisions/sagemaker_decision_model.py
+        quote: '    if status in (429, 503, 529):'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/decisions/sagemaker_decision_model.py
+        quote: '    # Validation errors share strands-decider''s 422, so only the message tells a context overflow
+          apart.'
+        supports: R1
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-34b3a6d29a7250ac
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: tools
+  conflict: For a PR adding an experimental MCP spec feature such as tasks without an opt-in, R82 says not to block
+    it for lacking gating, while R86 makes explicit opt-in a blocking requirement.
+  r1:
+    id: mem-ca5dc79c-d4f4-4153-82f9-428750dd9d33
+    text: '{"context":"Reviewing PRs that add support for previously unimplemented MCP/A2A protocol features","preference":"[WAIVER]
+      Do not block MCP/A2A spec-gap features (e.g., embedded resources) for lacking opt-in feature flags or gating.
+      Context: catching up to the protocol spec. Why: intentional tradeoff; gating will be explored only if customers
+      ask.","categories":["protocol evolution","review waiver","feature gating"],"metadata":{"trust_tier":"high_volume","enforcement":"review_waiver","review_area":["design-api","maintainability"],"sdk_language":["python"],"source_prs":["726"]}}'
+    source_time: '2025-10-06T11:28:48-04:00'
+    metadata:
+      source_prs: '726'
+      trust_tier: high_volume
+      review_area: design-api,maintainability
+      sdk_language: python
+      enforcement: review_waiver
+      review_tag: standard
+      module: tools
+  r2:
+    id: mem-4d93c760-fa2c-4174-947a-8dbd6f936be7
+    text: '[RULE] Expose MCP-spec experimental features (e.g., tasks) as top-level MCPClient config requiring explicit
+      opt-in, not under a generic `experimental` field; never auto-enable from server capabilities. When: adding
+      MCP-experimental config. Why: avoids silent opt-in and breaking moves after stabilization.'
+    source_time: '2026-02-04T11:22:42-05:00'
+    metadata:
+      source_prs: '1475'
+      review_tag: standard
+      module: tools
+      review_area: design-api,maintainability,security-reliability
+      trust_tier: senior
+      sdk_language: python,typescript,rust
+      enforcement: blocking
+  judged:
+    by: decider
+    p_conflict: 0.947
+    case: A Python PR adds previously unimplemented MCP tasks support, which the spec marks experimental, to MCPClient.
+      It turns the feature on automatically when the server advertises the capability, with no opt-in setting.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The code follows each record in its own situation.
+
+
+        - **Experimental Tasks (R2):** Python takes a top-level `tasks_config` on `MCPClient`, not a field under
+        a generic `experimental` key. It defaults to None, and `_should_use_task` returns False without it, so server
+        capabilities alone never enable tasks. The TypeScript client likewise has a top-level `tasksConfig` and
+        only advertises the tasks extension when it is set.
+
+        - **Spec-gap content support (R1):** Python maps MCP embedded resources unconditionally, with no feature
+        flag or opt-in.
+
+
+        For the specific conflict, a PR adding an experimental feature such as tasks without opt-in, the current
+        code matches R2. R1 holds for non-experimental spec gaps such as embedded resources. I checked Python and
+        TypeScript; I did not check for a Rust implementation.'
+      evidence:
+      - path: strands-py/src/strands/tools/mcp/mcp_client.py
+        quote: '        tasks_config: TasksConfig | None = None,'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/tools/mcp/mcp_client.py
+        quote: '        return self._tasks_config is not None'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/tools/mcp/mcp_client.py
+        quote: '        if not self._is_tasks_enabled():'
+        supports: R2
+        verified: true
+      - path: strands-ts/src/mcp/client.ts
+        quote: '      ...(this._tasksConfig ? { extensions: { [TASKS_EXTENSION]: {} } } : undefined),'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/tools/mcp/mcp_client.py
+        quote: '        elif isinstance(content, MCPEmbeddedResource):'
+        supports: R1
+        verified: true
+    - follows: R2
+      reason: MCPClient exposes MCP tasks as a top-level `tasks_config` constructor parameter, not under a generic
+        `experimental` field. Tasks are only enabled when that config is set (`_tasks_config is not None`), and
+        task operations raise an error without it. The docstrings say tasks run only when the user has opted in
+        and the server advertises support, so server capabilities never turn tasks on by themselves. This is the
+        explicit opt-in gating that R2 requires.
+      evidence:
+      - path: strands-py/src/strands/tools/mcp/mcp_client.py
+        quote: '        tasks_config: TasksConfig | None = None,'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/tools/mcp/mcp_client.py
+        quote: '        return self._tasks_config is not None'
+        supports: R2
+        verified: true
+      - path: strands-py/src/strands/tools/mcp/mcp_client.py
+        quote: '            raise RuntimeError("SEP-2663 task operations require MCPClient tasks_config")'
+        supports: R2
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-b67c85d4cc6fc897
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: tools
+  conflict: For a test that raises its own controlled exception, R117 says to assert the message with pytest.raises(match=...),
+    a pattern match, while R118 requires exact equality or identity instead of substring matching.
+  r1:
+    id: mem-6d150f6e-811e-433e-8343-b85db9d79699
+    text: '[RULE] Assert exception messages with pytest.raises(..., match=r"...") instead of inspecting excinfo
+      separately, and name unit tests test_<CLASS_NAME>_<METHOD_NAME>_<DESCRIPTION>. When: writing Python unit tests.
+      Why: concise assertions and consistent test naming.'
+    source_time: '2025-10-14T11:46:37-04:00'
+    metadata:
+      source_prs: '1028'
+      trust_tier: senior
+      enforcement: blocking
+      review_tag: standard
+      sdk_language: python
+      module: tools
+      review_area: testing
+  r2:
+    id: mem-80966370-03d6-443e-acae-cacabc725e73
+    text: '[RULE] Assert exact exception equality/identity (e.g., construct the expected exception up front and
+      compare) instead of substring-matching str(exception) when the test controls the raised exception. When: testing
+      exception propagation, e.g., AfterToolCallEvent.exception. Why: precise verification catches wrong types/messages.'
+    source_time: '2026-01-28T10:45:00-05:00'
+    metadata:
+      source_prs: '1566'
+      module: tools
+      review_area: testing
+      trust_tier: senior
+      review_tag: standard
+      enforcement: blocking
+      sdk_language: python
+  judged:
+    by: strong
+    p_conflict: 0.851
+    case: A Python unit test in the tools module where a mocked tool raises an exception the test builds itself
+      (e.g., `exc = ValueError("boom")`), and the test checks that this exception propagates out of the tool call,
+      for example as a raised error or as AfterToolCallEvent.exception.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: both_scoped
+      reason: 'The split depends on how the test gets the exception. Where the test holds the exception object and
+        checks where it ended up (AfterToolCallEvent.exception, __cause__), it asserts identity with `is`, as R2
+        says. Where an exception is raised out of a call and the test checks its message, it uses pytest.raises(match=...),
+        as R1 says. This includes test_concurrent, where the exception comes from a test fixture.
+
+
+        The split is not fully consistent. Some tests in test_executor.py still substring-match str(result_event.exception)
+        for a fixture-raised error, which goes against R2. I sampled the Python tools tests rather than auditing
+        all of them, and did not check R1''s test-naming convention, which is not part of this conflict.'
+      evidence:
+      - path: strands-py/tests/strands/tools/executors/test_executor.py
+        quote: '    assert after_event.exception is exception'
+        supports: R2
+        verified: true
+      - path: strands-py/tests/strands/tools/mcp/test_mcp_client.py
+        quote: '    assert exc_info.value.__cause__ is connection_error'
+        supports: R2
+        verified: true
+      - path: strands-py/tests/strands/tools/executors/test_concurrent.py
+        quote: '    with pytest.raises(RuntimeError, match="Tool error"):'
+        supports: R1
+        verified: true
+      - path: strands-py/tests/strands/tools/mcp/test_mcp_client.py
+        quote: '    with pytest.raises(RuntimeError, match="Connection to the MCP server was closed") as exc_info:'
+        supports: R1
+        verified: true
+      - path: strands-py/tests/strands/tools/executors/test_executor.py
+        quote: '    assert "Tool error" in str(result_event.exception)'
+        supports: neither
+        verified: true
+    - follows: both_scoped
+      reason: Tests that check an exception carried on AfterToolCallEvent.exception build the exception first and
+        assert identity (R2). Tests that check an exception raised by the code under test use pytest.raises with
+        match= (R1). That includes the concurrent executor re-raise test, whose 'Tool error' message appears to
+        come from a test fixture (fixture not opened). Each rule holds in its own situation.
+      evidence:
+      - path: strands-py/tests/strands/tools/executors/test_executor.py
+        quote: '    exception = ValueError("decorated tool error")'
+        supports: R2
+        verified: true
+      - path: strands-py/tests/strands/tools/executors/test_executor.py
+        quote: '    assert after_event.exception is exception'
+        supports: R2
+        verified: true
+      - path: strands-py/tests/strands/tools/executors/test_concurrent.py
+        quote: '    with pytest.raises(RuntimeError, match="Tool error"):'
+        supports: R1
+        verified: true
+      - path: strands-py/tests/strands/tools/mcp/test_mcp_client.py
+        quote: '    with pytest.raises(MCPClientInitializationError, match="client.session is not running"):'
+        supports: R1
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
+- id: c-42e76819fe9bf4e3
+  status: needs_human
+  decision: null
+  asked:
+  - '2026-12-24'
+  group: vended-plugins
+  conflict: For the context offloader with in-memory storage, R25 requires the retrieval tool to be enabled by default,
+    while R36 requires plugin-injected tools to be default-disabled or explicitly chosen.
+  r1:
+    id: mem-dbb05c9a-f267-400e-8734-ef854d2e2c8b
+    text: '[RULE] Enable the context offloader''s retrieval tool by default only for in-memory storage; keep it
+      off by default for other storage backends. When: configuring include_retrieval_tool defaults in context_offloader.
+      Why: In-memory offloaded data is otherwise unreachable and effectively lost. A full-read tool can bypass offloading
+      and overflow context.'
+    source_time: '2026-04-29T10:23:03-04:00'
+    metadata:
+      source_prs: '2222'
+      review_area: design-api,correctness,security-reliability
+      module: vended-plugins
+      review_tag: standard
+      sdk_language: python
+      enforcement: blocking
+      trust_tier: senior
+  r2:
+    id: mem-d4b3ab3d-6e98-433c-b9bb-07e4d2fecc96
+    text: '[RULE] Make plugin-injected agent tools opt-in (default disabled or explicit choice) rather than auto-registered.
+      When: a vended plugin adds a tool to the agent. Why: enabling by default and later disabling is a breaking
+      backwards-compatibility change.'
+    source_time: '2026-04-24T09:57:04-04:00'
+    metadata:
+      source_prs: '2162'
+      trust_tier: senior
+      review_area: design-api,security-reliability
+      sdk_language: python,typescript,rust
+      enforcement: blocking
+      review_tag: api-bar-raiser
+      module: vended-plugins
+  judged:
+    by: decider
+    p_conflict: 0.956
+    case: A Python PR to the context_offloader vended plugin sets the include_retrieval_tool default when in-memory
+      storage is used. The plugin injects this retrieval tool into the agent.
+  arbitration:
+    by: code
+    ref: strands-agents/harness-sdk@d6fa718a53
+    passes:
+    - follows: neither
+      reason: 'Both Python and TypeScript turn the retrieval tool on by default for every storage backend, and the
+        default does not depend on the storage type.
+
+
+        - **R1:** The code matches it for in-memory storage, where the tool is on by default. It contradicts R1
+        for other backends (file, S3, unified storage), which R1 says should default to off.
+
+        - **R2:** The code contradicts it, because the plugin''s tool is registered automatically unless the user
+        passes `include_retrieval_tool=False` (`includeRetrievalTool: false` in TypeScript).
+
+
+        On the narrow in-memory case where the two records conflict, the current behaviour agrees with R1''s outcome
+        (enabled). As a whole rule, though, neither record is followed. I checked only Python and TypeScript; I
+        did not search for a Rust implementation, although R2 lists Rust.'
+      evidence:
+      - path: strands-py/src/strands/vended_plugins/context_offloader/plugin.py
+        quote: '        include_retrieval_tool: bool = True,'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/vended_plugins/context_offloader/plugin.py
+        quote: '        if not self._include_retrieval_tool:'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/vended_plugins/context_offloader/plugin.py
+        quote: '                self._storage = InMemoryStorage()'
+        supports: neither
+        verified: true
+      - path: strands-ts/src/vended-plugins/context-offloader/plugin.ts
+        quote: '    this._includeRetrievalTool = config.includeRetrievalTool ?? true'
+        supports: neither
+        verified: true
+    - follows: neither
+      reason: The current code follows neither record. In ContextOffloader, `include_retrieval_tool` defaults to
+        True no matter which storage backend is used. The only check on it, in init_agent, removes the tool when
+        the flag is False, and the default never depends on whether storage is InMemoryStorage. That breaks R2,
+        which wants plugin-added tools off by default. It also breaks R1, which wants the tool off by default for
+        storage other than in-memory. The behaviour does match R1 for in-memory storage, but only because the default
+        is on everywhere.
+      evidence:
+      - path: strands-py/src/strands/vended_plugins/context_offloader/plugin.py
+        quote: '        include_retrieval_tool: bool = True,'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/vended_plugins/context_offloader/plugin.py
+        quote: '                tool so the agent can fetch offloaded content. Defaults to True.'
+        supports: neither
+        verified: true
+      - path: strands-py/src/strands/vended_plugins/context_offloader/plugin.py
+        quote: '        if not self._include_retrieval_tool:'
+        supports: neither
+        verified: true
+      - path: site/src/content/docs/user-guide/sdk/plugins/context-offloader.mdx
+        quote: '| `include_retrieval_tool` | `True` | Registers a `retrieve_offloaded_content` tool the agent can
+          use to fetch full content by reference. Enabled by default; set to `False` to disable |'
+        supports: neither
+        verified: true
+  triaged:
+    run_id: validate
+    at: '2026-12-24T00:00:00+00:00'
+  applied: null
