@@ -333,6 +333,11 @@ class Naming:
         return f"{self.hyphen}-workflow-runs"
 
     @property
+    def memory_decisions_table(self) -> str:
+        """One row per memory conflict memory-triage found (auto or for a person); kept forever."""
+        return f"{self.hyphen}-memory-decisions"
+
+    @property
     def workflows_schedule_group(self) -> str:
         return f"{self.hyphen}-workflows"
 

@@ -1,19 +1,17 @@
-"""memory-triage: find new conflicts in a memory and sort them into auto and human.
+"""memory-triage and memory-decisions-pr: find memory conflicts daily, ask people monthly.
 
-Windowed like pr-review-refresh: each run covers the records created or updated since the last
-succeeded run. It scans the groups holding such a record, judges the new pairs, has the scope's
-arbiter decide each conflict, and adds one entry per conflict to the scope's decisions file through
-the single open PR in the decisions repo (opened only when there is something new). ``auto``
-entries are applied by memory-reconcile; ``needs_human`` entries wait for a person to set
-``decision`` and merge. Nothing here writes to the memory.
+- **memory-triage** (daily, windowed like pr-review-refresh): the records created or updated since
+  the last succeeded run go through ``memory_conflicts.core.pipeline``; every conflict found is
+  recorded in the decisions table, ``auto`` (its arbiter named the winner) or ``needs_human``.
+- **memory-decisions-pr** (monthly): the table's ``needs_human`` conflicts not yet asked go out as
+  one pull request on the public decisions file, from Strandly's fork, with a suggestion per choice.
 
-The pipeline is ``memory_conflicts.core``; a scope (``core.scope.Scope``) names its namespaces,
-grouping and what the models see. The PR review memory's scopes (``memory_conflicts.pr_review``)
-are about a codebase, so their arbiter reads the code; any other scope sends every conflict to a
-person until it has a measured arbiter.
+Neither writes to the memory: memory-reconcile (not built) applies auto decisions and merged human
+calls. A PR review scope's conflicts are arbitrated by its repository's code
+(``memory_conflicts.pr_review``); any other scope's all go to people.
 
-The first window starts before the memory's full backfill (2026-12-18), so the first run triages
-the whole store.
+The first window starts before the review memory's full backfill (2026-12-18), so the first run
+triages the whole store.
 """
 
 from __future__ import annotations
@@ -30,10 +28,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from strandly_workflows.context import WorkflowContext
-from strandly_workflows.memory_conflicts.core import github, records, triage
-from strandly_workflows.memory_conflicts.core.arbiter import Arbiter, HumanArbiter
-from strandly_workflows.memory_conflicts.core.scope import Scope
-from strandly_workflows.memory_conflicts.pr_review import scopes as review_scopes
+from strandly_workflows.memory_conflicts.core import ledger, pipeline
+from strandly_workflows.memory_conflicts.core.pipeline import Arbiter, HumanArbiter, Scope
 from strandly_workflows.registry import Window, workflow
 
 INITIAL_START = datetime(2026, 12, 1, tzinfo=UTC)
@@ -41,25 +37,43 @@ INITIAL_START = datetime(2026, 12, 1, tzinfo=UTC)
 MEMORY_ID_ENV = "STRANDLY_PR_REVIEW_MEMORY_ID"
 DECIDER_ENDPOINT_ENV = "STRANDLY_PR_REVIEW_DECIDER_ENDPOINT"
 DECIDER_REGION_ENV = "STRANDLY_PR_REVIEW_DECIDER_REGION"
+DECISIONS_TABLE_ENV = "STRANDLY_MEMORY_DECISIONS_TABLE"
 SECRETS_ARN_ENV = "STRANDLY_SECRETS_ARN"
-#: Config-secret key of the token that opens the decisions PR (contents + pull requests on the
-#: decisions repo only). Separate from STRANDLY_GITHUB_TOKEN, which cannot reach that repo.
-DECISIONS_TOKEN_KEY = "STRANDLY_DECISIONS_GITHUB_TOKEN"
-CODE_TOKEN_KEY = "STRANDLY_GITHUB_TOKEN"
+#: Strandly's token: reads the code, and pushes to its own fork of the decisions repository.
+GITHUB_TOKEN_KEY = "STRANDLY_GITHUB_TOKEN"
 
-READ_MODEL = "global.anthropic.claude-sonnet-5-6"
+FAST_MODEL = "global.anthropic.claude-sonnet-5-6"
 STRONG_MODEL = "global.anthropic.claude-opus-5-5"
 
 RepoConfig = Literal["harness-sdk"]
-SCOPES: dict[str, Scope] = dict(review_scopes.SCOPES)
+
+SCOPES: dict[str, Scope] = {
+    "harness-sdk": Scope(
+        name="harness-sdk",
+        namespaces=tuple(f"/review-knowledge/repo:strands-agents/harness-sdk/{kind}/" for kind in ("standards", "preferences")),
+        group_key="module",
+        domain=("Records are code-review rules a reviewer agent applies, learned from a repository's past PR reviews. "
+                "[RULE] = a standard, [PREFER] = advisory, [WAIVER] = tells reviewers NOT to flag something. Each "
+                "record shows its enforcement, source PRs and date."),
+        # What the pipeline was measured with.
+        fields=("trust_tier", "enforcement", "module", "sdk_language", "source_prs"),
+        scan_fields=("enforcement", "review_area", "sdk_language"),
+        sort_key="review_area",
+    ),
+}
+#: Scopes whose records are rules about a repository: its code arbitrates their conflicts.
+CODE: dict[str, str] = {"harness-sdk": "strands-agents/harness-sdk"}
+#: Where each scope's human calls live (public: Strandly opens PRs from its fork).
+TARGETS: dict[str, ledger.Target] = {
+    "harness-sdk": ledger.Target(repo="strands-agents/devtools", path="strands-factory/memory-decisions/harness-sdk.yaml",
+                                 fork="strandly-the-agent/devtools", branch="strandly/memory-decisions-harness-sdk"),
+}
 
 
 class Params(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     repo_config: RepoConfig
-    #: False: triage and return the entries in the summary, open no PR (for a trial run).
-    publish: bool = True
 
 
 @dataclass(frozen=True)
@@ -67,11 +81,12 @@ class Deps:
     """Everything that reaches AWS or GitHub, injectable for tests."""
 
     secret: Callable[[str], str]
-    list_records: Callable[[WorkflowContext, Scope], list[records.Record]]
-    models: Callable[[WorkflowContext], triage.Models]
+    list_records: Callable[[WorkflowContext, Scope], list[pipeline.Record]]
+    models: Callable[[WorkflowContext], pipeline.Models]
     #: ``(ctx, scope, scratch dir) -> Arbiter``.
     arbiter: Callable[[WorkflowContext, Scope, Path], Arbiter]
-    github: Callable[[str], github.GitHub]
+    store: Callable[[WorkflowContext, Scope], ledger.Store]
+    github: Callable[[str], ledger.GitHub]
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -82,11 +97,11 @@ def _secret(key: str) -> str:
     return str(json.loads(raw).get(key) or "")
 
 
-def _list_records(ctx: WorkflowContext, scope: Scope) -> list[records.Record]:
+def _list_records(ctx: WorkflowContext, scope: Scope) -> list[pipeline.Record]:
     import boto3
 
     client = boto3.client("bedrock-agentcore", region_name=ctx.env("AWS_REGION"))
-    return records.list_records(client, ctx.env(MEMORY_ID_ENV), scope.namespaces)
+    return pipeline.list_records(client, ctx.env(MEMORY_ID_ENV), scope.namespaces)
 
 
 def _bedrock(ctx: WorkflowContext, model_id: str) -> Any:
@@ -100,27 +115,30 @@ def _bedrock(ctx: WorkflowContext, model_id: str) -> Any:
                         boto_client_config=slow)
 
 
-def _models(ctx: WorkflowContext) -> triage.Models:
+def _models(ctx: WorkflowContext) -> pipeline.Models:
     from strands.decisions import SageMakerDecisionModel
 
-    from strandly_workflows.memory_conflicts.core import judge, scan
-
-    reader, strong = _bedrock(ctx, READ_MODEL), _bedrock(ctx, STRONG_MODEL)
-    dm = SageMakerDecisionModel(ctx.env(DECIDER_ENDPOINT_ENV), region_name=ctx.env(DECIDER_REGION_ENV))
-    return triage.Models(scan=scan.agent_scan(reader), read=judge.agent_reader(reader), decide=judge.decider(dm),
-                         strong=judge.agent_reader(strong))
+    return pipeline.Models(fast=_bedrock(ctx, FAST_MODEL), strong=_bedrock(ctx, STRONG_MODEL),
+                           decider=SageMakerDecisionModel(ctx.env(DECIDER_ENDPOINT_ENV), region_name=ctx.env(DECIDER_REGION_ENV)))
 
 
 def _arbiter(ctx: WorkflowContext, scope: Scope, scratch: Path) -> Arbiter:
-    if not isinstance(scope, review_scopes.ReviewScope):
+    if scope.name not in CODE:
         return HumanArbiter()
-    from strandly_workflows.memory_conflicts.pr_review import evidence
+    from strandly_workflows.memory_conflicts.pr_review import code_arbiter
 
-    passes = (evidence.agent_evidence(_bedrock(ctx, READ_MODEL)), evidence.agent_evidence(_bedrock(ctx, STRONG_MODEL)))
-    return review_scopes.code_arbiter(scope, scratch, token=_secret(CODE_TOKEN_KEY), passes=passes)
+    root, sha = code_arbiter.download(CODE[scope.name], "main", scratch, _secret(GITHUB_TOKEN_KEY))
+    snapshot = code_arbiter.Snapshot(root, ref=f"{CODE[scope.name]}@{sha}")
+    return code_arbiter.CodeArbiter(snapshot, (_bedrock(ctx, FAST_MODEL), _bedrock(ctx, STRONG_MODEL)), scope)
 
 
-DEPS = Deps(secret=_secret, list_records=_list_records, models=_models, arbiter=_arbiter, github=github.GitHub)
+def _store(ctx: WorkflowContext, scope: Scope) -> ledger.Store:
+    import boto3
+
+    return ledger.DynamoStore(boto3.resource("dynamodb").Table(ctx.env(DECISIONS_TABLE_ENV)), scope.name)
+
+
+DEPS = Deps(secret=_secret, list_records=_list_records, models=_models, arbiter=_arbiter, store=_store, github=ledger.GitHub)
 
 
 @workflow(
@@ -133,32 +151,30 @@ DEPS = Deps(secret=_secret, list_records=_list_records, models=_models, arbiter=
 def memory_triage(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     assert ctx.window is not None  # declared with window=
     deps, scope = DEPS, SCOPES[params.repo_config]
-    gh = None
-    if params.publish:  # fail before any model call when the PR cannot be opened
-        token = deps.secret(DECISIONS_TOKEN_KEY)
-        if not token:
-            raise RuntimeError(f"the config secret has no {DECISIONS_TOKEN_KEY} (contents + pull requests on {scope.target.repo})")
-        gh = deps.github(token)
-    known = github.known_ids(gh, scope.target, scope=params.repo_config) if gh else set()
 
     def check_deadline(stage: str) -> None:
         if deps.now() > ctx.deadline:
             raise TimeoutError(f"past the run's deadline after {stage}")
 
+    store = deps.store(ctx, scope)
     recs = deps.list_records(ctx, scope)
-    with tempfile.TemporaryDirectory(prefix="memory-triage-") as scratch:  # the arbiter's (e.g. a code snapshot)
+    with tempfile.TemporaryDirectory(prefix="memory-triage-") as scratch:  # the arbiter's, e.g. a code snapshot
         arbiter = deps.arbiter(ctx, scope, Path(scratch))
         ctx.logger.info("window %s .. %s, %d record(s), arbiter %s", ctx.window.start.isoformat(),
                         ctx.window.end.isoformat(), len(recs), arbiter.name)
-        result = triage.run(
-            recs, since=ctx.window.start, until=ctx.window.end, known=known, models=deps.models(ctx), arbiter=arbiter,
-            settings=triage.Settings(domain=scope.domain, group_key=scope.group_key, view=scope.view),
-            run_id=ctx.run_id, check_deadline=check_deadline,
-        )
-    summary: dict[str, Any] = {**result.stats, "arbiter": arbiter.name}
-    if gh is not None and result.entries:
-        published = github.publish(gh, scope.target, result.entries, scope=params.repo_config, run_id=ctx.run_id)
-        summary["published"] = asdict(published) if published else None
-    elif not params.publish:
-        summary["entries"] = [e.model_dump(mode="json") for e in result.entries]
-    return summary
+        result = pipeline.run(recs, since=ctx.window.start, until=ctx.window.end, known=store.known(), scope=scope,
+                              models=deps.models(ctx), arbiter=arbiter, check_deadline=check_deadline, log=ctx.logger.warning)
+    store.put([ledger.Entry.of(c, run_id=ctx.run_id, at=ctx.window.end) for c in result.conflicts])
+    return {**result.stats, "arbiter": arbiter.name}
+
+
+@workflow(name="memory-decisions-pr", params=Params, key=lambda p: p.repo_config, max_duration=timedelta(minutes=15))
+def memory_decisions_pr(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
+    deps, scope = DEPS, SCOPES[params.repo_config]
+    store = deps.store(ctx, scope)
+    pending = store.pending()  # even with none, publish asks again what last month left unanswered
+    gh = deps.github(deps.secret(GITHUB_TOKEN_KEY))
+    published = ledger.publish(gh, TARGETS[scope.name], pending, scope=scope.name, today=deps.now().date().isoformat())
+    if published is not None:
+        store.mark_asked([e.id for e in pending], published.pr_url)
+    return {"pending": len(pending), "published": asdict(published) if published else None}

@@ -139,6 +139,19 @@ class WorkflowsStack(Stack):
             ),
         )
 
+        decisions = dynamodb.Table(
+            self,
+            "MemoryDecisionsTable",
+            table_name=naming.memory_decisions_table,
+            partition_key=dynamodb.Attribute(name="scope", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="id", type=dynamodb.AttributeType.STRING),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            removal_policy=RemovalPolicy.RETAIN,  # the copy a wrongly retired record is restored from
+            point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(
+                point_in_time_recovery_enabled=True
+            ),
+        )
+
         role = iam.Role(
             self,
             "ExecRole",
@@ -160,7 +173,7 @@ class WorkflowsStack(Stack):
             decider_endpoint=pr_review_decider_endpoint, decider_region=decider_region,
         )
 
-        self._grant_memory_triage(role)
+        self._grant_memory_triage(role, decisions)
 
         runtime = agentcore.Runtime(
             self,
@@ -192,6 +205,8 @@ class WorkflowsStack(Stack):
                 "STRANDLY_PR_REVIEW_MEMORY_ID": pr_review_memory_id,
                 "STRANDLY_PR_REVIEW_DECIDER_ENDPOINT": pr_review_decider_endpoint,
                 "STRANDLY_PR_REVIEW_DECIDER_REGION": decider_region,
+                # memory-triage, memory-decisions-pr
+                "STRANDLY_MEMORY_DECISIONS_TABLE": decisions.table_name,
             },
         )
 
@@ -283,6 +298,7 @@ class WorkflowsStack(Stack):
         self.runtime, self.role, self.runs, self.dlq = runtime, role, runs, dlq
         CfnOutput(self, "WorkflowsRuntimeArn", value=runtime.agent_runtime_arn)
         CfnOutput(self, "WorkflowRunsTableName", value=runs.table_name)
+        CfnOutput(self, "MemoryDecisionsTableName", value=decisions.table_name)
         CfnOutput(self, "WorkflowsDeadLetterQueueUrl", value=dlq.queue_url)
 
     def _grant_framework(self, role: iam.Role, runs: dynamodb.Table, metrics_namespace: str) -> None:
@@ -336,10 +352,17 @@ class WorkflowsStack(Stack):
             )
         )
 
-    def _grant_memory_triage(self, role: iam.Role) -> None:
+    def _grant_memory_triage(self, role: iam.Role, decisions: dynamodb.Table) -> None:
         """Its models: the named cross-region inference profiles and the foundation models they route
-        to (any region, which is how a global profile serves). The Decider, the memory listing and the
-        config secret are already granted for pr-review-refresh."""
+        to (any region, which is how a global profile serves); and the decisions table (no delete).
+        The Decider, the memory listing and the config secret are already granted for pr-review-refresh."""
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="MemoryDecisionsTable",
+                actions=["dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem"],
+                resources=[decisions.table_arn],
+            )
+        )
         region, account, partition = self.region, self.account, self.partition
         resources = []
         for profile in MEMORY_TRIAGE_MODELS:

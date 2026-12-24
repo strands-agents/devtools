@@ -68,6 +68,7 @@ def test_runtime_is_its_own_with_the_workflow_environment(template: Template) ->
     assert env["STRANDLY_PEOPLE_TABLE"] == "example-agent-prod-people"
     assert env["STRANDLY_WORKFLOWS_METRICS_NAMESPACE"] == "Example-agent-prod/Workflows"
     assert props["LifecycleConfiguration"]["MaxLifetime"] == 28_800
+    assert "STRANDLY_MEMORY_DECISIONS_TABLE" in env
 
 
 def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None:
@@ -90,6 +91,8 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
     for profile in MEMORY_TRIAGE_MODELS:
         assert any(r.endswith(f":111111111111:inference-profile/{profile}") for r in resources)
         assert any(r.endswith(f"::foundation-model/{profile.split('.', 1)[1]}*") for r in resources)
+    decisions = mine["MemoryDecisionsTable"]  # no delete: a recorded conflict is kept
+    assert decisions["Action"] == ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem"]
     invoke_model = [st for st in sts.values() if "bedrock:InvokeModel" in json.dumps(st["Action"])]
     assert invoke_model == [models]  # no other statement reaches Bedrock models
     every_action = json.dumps([st["Action"] for st in sts.values()])
@@ -97,7 +100,7 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
         assert forbidden not in every_action
 
 
-def test_run_table_is_kept_forever(template: Template) -> None:
+def test_run_and_decisions_tables_are_kept_forever(template: Template) -> None:
     template.has_resource("AWS::DynamoDB::Table", {
         "DeletionPolicy": "Retain",
         "Properties": Match.object_like({
@@ -106,8 +109,16 @@ def test_run_table_is_kept_forever(template: Template) -> None:
             "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": True},
         }),
     })
-    (table,) = template.find_resources("AWS::DynamoDB::Table").values()
-    assert "TimeToLiveSpecification" not in table["Properties"]
+    template.has_resource("AWS::DynamoDB::Table", {
+        "DeletionPolicy": "Retain",
+        "Properties": Match.object_like({
+            "TableName": "example-agent-prod-memory-decisions",
+            "KeySchema": [{"AttributeName": "scope", "KeyType": "HASH"}, {"AttributeName": "id", "KeyType": "RANGE"}],
+            "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": True},
+        }),
+    })
+    tables = template.find_resources("AWS::DynamoDB::Table").values()
+    assert len(tables) == 2 and not any("TimeToLiveSpecification" in t["Properties"] for t in tables)
 
 
 def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Template) -> None:
@@ -115,6 +126,7 @@ def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Templat
     assert len(schedules) == len(SCHEDULES)
     by_name = {sched["Properties"]["Name"]: sched["Properties"] for sched in schedules.values()}
     assert by_name["memory-triage-harness-sdk"]["ScheduleExpression"] == "cron(0 8 * * ? *)"
+    assert by_name["memory-decisions-pr-harness-sdk"]["ScheduleExpression"] == "cron(0 10 1 * ? *)"  # monthly
     props = by_name["pr-review-refresh-harness-sdk"]
     assert props["Name"] == "pr-review-refresh-harness-sdk" and props["State"] == "ENABLED"
     assert props["ScheduleExpression"] == "cron(0 6 * * ? *)" and props["ScheduleExpressionTimezone"] == "UTC"
@@ -148,7 +160,7 @@ def test_alarms_exist_but_notify_nobody(template: Template) -> None:
     alarms = template.find_resources("AWS::CloudWatch::Alarm")
     names = {a["Properties"]["AlarmName"] for a in alarms.values()}
     assert names == {"example-agent-prod-workflow-pr-review-refresh-failed", "example-agent-prod-workflow-memory-triage-failed",
-                     "example-agent-prod-workflows-undelivered"}
+                     "example-agent-prod-workflow-memory-decisions-pr-failed", "example-agent-prod-workflows-undelivered"}
     for alarm in alarms.values():
         assert alarm["Properties"]["ActionsEnabled"] is False
         assert not alarm["Properties"].get("AlarmActions")

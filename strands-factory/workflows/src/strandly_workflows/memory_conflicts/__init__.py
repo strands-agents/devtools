@@ -1,12 +1,9 @@
-"""Find and triage conflicting records in an AgentCore memory (the memory-triage workflow).
+"""Find conflicting records in an AgentCore memory, settle what can be settled, ask people the rest.
 
-- :mod:`.core`: works on any memory. List and group records, scan groups for conflicting pairs,
-  judge each pair, hand each conflict to the scope's arbiter, and record every judged pair in a
-  decisions file (YAML in git) through one pull request. :class:`.core.arbiter.HumanArbiter` is the
-  default arbiter: every conflict goes to a person.
-- :mod:`.pr_review`: the PR review memory, whose records are rules about a codebase. Its scopes, and
-  :class:`.pr_review.evidence.CodeArbiter`, which settles a conflict when two independent agents
-  reading the current code name the same record, quoting lines checked against the files.
+- :mod:`.core.pipeline`: works on any memory. Scan, judge, arbitrate (Strands Agents and the Decider).
+- :mod:`.core.ledger`: the table of every triaged conflict, and the public file of human calls with
+  its monthly pull request.
+- :mod:`.pr_review.code_arbiter`: the PR review memory's arbiter, which reads the repository's code.
 
 Nothing here writes to the memory.
 """

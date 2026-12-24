@@ -27,4 +27,4 @@ def test_the_stack_grants_exactly_the_models_memory_triage_calls() -> None:
     from strandly_workflows.definitions import memory_triage
 
     granted = runpy.run_path(str(Path(__file__).resolve().parents[2] / "infra" / "stacks" / "workflow_schedules.py"))["MEMORY_TRIAGE_MODELS"]
-    assert set(granted) == {memory_triage.READ_MODEL, memory_triage.STRONG_MODEL}
+    assert set(granted) == {memory_triage.FAST_MODEL, memory_triage.STRONG_MODEL}
