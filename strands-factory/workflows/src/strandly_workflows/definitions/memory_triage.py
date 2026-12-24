@@ -16,8 +16,6 @@ triages the whole store.
 
 from __future__ import annotations
 
-import json
-import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -38,9 +36,6 @@ MEMORY_ID_ENV = "STRANDLY_PR_REVIEW_MEMORY_ID"
 DECIDER_ENDPOINT_ENV = "STRANDLY_PR_REVIEW_DECIDER_ENDPOINT"
 DECIDER_REGION_ENV = "STRANDLY_PR_REVIEW_DECIDER_REGION"
 DECISIONS_TABLE_ENV = "STRANDLY_MEMORY_DECISIONS_TABLE"
-SECRETS_ARN_ENV = "STRANDLY_SECRETS_ARN"
-#: Strandly's token: reads the code, and pushes to its own fork of the decisions repository.
-GITHUB_TOKEN_KEY = "STRANDLY_GITHUB_TOKEN"
 
 FAST_MODEL = "global.anthropic.claude-sonnet-5-6"
 STRONG_MODEL = "global.anthropic.claude-opus-5-5"
@@ -91,7 +86,7 @@ class Params(BaseModel):
 class Deps:
     """Everything that reaches AWS or GitHub, injectable for tests."""
 
-    secret: Callable[[str], str]
+    github_token: Callable[[], str]
     list_records: Callable[[WorkflowContext, Scope], list[pipeline.Record]]
     models: Callable[[WorkflowContext], pipeline.Models]
     arbiter: Callable[[WorkflowContext, Scope], Arbiter]
@@ -100,13 +95,14 @@ class Deps:
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
-def _secret(key: str) -> str:
-    import boto3
+def _github_token() -> str:
+    """Strandly's token (as pr-review-refresh reads it): reads the code, pushes to its fork."""
+    from strandly.core.config import Config
 
-    raw = boto3.client("secretsmanager").get_secret_value(SecretId=os.environ[SECRETS_ARN_ENV])[
-        "SecretString"
-    ]
-    return str(json.loads(raw).get(key) or "")
+    token = Config.load().github_token  # the config secret (STRANDLY_SECRETS_ARN)
+    if not token:
+        raise RuntimeError("the Strandly config secret has no GitHub token (STRANDLY_GITHUB_TOKEN)")
+    return token
 
 
 def _list_records(ctx: WorkflowContext, scope: Scope) -> list[pipeline.Record]:
@@ -146,12 +142,11 @@ def _models(ctx: WorkflowContext) -> pipeline.Models:
 
 
 def _arbiter(ctx: WorkflowContext, scope: Scope) -> Arbiter:
+    """Two agents over the repository's code, downloaded now (only when a run needs it)."""
     from strandly_workflows.memory_conflicts.pr_review import code_arbiter
 
-    token = _secret(GITHUB_TOKEN_KEY)
-    with httpx.Client(
-        headers={"Authorization": f"Bearer {token}"}, follow_redirects=True, timeout=300
-    ) as http:
+    auth = {"Authorization": f"Bearer {_github_token()}"}
+    with httpx.Client(headers=auth, follow_redirects=True, timeout=300) as http:
         code = code_arbiter.download(http, REPOS[scope.name])
     models = (_bedrock(ctx, FAST_MODEL), _bedrock(ctx, STRONG_MODEL))
     return code_arbiter.CodeArbiter(code, models, scope)
@@ -160,13 +155,12 @@ def _arbiter(ctx: WorkflowContext, scope: Scope) -> Arbiter:
 def _table(ctx: WorkflowContext, scope: Scope) -> DecisionsTable:
     import boto3
 
-    return DecisionsTable(
-        boto3.resource("dynamodb").Table(ctx.env(DECISIONS_TABLE_ENV)), scope.name
-    )
+    table = boto3.resource("dynamodb").Table(ctx.env(DECISIONS_TABLE_ENV))
+    return DecisionsTable(table, scope.name)
 
 
 DEPS = Deps(
-    secret=_secret,
+    github_token=_github_token,
     list_records=_list_records,
     models=_models,
     arbiter=_arbiter,
@@ -191,28 +185,25 @@ def memory_triage(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
             raise TimeoutError(f"past the run's deadline after {stage}")
 
     table = deps.table(ctx, scope)
-    recs = deps.list_records(ctx, scope)
-    arbiter = deps.arbiter(ctx, scope)
+    records = deps.list_records(ctx, scope)
     ctx.logger.info(
-        "window %s .. %s, %d record(s), arbiter %s",
+        "window %s .. %s, %d record(s)",
         ctx.window.start.isoformat(),
         ctx.window.end.isoformat(),
-        len(recs),
-        arbiter.name,
+        len(records),
     )
-    result = pipeline.run(
-        recs,
+    return pipeline.run(
+        records,
         since=ctx.window.start,
         until=ctx.window.end,
         known=table.known(),
         scope=scope,
         models=deps.models(ctx),
-        arbiter=arbiter,
+        arbiter=lambda: deps.arbiter(ctx, scope),
+        save=lambda c: table.put(Entry.of(c, run_id=ctx.run_id, at=ctx.window.end)),
         check_deadline=check_deadline,
         log=ctx.logger.warning,
     )
-    table.put([Entry.of(c, run_id=ctx.run_id, at=ctx.window.end) for c in result.conflicts])
-    return {**result.stats, "arbiter": arbiter.name}
 
 
 @workflow(
@@ -222,13 +213,12 @@ def memory_triage(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     max_duration=timedelta(minutes=15),
 )
 def memory_decisions_pr(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
+    """Every ``needs_human`` conflict goes to publish, which asks only what the file lacks, so a
+    PR closed without merging is asked again next month."""
     deps, scope = DEPS, scope_for(params.repo_config)
-    table = deps.table(ctx, scope)
-    pending = table.pending()  # even with none, publish asks again what last month left unanswered
-    gh = deps.github(deps.secret(GITHUB_TOKEN_KEY))
+    entries = deps.table(ctx, scope).needs_human()
+    gh = deps.github(deps.github_token())
     published = decisions_pr.publish(
-        gh, target_for(scope.name), pending, scope=scope.name, today=deps.now().date().isoformat()
+        gh, target_for(scope.name), entries, scope=scope.name, today=deps.now().date().isoformat()
     )
-    if published is not None:
-        table.mark_asked([e.id for e in pending], published.pr_url)
-    return {"pending": len(pending), "published": asdict(published) if published else None}
+    return {"needs_human": len(entries), "published": asdict(published) if published else None}

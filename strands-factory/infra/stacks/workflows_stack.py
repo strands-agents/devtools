@@ -354,12 +354,12 @@ class WorkflowsStack(Stack):
 
     def _grant_memory_triage(self, role: iam.Role, decisions: dynamodb.Table) -> None:
         """Its models: the named cross-region inference profiles and the foundation models they route
-        to (any region, which is how a global profile serves); and the decisions table (no delete).
+        to (any region, which is how a global profile serves); and the decisions table (query and add only).
         The Decider, the memory listing and the config secret are already granted for pr-review-refresh."""
         role.add_to_policy(
             iam.PolicyStatement(
                 sid="MemoryDecisionsTable",
-                actions=["dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem"],
+                actions=["dynamodb:Query", "dynamodb:PutItem"],
                 resources=[decisions.table_arn],
             )
         )

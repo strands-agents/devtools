@@ -92,7 +92,7 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
         assert any(r.endswith(f":111111111111:inference-profile/{profile}") for r in resources)
         assert any(r.endswith(f"::foundation-model/{profile.split('.', 1)[1]}*") for r in resources)
     decisions = mine["MemoryDecisionsTable"]  # no delete: a recorded conflict is kept
-    assert decisions["Action"] == ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+    assert decisions["Action"] == ["dynamodb:Query", "dynamodb:PutItem"]
     invoke_model = [st for st in sts.values() if "bedrock:InvokeModel" in json.dumps(st["Action"])]
     assert invoke_model == [models]  # no other statement reaches Bedrock models
     every_action = json.dumps([st["Action"] for st in sts.values()])

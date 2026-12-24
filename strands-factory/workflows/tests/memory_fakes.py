@@ -8,10 +8,13 @@ returns ``p(true)`` and reports ``Uncertain`` the way the SDK's System One model
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
+import httpx
 from strands.decisions import DecisionModel, Uncertain
 from strands.decisions.types import DecisionMetadata, DecisionResult
 from strands.models import Model
@@ -65,7 +68,7 @@ class FakeDecider(DecisionModel):
 
 
 class FakeTable:
-    """Just enough of a boto3 DynamoDB Table: query by hash key (paged), conditional put, update."""
+    """Just enough of a boto3 DynamoDB Table: query by hash key (paged) and conditional put."""
 
     def __init__(self) -> None:
         self.items: dict[tuple[str, str], dict[str, Any]] = {}
@@ -84,5 +87,73 @@ class FakeTable:
             raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
         self.items[(Item["scope"], Item["id"])] = dict(Item)
 
-    def update_item(self, Key: dict[str, str], UpdateExpression: str, ExpressionAttributeValues: dict[str, Any]) -> None:  # noqa: N803
-        self.items[(Key["scope"], Key["id"])]["asked_in"] = ExpressionAttributeValues[":u"]
+
+
+def labels(text: str) -> dict[str, str]:
+    """``{record id: "R<n>"}`` from a scan body (records are rendered ``R<n> ...: rule <id>``)."""
+    return {m.group(2): m.group(1) for m in re.finditer(r"^(R\d+) .*: rule (\S+)$", text, re.M)}
+
+
+def reading(verdict: str = "conflict", case: str = "the case") -> dict[str, Any]:
+    return {"case": case, "r1_says": "x", "r2_says": "y", "verdict": verdict}
+
+
+class FakeGitHub:
+    """Refs, one file per (repo, branch), pulls and reviews, for an upstream repo and a bot's fork."""
+
+    def __init__(self, base_file: str | None = None, open_pr: bool = False) -> None:
+        self.refs = {("up/repo", "main"): "sha-main"}
+        self.files: dict[tuple[str, str], str | None] = {("up/repo", "main"): base_file}
+        self.prs: list[dict[str, Any]] = [{"number": 7, "html_url": "https://gh/pr/7"}] if open_pr else []
+        if open_pr:
+            self.refs[("bot/repo", "b")] = "sha-pr"
+            self.files[("bot/repo", "b")] = base_file
+        self.created: list[dict[str, Any]] = []
+        self.reviews: list[dict[str, Any]] = []
+        self.fail_reviews = 0
+        self.log: list[str] = []
+
+    def handler(self, req: httpx.Request) -> httpx.Response:
+        m, path = req.method, req.url.path
+        self.log.append(f"{m} {path}")
+        repo = "/".join(path.split("/")[2:4])
+        body = json.loads(req.content) if req.content else {}
+        if path.endswith("/pulls") and m == "GET":
+            assert req.url.params["head"] == "bot:b"
+            return httpx.Response(200, json=self.prs)
+        if path.endswith("/pulls") and m == "POST":
+            self.created.append(body)
+            self.prs = [{"number": 8, "html_url": "https://gh/pr/8"}]
+            return httpx.Response(201, json=self.prs[0])
+        if path.endswith("/reviews"):
+            if self.fail_reviews:
+                self.fail_reviews -= 1
+                return httpx.Response(403, json={"message": "secondary rate limit"})
+            self.reviews.append(body)
+            return httpx.Response(200, json={})
+        if path.endswith("/comments") and m == "GET":
+            every = [c for r in self.reviews for c in r["comments"]]
+            page = int(req.url.params.get("page", "1"))
+            return httpx.Response(200, json=every[(page - 1) * 100:page * 100])
+        if "/pulls/" in path:
+            return httpx.Response(200, json={})
+        if "/git/ref/heads/" in path:
+            sha = self.refs.get((repo, path.split("/git/ref/heads/", 1)[1]))
+            return httpx.Response(200, json={"object": {"sha": sha}}) if sha else httpx.Response(404)
+        if path.endswith("/git/refs") or "/git/refs/heads/" in path:
+            assert repo == "bot/repo" and body["sha"] == "sha-main"
+            self.refs[(repo, "b")] = body["sha"]
+            self.files[(repo, "b")] = self.files[("up/repo", "main")]
+            return httpx.Response(201, json={})
+        if "/contents/" in path and m == "GET":
+            text = self.files.get((repo, req.url.params["ref"]))
+            return httpx.Response(404) if text is None else httpx.Response(
+                200, json={"content": base64.b64encode(text.encode()).decode(), "sha": "blob"})
+        if "/contents/" in path and m == "PUT":
+            assert repo == "bot/repo"
+            self.files[(repo, body["branch"])] = base64.b64decode(body["content"]).decode()
+            return httpx.Response(200, json={})
+        return httpx.Response(500)
+
+    def file(self) -> str:
+        return self.files[("bot/repo", "b")] or ""

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures as cf
+import hashlib
 import random
 import re
 from collections import Counter, defaultdict
@@ -212,13 +213,13 @@ class Candidate:
     group: str
 
     @property
-    def key(self) -> tuple[str, str]:
-        return pair_key(self.a.id, self.b.id)
+    def id(self) -> str:
+        return pair_id(self.a.id, self.b.id)
 
 
-def pair_key(a: str, b: str) -> tuple[str, str]:
-    """A pair of record ids, in either order, as one key."""
-    return (a, b) if a <= b else (b, a)
+def pair_id(a: str, b: str) -> str:
+    """The one id of a pair of records, in either order: the table's key and the file's."""
+    return "c-" + hashlib.sha256("|".join(sorted((a, b))).encode()).hexdigest()[:16]
 
 
 def _relabel(why: str, a: str, b: str) -> str:
@@ -243,24 +244,26 @@ def _scan_orders(group: str, records: list[Record], scope: Scope) -> list[list[R
     return orders
 
 
+def _labelled(order: list[Record], label: str) -> Record | None:
+    """The record a scan label (``R1`` is the first) names, if any."""
+    n = label.strip().upper().removeprefix("R")
+    return order[int(n) - 1] if n.isdigit() and 1 <= int(n) <= len(order) else None
+
+
 def scan(group: str, records: list[Record], model: Any, scope: Scope) -> list[Candidate]:
     """Every distinct pair proposed for one group over :data:`SCAN_PASSES` passes."""
     if len(records) < 2:
         return []
-    found: dict[tuple[str, str], Candidate] = {}
+    found: dict[str, Candidate] = {}
     for order in _scan_orders(group, records, scope):
         lines = "\n".join(r.scan_line(i + 1, scope.scan_fields) for i, r in enumerate(order))
         agent = new_agent(model, SCAN_PROMPT.format(domain=scope.domain))
         result = agent(f"Group: {group or '(none)'}\n\n{lines}", structured_output_model=ScanResult)
         for p in result.structured_output.conflicts:
-            try:
-                a = order[int(p.a.lstrip("Rr")) - 1]
-                b = order[int(p.b.lstrip("Rr")) - 1]
-            except (ValueError, IndexError):
-                continue  # a label that names no record
-            if a.id != b.id:
+            a, b = _labelled(order, p.a), _labelled(order, p.b)
+            if a and b and a.id != b.id:
                 c = Candidate(a, b, _relabel(p.why, p.a, p.b), group)
-                found.setdefault(c.key, c)
+                found.setdefault(c.id, c)
     return list(found.values())
 
 
@@ -301,7 +304,8 @@ class Judgement:
     verdict: str
     #: ``decider`` or ``strong``.
     by: str
-    p_conflict: float
+    #: The Decider's p(conflict), when it gave one.
+    p_conflict: float | None
     case: str
 
 
@@ -316,23 +320,28 @@ def judge(a: Record, b: Record, models: Models, scope: Scope) -> Judgement:
     text = pair_text(a, b, scope.fields)
     prompt = JUDGE_PROMPT.format(domain=scope.domain)
 
-    reader = new_agent(models.fast, prompt)
-    first: Reading = reader(text, structured_output_model=Reading).structured_output
+    reading: Reading = new_agent(models.fast, prompt)(
+        text, structured_output_model=Reading
+    ).structured_output
 
     question = {
-        "question": DECIDER_QUESTION.format(case=first.case, r1=first.r1_says, r2=first.r2_says),
+        "question": DECIDER_QUESTION.format(
+            case=reading.case, r1=reading.r1_says, r2=reading.r2_says
+        ),
         "choices": "boolean",
         "uncertainty": {"min_confidence": DECIDER_MIN_CONFIDENCE},
     }
     res = asyncio.run(models.decider.ask(f"{scope.domain}\n\n{text}", {"conflict": question}))
-    p = float(((res.metadata.probabilities or {}).get("conflict") or {}).get("true", -1.0))
+    p = ((res.metadata.probabilities or {}).get("conflict") or {}).get("true")
     answer = res.answers["conflict"]
     if not isinstance(answer, Uncertain):
-        return Judgement("conflict" if answer else "compatible", "decider", p, first.case)
+        return Judgement("conflict" if answer else "compatible", "decider", p, reading.case)
 
-    strong = new_agent(models.strong, prompt)
-    second: Reading = strong(text, structured_output_model=Reading).structured_output
-    return Judgement(second.verdict, "strong", p, second.case)
+    # The Decider is unsure: the strong model judges the pair from scratch.
+    strong: Reading = new_agent(models.strong, prompt)(
+        text, structured_output_model=Reading
+    ).structured_output
+    return Judgement(strong.verdict, "strong", p, strong.case)
 
 
 # --- 3. arbitrate ----------------------------------------------------------------------------
@@ -377,12 +386,6 @@ class Conflict:
     arbiter: str
 
 
-@dataclass
-class Result:
-    conflicts: list[Conflict] = field(default_factory=list)
-    stats: dict[str, Any] = field(default_factory=dict)
-
-
 def _parallel(fn: Callable[[Any], Any], items: Iterable[Any], workers: int) -> list[Any]:
     with cf.ThreadPoolExecutor(workers) as pool:
         return list(pool.map(fn, items))
@@ -405,16 +408,19 @@ def run(
     *,
     since: datetime,
     until: datetime,
-    known: set[tuple[str, str]],
+    known: set[str],
     scope: Scope,
     models: Models,
-    arbiter: Arbiter,
+    arbiter: Callable[[], Arbiter],
+    save: Callable[[Conflict], None],
     check_deadline: Callable[[str], None] = lambda stage: None,
     log: Callable[[str], None] = lambda msg: None,
     workers: int = 8,
-) -> Result:
-    """The conflicts involving a record changed in ``[since, until)`` whose pair is not in
-    ``known`` (see :func:`pair_key`)."""
+) -> dict[str, Any]:
+    """Find the conflicts involving a record changed in ``[since, until)`` whose :func:`pair_id`
+    is not in ``known``, and ``save`` each as soon as it is settled, so a run stopped by
+    ``check_deadline`` keeps what it finished and the next one does less. ``arbiter`` is built only if there is a conflict to settle. Returns stats.
+    """
     touched = {r.id for r in records if r.touched_in(since, until)}
     groups = {
         g: rs
@@ -427,17 +433,17 @@ def run(
         "groups_scanned": len(groups),
     }
     if not groups:
-        return Result(stats=stats)
+        return stats
 
     # 1. Scan each group holding a changed record. Keep the new pairs that involve one.
     def scan_group(group: str) -> list[Candidate]:
         return scan(group, groups[group], models.fast, scope)
 
-    proposed = {c.key: c for found in _parallel(scan_group, groups, workers) for c in found}
+    proposed = {c.id: c for found in _parallel(scan_group, groups, workers) for c in found}
     candidates = [
         c
         for c in proposed.values()
-        if (c.a.id in touched or c.b.id in touched) and c.key not in known
+        if (c.a.id in touched or c.b.id in touched) and c.id not in known
     ]
     stats.update(proposed=len(proposed), candidates=len(candidates))
     check_deadline("scan")
@@ -462,19 +468,22 @@ def run(
     )
     check_deadline("judge")
 
-    # 3. Arbitrate each conflict. One whose arbitration fails twice goes to a person.
+    # 3. Arbitrate each conflict, saving it as it is settled. One whose arbitration fails twice
+    #    goes to a person.
     conflicts = [(c, j) for c, j in judged if j.verdict == "conflict"]
+    stats.update(conflicts=len(conflicts), auto=0, needs_human=0)
+    if not conflicts:
+        return stats
+    settle = arbiter()
 
-    def arbitrate(cj: tuple[Candidate, Judgement]) -> Ruling:
-        c = cj[0]
-        ruling, err = _retry_once(lambda: arbiter.arbitrate(c.a, c.b, c.why))
+    def arbitrate(c: Candidate) -> Ruling:
+        ruling, err = _retry_once(lambda: settle.arbitrate(c.a, c.b, c.why))
         return ruling or Ruling(None, {"error": err})
 
-    rulings = _parallel(arbitrate, conflicts, workers)
-    out = [
-        Conflict(c.a, c.b, c.group, c.why, j, r, arbiter.name)
-        for (c, j), r in zip(conflicts, rulings, strict=True)
-    ]
-    auto = sum(c.ruling.keep is not None for c in out)
-    stats.update(conflicts=len(out), auto=auto, needs_human=len(out) - auto)
-    return Result(out, stats)
+    with cf.ThreadPoolExecutor(workers) as pool:
+        futures = {pool.submit(arbitrate, c): (c, j) for c, j in conflicts}
+        for future in cf.as_completed(futures):
+            (c, j), ruling = futures[future], future.result()
+            save(Conflict(c.a, c.b, c.group, c.why, j, ruling, settle.name))
+            stats["auto" if ruling.keep else "needs_human"] += 1
+    return stats

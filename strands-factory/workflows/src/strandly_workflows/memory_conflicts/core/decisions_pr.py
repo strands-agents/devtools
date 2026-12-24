@@ -10,6 +10,7 @@ person commits the one they mean, and merges. The merged file is the record of h
 from __future__ import annotations
 
 import base64
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,7 +18,7 @@ from typing import Any
 
 import httpx
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from strandly_workflows.memory_conflicts.core.table import Decision, Entry
 
@@ -35,8 +36,6 @@ HEADER = """\
 class Question(BaseModel):
     """One conflict as it is put to people: what a person needs to choose, and nothing more. The
     full entry (metadata, the judge's and the code agents' reasoning) is the table's, by id."""
-
-    model_config = ConfigDict(extra="allow")
 
     # Field order is the reading order in the PR: the conflict and both rules first, the answer
     # last, so the suggestions (shown under the ``decision`` line) follow what they choose between.
@@ -57,7 +56,7 @@ class Question(BaseModel):
     decision: Decision | None = None
 
     @classmethod
-    def of(cls, e: Entry) -> Question:
+    def of(cls, e: Entry, today: str) -> Question:
         passes = e.arbitration.get("passes") or []
         code = "; ".join(f"agent {i}: {p.get('follows', '?')}" for i, p in enumerate(passes, 1))
         return cls(
@@ -69,8 +68,7 @@ class Question(BaseModel):
             r2=e.r2.text,
             code=code,
             records=[e.r1.id, e.r2.id],
-            asked=e.asked,
-            decision=e.decision,
+            asked=[today],
         )
 
 
@@ -90,6 +88,22 @@ def human_calls(text: str | None) -> list[Question]:
     """The answered entries of a merged file: the pipeline's labels (join the table by id for
     everything the pipeline saw)."""
     return [q for q in load(text) if q.decision is not None]
+
+
+def next_file(
+    questions: list[Question], entries: list[Entry], today: str, *, new_pr: bool
+) -> tuple[list[Question], int]:
+    """The file's next contents, and how many questions it asks today: every entry not yet in
+    the file, and on a new PR every question still unanswered."""
+    have = {q.id for q in questions}
+    out, asked = [], 0
+    for q in questions:
+        if new_pr and q.decision is None and today not in q.asked:
+            q = q.model_copy(update={"asked": [*q.asked, today]})
+            asked += 1
+        out.append(q)
+    new = [Question.of(e, today) for e in entries if e.id not in have]
+    return out + new, asked + len(new)
 
 
 def decision_lines(text: str, ids: set[str]) -> dict[str, int]:
@@ -122,6 +136,10 @@ def _quote(text: str, limit: int = 400) -> str:
     return "> " + (one if len(one) <= limit else one[:limit] + "...")
 
 
+def _marker(question_id: str) -> str:
+    return f"<!-- memory-conflict {question_id} -->"
+
+
 def review_comments(text: str, questions: list[Question], path: str) -> list[dict[str, Any]]:
     """Four comments per question on its ``decision:`` line: the choice (the conflict, where it
     bites, both rules), then one bare button each for keep R1, keep R2 and keep both. A comment
@@ -138,6 +156,7 @@ def review_comments(text: str, questions: list[Question], path: str) -> list[dic
         parts += [f"**R1:**\n{_quote(q.r1)}", f"**R2:**\n{_quote(q.r2)}"]
         if q.code:
             parts.append(f"**The code agents found:** {q.code}")
+        parts.append(_marker(q.id))  # invisible: how a later run sees this one has its choices
         bodies = ["\n\n".join(parts)]
         bodies += [f"{label}\n\n```suggestion\n  decision: {d}\n```" for d, label in BUTTONS]
         comments += [
@@ -244,19 +263,18 @@ def _reset_branch(gh: GitHub, t: Target) -> None:
         )
 
 
-def _suggested_lines(gh: GitHub, t: Target, number: int) -> set[int]:
-    """Lines of the decisions file that already carry a suggestion on the PR."""
+def _suggested_ids(gh: GitHub, t: Target, number: int) -> set[str]:
+    """The questions that already have their choices on the PR."""
     out, page = set(), 1
     while comments := gh.req(
         "GET", f"/repos/{t.repo}/pulls/{number}/comments", params={"per_page": 100, "page": page}
     ):
-        out |= {
-            int(c["line"])
-            for c in comments
-            if c.get("path") == t.path and c.get("line") and "```suggestion" in c["body"]
-        }
+        out |= {m.group(1) for c in comments if (m := MARKER.search(c["body"]))}
         page += 1
     return out
+
+
+MARKER = re.compile(r"<!-- memory-conflict (\S+) -->")
 
 
 #: GitHub's secondary rate limit allows about 80 content creations a minute, and each inline
@@ -296,66 +314,39 @@ def _post_suggestions(
 @dataclass(frozen=True)
 class Published:
     pr_url: str
-    created: bool
     asked: int
 
 
 def publish(
     gh: GitHub,
     t: Target,
-    new: list[Entry],
+    entries: list[Entry],
     *,
     scope: str,
     today: str,
-    draft: bool = False,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Published | None:
-    """Put ``new`` (``needs_human`` entries) to people, in the open PR or a new one.
-
-    A new PR also asks again every entry the last one left unanswered. Every unanswered entry
-    without suggestions gets them, so a run that stopped half way is finished by the next. None
-    when there is nothing to ask or suggest.
-    """
-    # 1. The PR's branch: the open PR's, or a fresh one from the base.
+    """Ask people about ``entries`` (``needs_human``) not yet in the file, in the open PR or a
+    new one, and give every unanswered question its choices. Idempotent: a run that stopped
+    half way is finished by the next. None when there is nothing to ask or to suggest."""
     pr = _open_pr(gh, t)
     if pr is None:
         _reset_branch(gh, t)
     text, sha = gh.read_file(t.fork, t.path, t.branch)
-    questions = load(text)
-
-    # 2. What to ask: the new entries, and on a new PR whatever is still unanswered.
-    have = {q.id for q in questions}
-    ask = [
-        Question.of(e).model_copy(update={"asked": [*e.asked, today]})
-        for e in new
-        if e.id not in have
-    ]
-    if pr is None:
-        for i, q in enumerate(questions):
-            if q.decision is None and today not in q.asked:
-                questions[i] = q.model_copy(update={"asked": [*q.asked, today]})
-                ask.append(questions[i])
-    questions += [q for q in ask if q.id not in have]
-
-    # 3. Write the file and open or update the PR.
-    if ask:
+    questions, asked = next_file(load(text), entries, today, new_pr=pr is None)
+    if asked:
         text = dump(questions)
-        gh.write_file(
-            t.fork,
-            t.path,
-            t.branch,
-            text,
-            sha=sha,
-            message=f"memory-triage: {len(ask)} conflict(s) for {scope} need a person",
-        )
-    elif pr is None:
-        return None
+        message = f"memory-triage: {asked} conflict(s) for {scope} need a person"
+        gh.write_file(t.fork, t.path, t.branch, text, sha=sha, message=message)
+
     pending = [q for q in questions if q.decision is None]
-    title, body = (
-        f"Memory conflicts for {scope}: {len(pending)} need a person",
-        pr_body(pending, t.path),
-    )
-    created = pr is None
+    done = _suggested_ids(gh, t, int(pr["number"])) if pr else set()
+    todo = [q for q in pending if q.id not in done]
+    if not asked and not todo:
+        return None
+
+    title = f"Memory conflicts for {scope}: {len(pending)} need a person"
+    body = pr_body(pending, t.path)
     if pr is None:
         pr = gh.req(
             "POST",
@@ -366,19 +357,11 @@ def publish(
                 "head": t.head,
                 "base": t.base,
                 "maintainer_can_modify": True,
-                "draft": draft,
             },
         )
-    elif ask:
+    elif asked:
         gh.req(
             "PATCH", f"/repos/{t.repo}/pulls/{pr['number']}", json={"title": title, "body": body}
         )
-
-    # 4. Suggestions on every unanswered entry that has none yet.
-    lines = decision_lines(text or "", {q.id for q in pending})
-    done = _suggested_lines(gh, t, int(pr["number"]))
-    todo = [q for q in pending if lines.get(q.id) not in done]
-    if not ask and not todo:
-        return None
     _post_suggestions(gh, t, int(pr["number"]), text or "", todo, sleep)
-    return Published(pr_url=str(pr["html_url"]), created=created, asked=len(ask))
+    return Published(pr_url=str(pr["html_url"]), asked=asked)
