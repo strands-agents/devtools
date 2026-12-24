@@ -89,6 +89,40 @@ class Entry(BaseModel):
 
 # --- the decisions file (human calls only) ---------------------------------------------------
 
+
+def _code_found(arbitration: dict[str, Any]) -> str:
+    """What the code agents said, in one line: e.g. ``agent 1: R1; agent 2: not_in_code``."""
+    return "; ".join(f"agent {i}: {p.get('follows', '?')}" for i, p in enumerate(arbitration.get("passes") or [], 1))
+
+
+class Question(BaseModel):
+    """One conflict as it is put to people in the decisions file: what a person needs to choose, and
+    nothing more. The full entry (metadata, the judge's and the code agents' reasoning) is the
+    table's, under the same id."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    decision: Decision | None = None
+    #: The dates it was put to people (each monthly PR it appeared in).
+    asked: list[str] = Field(default_factory=list)
+    module: str = ""
+    conflict: str
+    #: The case where the two rules collide.
+    case: str = ""
+    r1: str
+    r2: str
+    #: What the code agents found (they did not agree, or the code does not settle it).
+    code: str = ""
+    #: The two memory record ids, R1's then R2's.
+    records: list[str]
+
+    @classmethod
+    def of(cls, e: Entry) -> Question:
+        return cls(id=e.id, decision=e.decision, asked=e.asked, module=e.group, conflict=e.conflict,
+                   case=str(e.judged.get("case", "")), r1=e.r1.text, r2=e.r2.text,
+                   code=_code_found(e.arbitration), records=[e.r1.id, e.r2.id])
+
 HEADER = """\
 # Memory conflicts decided by people, from the memory-triage workflow (strands-factory/workflows).
 # Each entry is a pair of records that cannot both be followed, which the code did not settle.
@@ -98,20 +132,21 @@ HEADER = """\
 """
 
 
-def load(text: str | None) -> list[Entry]:
+def load(text: str | None) -> list[Question]:
     data = yaml.safe_load(text or "") or {}
-    return [Entry.model_validate(e) for e in data.get("entries") or []]
+    return [Question.model_validate(q) for q in data.get("entries") or []]
 
 
-def dump(entries: list[Entry]) -> str:
-    body = yaml.safe_dump({"entries": [e.model_dump(mode="json") for e in entries]},
+def dump(questions: list[Question]) -> str:
+    body = yaml.safe_dump({"entries": [q.model_dump(mode="json") for q in questions]},
                           sort_keys=False, allow_unicode=True, width=110)
     return HEADER + body
 
 
-def human_calls(text: str | None) -> list[Entry]:
-    """The answered entries of a merged decisions file: the pipeline's labels."""
-    return [e for e in load(text) if e.decision is not None]
+def human_calls(text: str | None) -> list[Question]:
+    """The answered entries of a merged decisions file: the pipeline's labels (join the table by id
+    for everything the pipeline saw)."""
+    return [q for q in load(text) if q.decision is not None]
 
 
 # --- the table (every triaged conflict) ------------------------------------------------------
@@ -270,21 +305,21 @@ def _quote(text: str, limit: int = 400) -> str:
     return "> " + (one if len(one) <= limit else one[:limit] + "...")
 
 
-def review_comments(text: str, entries: list[Entry], path: str) -> list[dict[str, Any]]:
+def review_comments(text: str, entries: list[Question], path: str) -> list[dict[str, Any]]:
     """Three suggestion comments per entry, on its ``decision:`` line: keep R1, keep R2, keep both."""
     lines = _decision_lines(text, {e.id for e in entries})
     comments = []
     for e in entries:
-        choices = [("keep_r1", f"**Keep R1**, retire R2.\n\n{_quote(e.r1.text)}"),
-                   ("keep_r2", f"**Keep R2**, retire R1.\n\n{_quote(e.r2.text)}"),
+        choices = [("keep_r1", f"**Keep R1**, retire R2.\n\n{_quote(e.r1)}"),
+                   ("keep_r2", f"**Keep R2**, retire R1.\n\n{_quote(e.r2)}"),
                    ("keep_both", "**Keep both**: they do not really conflict, or each is right in its own case.")]
         comments += [{"path": path, "line": lines[e.id], "side": "RIGHT",
                       "body": f"{label}\n\n```suggestion\n  decision: {d}\n```"} for d, label in choices]
     return comments
 
 
-def pr_body(entries: list[Entry], path: str) -> str:
-    rows = "\n".join(f"| `{e.id}` | {e.group or 'general'} | {' '.join(e.conflict.split())} |" for e in entries)
+def pr_body(entries: list[Question], path: str) -> str:
+    rows = "\n".join(f"| `{e.id}` | {e.module or 'general'} | {' '.join(e.conflict.split())} |" for e in entries)
     return (
         f"**{len(entries)} memory conflict(s) need a person.** Each is a pair of review rules that cannot "
         "both be followed, which the code did not settle.\n\n"
@@ -292,8 +327,8 @@ def pr_body(entries: list[Entry], path: str) -> str:
         "suggestions (keep R1, keep R2, keep both). Click **Commit suggestion** on the one you mean (or "
         "**Add suggestion to batch** to answer several in one commit). Then merge. Anything left unanswered "
         "is asked again next month.\n\n"
-        "Each entry also shows the case where the two rules collide (`judged.case`) and what the code "
-        "agents found (`arbitration`).\n\n"
+        "Each entry shows the two rules, the `case` where they collide, and what the code agents found "
+        "(`code`).\n\n"
         f"| entry | module | the conflict |\n|---|---|---|\n{rows}\n\n"
         "_From the memory-triage workflow (strands-factory/workflows). Conflicts the code settled are "
         "applied without a person and never appear here._"
@@ -332,7 +367,7 @@ def publish(
     text, sha = gh.read_file(t.fork, t.path, t.branch)
     entries = load(text)
     have = {e.id for e in entries}
-    ask = [e.model_copy(update={"asked": [*e.asked, today]}) for e in new if e.id not in have]
+    ask = [Question.of(e).model_copy(update={"asked": [*e.asked, today]}) for e in new if e.id not in have]
     if pr is None:  # a new month: ask again what the last one left unanswered
         for i, e in enumerate(entries):
             if e.decision is None and today not in e.asked:
@@ -364,7 +399,9 @@ def publish(
         if i:
             sleep(REVIEW_PAUSE_SECONDS)
         batch = todo[i:i + REVIEW_BATCH]
+        which = (f"conflicts {i + 1}-{i + len(batch)} of {len(todo)}" if len(todo) > REVIEW_BATCH
+                 else f"{len(todo)} conflict(s)")
         gh.req("POST", f"/repos/{t.repo}/pulls/{pr['number']}/reviews", json={
-            "event": "COMMENT", "body": f"Suggestions for {len(batch)} conflict(s): pick one per entry.",
+            "event": "COMMENT", "body": f"Choices for {which}: on each, commit the suggestion you mean.",
             "comments": review_comments(text or "", batch, t.path)})
     return Published(pr_url=str(pr["html_url"]), created=created, asked=len(ask))

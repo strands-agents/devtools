@@ -111,7 +111,7 @@ def test_the_monthly_pr_asks_people_the_pending_conflicts_once(world: dict[str, 
     first = _run(store, "memory-decisions-pr", FIRE + timedelta(days=8))
     assert first.status == runs.SUCCEEDED, first.error
     assert first.summary["published"]["asked"] == 1 and world["token"] == "tok"
-    assert [e.r1.id for e in ledger.load(world["gh"].file())] == ["b"]  # the auto conflict never appears
+    assert [q.records[0] for q in ledger.load(world["gh"].file())] == ["b"]  # the auto conflict never appears
     assert world["store"].pending() == []
     again = _run(store, "memory-decisions-pr", FIRE + timedelta(days=9))
     assert again.summary == {"pending": 0, "published": None}

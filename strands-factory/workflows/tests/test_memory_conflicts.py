@@ -94,13 +94,13 @@ def test_scan_maps_labels_dedupes_across_passes_and_drops_bad_labels() -> None:
     def scan(text: str) -> dict[str, Any]:
         bodies.append(text)
         at = labels(text)
-        return {"conflicts": [{"a": at["a"], "b": at["b"], "kind": "tension", "why": "w"},
+        return {"conflicts": [{"a": at["a"], "b": at["b"], "kind": "tension", "why": f"{at['b']} breaks {at['a']}, unlike R99"},
                               {"a": "R99", "b": at["a"], "kind": "tension", "why": "bad label"},
                               {"a": at["c"], "b": at["c"], "kind": "tension", "why": "self"}]}
 
     rs = [rec("a", area="z"), rec("b", area="a"), rec("c", area="m")]
     out = pipeline.scan("m", rs, models(scan=scan).fast, SCOPE)
-    assert [(c.key, c.why, c.group) for c in out] == [(("a", "b"), "w", "m")]
+    assert [(c.key, c.why, c.group) for c in out] == [(("a", "b"), "R2 breaks R1, unlike another record", "m")]
     assert len(bodies) == pipeline.SCAN_PASSES
     assert [line.split(": rule ")[1] for line in bodies[0].splitlines()[2:]] == ["b", "c", "a"]  # pass 1 by sort_key
 
@@ -289,11 +289,22 @@ def test_an_entry_records_the_conflict_and_the_ruling() -> None:
     assert auto.id == ledger.entry_id("b", "a") and auto.pair == ("a", "b")
 
 
+def question(a: str, b: str, **update: Any) -> ledger.Question:
+    return ledger.Question.of(entry(a, b)).model_copy(update=update)
+
+
+def test_a_question_carries_only_what_a_person_needs_to_choose() -> None:
+    e = entry("a", "b").model_copy(update={"arbitration": {"by": "code", "passes": [{"follows": "R1"}, {"follows": "not_in_code"}]}})
+    q = ledger.Question.of(e)
+    assert q.model_dump() == {"id": e.id, "decision": None, "asked": [], "module": "m", "conflict": "a vs b", "case": "case",
+                              "r1": "rule a", "r2": "rule b", "code": "agent 1: R1; agent 2: not_in_code", "records": ["a", "b"]}
+
+
 def test_the_file_round_trips_and_its_answered_entries_are_the_human_calls() -> None:
-    answered = entry("a", "b").model_copy(update={"decision": "keep_both"})
-    text = ledger.dump([answered, entry("c", "d")])
-    assert text.startswith("# Memory conflicts decided by people") and ledger.load(text) == [answered, entry("c", "d")]
-    assert [e.id for e in ledger.human_calls(text)] == [answered.id] and ledger.load(None) == []
+    answered = question("a", "b", decision="keep_both")
+    text = ledger.dump([answered, question("c", "d")])
+    assert text.startswith("# Memory conflicts decided by people") and ledger.load(text) == [answered, question("c", "d")]
+    assert [q.id for q in ledger.human_calls(text)] == [answered.id] and ledger.load(None) == []
 
 
 class FakeTable:
@@ -421,9 +432,9 @@ def test_a_new_month_opens_one_pr_from_the_fork_with_three_suggestions_per_confl
 
 
 def test_an_open_pr_gets_only_the_new_conflicts_and_nothing_new_touches_nothing() -> None:
-    existing = ledger.dump([entry("a", "b")])
+    existing = ledger.dump([question("a", "b")])
     fake = FakeGitHub(base_file=existing, open_pr=True)
-    fake.reviews.append({"comments": ledger.review_comments(existing, [entry("a", "b")], TARGET.path)})  # already suggested
+    fake.reviews.append({"comments": ledger.review_comments(existing, [question("a", "b")], TARGET.path)})  # already suggested
     out = ledger.publish(gh(fake), TARGET, [entry("a", "b"), entry("c", "d")], scope="s", today="2027-01-01")
     assert out == ledger.Published(pr_url="https://gh/pr/7", created=False, asked=1)
     assert not any("git/refs" in line for line in fake.log)  # the open PR's branch is kept
@@ -434,12 +445,12 @@ def test_an_open_pr_gets_only_the_new_conflicts_and_nothing_new_touches_nothing(
 
 
 def test_a_new_month_asks_again_what_the_last_one_left_unanswered() -> None:
-    answered = entry("a", "b").model_copy(update={"decision": "keep_r1", "asked": ["2027-01-01"]})
-    still_open = entry("c", "d").model_copy(update={"asked": ["2027-01-01"]})
+    answered = question("a", "b", decision="keep_r1", asked=["2027-01-01"])
+    still_open = question("c", "d", asked=["2027-01-01"])
     fake = FakeGitHub(base_file=ledger.dump([answered, still_open]))
     out = ledger.publish(gh(fake), TARGET, [], scope="s", today="2027-02-01")
     assert out is not None and out.asked == 1
-    written = {e.r1.id: e for e in ledger.load(fake.file())}
+    written = {q.records[0]: q for q in ledger.load(fake.file())}
     assert written["c"].asked == ["2027-01-01", "2027-02-01"] and written["a"].asked == ["2027-01-01"]
     line = ledger._decision_lines(fake.file(), {still_open.id})[still_open.id]
     assert [c["line"] for c in fake.reviews[0]["comments"]] == [line] * 3

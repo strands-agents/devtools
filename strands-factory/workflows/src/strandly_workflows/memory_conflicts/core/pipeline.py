@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures as cf
 import random
+import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -206,6 +207,12 @@ class Candidate:
         return tuple(sorted((self.a, self.b)))  # type: ignore[return-value]
 
 
+def _relabel(why: str, a: str, b: str) -> str:
+    """The scan numbers a whole group; say R1 and R2 for the pair instead, as everything after it does."""
+    names = {a.upper(): "R1", b.upper(): "R2"}
+    return re.sub(r"\bR\d+\b", lambda m: names.get(m.group(0).upper(), "another record"), why, flags=re.IGNORECASE)
+
+
 def scan(group: str, records: list[Record], model: Any, scope: Scope) -> list[Candidate]:
     """Every distinct pair proposed for one group over :data:`SCAN_PASSES` passes (pass 1 sorted by
     ``scope.sort_key``, later ones shuffled with a seed, so reruns read the same orders)."""
@@ -230,7 +237,7 @@ def scan(group: str, records: list[Record], model: Any, scope: Scope) -> list[Ca
             except (ValueError, IndexError):
                 continue  # a label that names no record
             if a.id != b.id:
-                c = Candidate(a.id, b.id, p.why, group)
+                c = Candidate(a.id, b.id, _relabel(p.why, p.a, p.b), group)
                 found.setdefault(c.key, c)
     return list(found.values())
 
