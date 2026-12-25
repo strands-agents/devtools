@@ -110,4 +110,4 @@ Subagents pick a tier through the `subagent` tool:
 | `fast` | Claude Haiku 5.5, thinking off |
 | `advanced` | Claude Fable 5.2, effort max |
 
-The `web_fetch` summarizer runs on Claude Haiku 5.5. The source of truth is `EFFORT_DEFAULT`, `MODEL_TIERS` and `WEB_FETCH_MODEL` in `harness/src/strandly/core/constants.py`, and the harness's `DEFAULT_MODEL`.
+The `web_fetch` summarizer runs on Claude Haiku 5.5. An account that cannot call these models can name others in the config secret: `STRANDLY_FAST_MODEL` and `STRANDLY_FAST_EFFORT` for `fast`, `STRANDLY_ADVANCED_MODEL` and `STRANDLY_ADVANCED_EFFORT` for `advanced`, and `STRANDLY_WEB_FETCH_MODEL` for the summarizer, for example `bedrock/global.amazon.ergo-1.0`. A tier model set without its effort runs at `auto`, and the `subagent` tool describes an overridden tier by its configured model. The defaults are `EFFORT_DEFAULT`, `MODEL_TIERS` and `WEB_FETCH_MODEL` in `harness/src/strandly/core/constants.py`, and the harness's `DEFAULT_MODEL`.
