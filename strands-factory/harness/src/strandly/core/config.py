@@ -65,6 +65,15 @@ GITHUB_THROTTLE_LIMIT = "STRANDLY_GITHUB_THROTTLE_LIMIT"
 # and its harness effort. Unset ⇒ the harness default model and ``constants.EFFORT_DEFAULT``.
 MODEL = "STRANDLY_MODEL"
 EFFORT = "STRANDLY_EFFORT"
+# The ``fast`` and ``advanced`` subagent tiers and the web_fetch summarizer, for an account that
+# cannot call their defaults (``constants.MODEL_TIERS``, ``constants.WEB_FETCH_MODEL``). A tier
+# model set without its effort runs at ``auto``, since the default tier effort may not fit it.
+FAST_MODEL = "STRANDLY_FAST_MODEL"
+FAST_EFFORT = "STRANDLY_FAST_EFFORT"
+ADVANCED_MODEL = "STRANDLY_ADVANCED_MODEL"
+ADVANCED_EFFORT = "STRANDLY_ADVANCED_EFFORT"
+TIER_KEYS = {"fast": (FAST_MODEL, FAST_EFFORT), "advanced": (ADVANCED_MODEL, ADVANCED_EFFORT)}
+WEB_FETCH_MODEL = "STRANDLY_WEB_FETCH_MODEL"
 # Durable run-ledger: a DynamoDB table that each deployed run is written through to (one row per
 # invocation). Optional; when unset the deployed runtime keeps only its in-memory poll store.
 RUN_LEDGER_TABLE = "STRANDLY_RUN_LEDGER_TABLE"
@@ -436,6 +445,28 @@ class Config:
 
         raw = self.get(EFFORT)
         return raw.strip() if raw and raw.strip() else EFFORT_DEFAULT
+
+    def model_tier(self, tier: str) -> tuple[str | None, str | None]:
+        """A subagent tier's model and effort: ``constants.MODEL_TIERS``, under its config keys."""
+        from strandly.core.constants import MODEL_TIERS
+
+        model, effort = MODEL_TIERS[tier]
+        if tier not in TIER_KEYS:
+            return model, effort
+        model_key, effort_key = TIER_KEYS[tier]
+        raw_model = (self.get(model_key) or "").strip()
+        raw_effort = (self.get(effort_key) or "").strip()
+        if raw_model:
+            model, effort = raw_model, "auto"
+        return model, raw_effort or effort
+
+    @property
+    def web_fetch_model(self) -> str:
+        """The web_fetch summarizer: ``STRANDLY_WEB_FETCH_MODEL``, else ``constants.WEB_FETCH_MODEL``."""
+        from strandly.core.constants import WEB_FETCH_MODEL as DEFAULT_WEB_FETCH_MODEL
+
+        raw = (self.get(WEB_FETCH_MODEL) or "").strip()
+        return raw or DEFAULT_WEB_FETCH_MODEL
 
     @property
     def session_bucket(self) -> str | None:

@@ -30,7 +30,6 @@ from strandly.core.constants import (
     SKILLS_TOOL_NAME,
     SUBAGENT_MAX_DEPTH,
     UNSCOPED_BUILTIN_TOOLS,
-    WEB_FETCH_MODEL,
 )
 from strandly.core.context import RuntimeContext
 from strandly.core.prompt.compose import compose
@@ -230,7 +229,7 @@ def assemble_agent(
     # A mapping, so web_fetch can carry its summarizer model.
     builtin_tools_config: dict[str, Any] = {"*": False, **dict.fromkeys(builtin_tools, True)}
     if "web_fetch" in builtin_tools:
-        builtin_tools_config["web_fetch"] = {"model": WEB_FETCH_MODEL}
+        builtin_tools_config["web_fetch"] = {"model": config.web_fetch_model}
 
     trace_attributes: dict[str, Any] = {"service.name": "strands-factory"}
     if ctx.session_id:

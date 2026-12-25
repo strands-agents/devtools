@@ -151,6 +151,23 @@ def test_tiers():
     assert advanced["params"]["output_config"] == {"effort": "max"}
 
 
+def test_tier_overrides():
+    config = Config(values={"STRANDLY_FAST_MODEL": " bedrock/x ", "STRANDLY_ADVANCED_EFFORT": "high"})
+    assert config.model_tier("fast") == ("bedrock/x", "auto")
+    assert config.model_tier("advanced") == (MODEL_TIERS["advanced"][0], "high")
+    assert config.model_tier("default") == (None, None)
+    both = Config(values={"STRANDLY_FAST_MODEL": "bedrock/x", "STRANDLY_FAST_EFFORT": "low"})
+    assert both.model_tier("fast") == ("bedrock/x", "low")
+    blank = Config(values={"STRANDLY_FAST_MODEL": " ", "STRANDLY_FAST_EFFORT": ""})
+    assert blank.model_tier("fast") == MODEL_TIERS["fast"]
+
+
+def test_web_fetch_model_override():
+    assert Config(values={}).web_fetch_model == WEB_FETCH_MODEL
+    assert Config(values={"STRANDLY_WEB_FETCH_MODEL": " "}).web_fetch_model == WEB_FETCH_MODEL
+    assert Config(values={"STRANDLY_WEB_FETCH_MODEL": " bedrock/y "}).web_fetch_model == "bedrock/y"
+
+
 def test_web_fetch_summarizer_is_haiku_5_5_without_thinking():
     summarizer = resolve_web_fetch_model(DEFAULT_MODEL, WEB_FETCH_MODEL)
     assert isinstance(summarizer, AnthropicModel)
