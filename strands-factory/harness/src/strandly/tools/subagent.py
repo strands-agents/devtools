@@ -104,7 +104,8 @@ _GUIDANCE = (
     "A subagent can fail transiently (an API error, a corrupted child state); the failure comes "
     "back as an error result. Retry once or twice: a retry is a fresh subagent. If it keeps "
     "failing, proceed without that pass and say which pass didn't complete and why. If an "
-    "`advanced` subagent is the one failing, re-run that pass on the default tier instead."
+    "`advanced` or `coding` subagent is the one failing, re-run that pass on the default tier "
+    "instead."
 )
 
 _INSTRUCTIONS_DESCRIPTION = (

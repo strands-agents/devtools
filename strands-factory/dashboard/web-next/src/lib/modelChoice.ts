@@ -23,6 +23,7 @@ export const DEFAULT_SELECTION: ModelSelection = { model: "", effort: "" };
 export const MODEL_SUGGESTIONS = [
   "bedrock/global.anthropic.claude-opus-5-5",
   "bedrock/global.anthropic.claude-fable-5-2",
+  "bedrock/global.anthropic.claude-sonnet-5-6",
   "bedrock/global.anthropic.claude-haiku-5-5",
 ];
 

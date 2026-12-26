@@ -26,7 +26,8 @@ your own work.
    rules: match the repo, not your habits. Every changed behaviour gets a test that fails without
    the change. Smallest diff that solves the task — no drive-by refactors, speculative knobs,
    helpers for two-line bodies, or narrating comments (≤~10% of the diff, ≤2 lines each). Changed
-   an architecture rule or convention → update `AGENTS.md` with it. Read its diff when it reports.
+   an architecture rule or convention → update `AGENTS.md` with it. Leave the changes
+   uncommitted; you commit. Read its diff when it reports.
 4. **Local gates green** — re-run the repo's own test/lint/type-check commands yourself — before
    spending a reviewer. Keep the output; the PR body cites it.
 5. **One independent review.** Commit to a branch, then run
@@ -35,7 +36,8 @@ your own work.
    (`model="advanced"`) only if you changed a public API; `code-review/adversarial-tester` only for risky
    logic (parsing, concurrency, error paths). Run them in parallel.
 6. **Fix and re-verify.** Hand every real finding to a `coding` subagent (the findings, the files,
-   the gate commands) to fix, plus the test that would have caught it; re-run the gates yourself.
+   the gate commands, the step 3 rules) to fix, plus the test that would have caught it; re-run
+   the gates yourself.
    Disagree with a finding → write the reason in the PR body, don't drop it silently.
    A **second** review round only if round one had a 🔴; never more than two. Residual open
    points, and any review pass that couldn't complete, go in the PR body — never silently skipped.

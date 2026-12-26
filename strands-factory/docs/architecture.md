@@ -111,6 +111,6 @@ Subagents pick a tier through the `subagent` tool:
 | `coding` | Claude Sonnet 5.6, effort medium |
 | `advanced` | Claude Fable 5.2, effort max |
 
-The `implement` and `port` skills split the work between agents. The top agent grounds in the repo, plans, re-runs the gates, judges the review and owns the PR; a `coding` subagent, which shares its sandbox and clone, writes the code and tests and fixes the review findings.
-
 The `web_fetch` summarizer runs on Claude Haiku 5.5. An account that cannot call these models, or a deployment that wants others, can name them in the config secret: `STRANDLY_FAST_MODEL` and `STRANDLY_FAST_EFFORT` for `fast`, `STRANDLY_CODING_MODEL` and `STRANDLY_CODING_EFFORT` for `coding` (for example `bedrock/global.anthropic.claude-opus-5-5` to write code on Opus), `STRANDLY_ADVANCED_MODEL` and `STRANDLY_ADVANCED_EFFORT` for `advanced`, and `STRANDLY_WEB_FETCH_MODEL` for the summarizer, for example `bedrock/global.amazon.ergo-1.0`. A tier model set without its effort runs at `auto`, and the `subagent` tool describes an overridden tier by its configured model. The defaults are `EFFORT_DEFAULT`, `MODEL_TIERS` and `WEB_FETCH_MODEL` in `harness/src/strandly/core/constants.py`, and the harness's `DEFAULT_MODEL`.
+
+The `implement` and `port` skills split the work between agents. The top agent grounds in the repo, plans, re-runs the gates, judges the review and owns the PR; a `coding` subagent, which shares its sandbox and clone, writes the code and tests and fixes the review findings. Until the harness and the SDK ship model info for Claude Sonnet 5.6, the `coding` tier runs it with the harness's 32k output budget, and the SDK manages its context as a 200k window, without server-side compaction.
