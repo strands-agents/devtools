@@ -139,16 +139,50 @@ def test_aws_endpoint_overrides_pass_through(monkeypatch):
 
 
 def test_tiers():
-    assert set(MODEL_TIERS) == {"default", "fast", "advanced"}
+    assert set(MODEL_TIERS) == {"default", "fast", "coding", "advanced"}
     assert MODEL_TIERS[MODEL_TIER_DEFAULT] == (None, None)
 
     fast = _claude(*MODEL_TIERS["fast"]).get_config()  # type: ignore[arg-type]
     assert fast["model_id"] == "global.anthropic.claude-haiku-5-5"
     assert "params" not in fast
 
+    coding = _claude(*MODEL_TIERS["coding"]).get_config()  # type: ignore[arg-type]
+    assert coding["model_id"] == "global.anthropic.claude-sonnet-5-6"
+    assert coding["params"] == {
+        "thinking": {"type": "adaptive", "display": "summarized"},
+        "output_config": {"effort": "medium"},
+    }
+
     advanced = _claude(*MODEL_TIERS["advanced"]).get_config()  # type: ignore[arg-type]
     assert advanced["model_id"] == "global.anthropic.claude-fable-5-2"
     assert advanced["params"]["output_config"] == {"effort": "max"}
+
+
+def test_tier_overrides():
+    config = Config(values={"STRANDLY_FAST_MODEL": " bedrock/x ", "STRANDLY_ADVANCED_EFFORT": "high"})
+    assert config.model_tier("fast") == ("bedrock/x", "auto")
+    assert config.model_tier("advanced") == (MODEL_TIERS["advanced"][0], "high")
+    assert config.model_tier("default") == (None, None)
+    both = Config(values={"STRANDLY_FAST_MODEL": "bedrock/x", "STRANDLY_FAST_EFFORT": "low"})
+    assert both.model_tier("fast") == ("bedrock/x", "low")
+    blank = Config(values={"STRANDLY_FAST_MODEL": " ", "STRANDLY_FAST_EFFORT": ""})
+    assert blank.model_tier("fast") == MODEL_TIERS["fast"]
+
+
+def test_coding_tier_override():
+    assert Config(values={}).model_tier("coding") == MODEL_TIERS["coding"]
+    opus = Config(values={"STRANDLY_CODING_MODEL": " bedrock/global.anthropic.claude-opus-5-5 "})
+    assert opus.model_tier("coding") == ("bedrock/global.anthropic.claude-opus-5-5", "auto")
+    effort = Config(values={"STRANDLY_CODING_EFFORT": " high "})
+    assert effort.model_tier("coding") == (MODEL_TIERS["coding"][0], "high")
+    blank = Config(values={"STRANDLY_CODING_MODEL": " ", "STRANDLY_CODING_EFFORT": ""})
+    assert blank.model_tier("coding") == MODEL_TIERS["coding"]
+
+
+def test_web_fetch_model_override():
+    assert Config(values={}).web_fetch_model == WEB_FETCH_MODEL
+    assert Config(values={"STRANDLY_WEB_FETCH_MODEL": " "}).web_fetch_model == WEB_FETCH_MODEL
+    assert Config(values={"STRANDLY_WEB_FETCH_MODEL": " bedrock/y "}).web_fetch_model == "bedrock/y"
 
 
 def test_web_fetch_summarizer_is_haiku_5_5_without_thinking():

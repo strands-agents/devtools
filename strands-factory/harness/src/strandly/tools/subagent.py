@@ -55,12 +55,35 @@ _TIER_DESCRIPTIONS: dict[str, str] = {
         "'default' and 'advanced' share a 1M context window."
     ),
     "fast": "Haiku 5.5, cheap and quick: routing decisions, formatting, small summaries.",
+    "coding": (
+        "Sonnet 5.6 at medium effort: writing code and tests to a plan you give it, and fixing "
+        "review findings."
+    ),
     "advanced": (
         "Fable 5.2 at max effort: passes where the quality of thought is the deliverable "
         "(adversarial testing, API bar-raising, subtle-correctness hunts, gnarly debugging). "
         "Thinks longer and costs more every turn."
     ),
 }
+# What an overridden tier is for, described as "<model> at effort <effort>: <use>".
+_TIER_USES: dict[str, str] = {
+    "fast": "cheap and quick: routing decisions, formatting, small summaries.",
+    "coding": "writing code and tests to a plan you give it, and fixing review findings.",
+    "advanced": (
+        "passes where the quality of thought is the deliverable (adversarial testing, API "
+        "bar-raising, subtle-correctness hunts, gnarly debugging)."
+    ),
+}
+
+
+def _tier_descriptions(config: Config) -> dict[str, str]:
+    """The ``model`` choices' descriptions, naming the configured model of an overridden tier."""
+    out = dict(_TIER_DESCRIPTIONS)
+    for tier, use in _TIER_USES.items():
+        model, effort = config.model_tier(tier)
+        if (model, effort) != MODEL_TIERS[tier]:
+            out[tier] = f"{model} at effort {effort}: {use}"
+    return out
 
 _GUIDANCE = (
     "\n\nThe subagent shares your sandbox (same working directory and files) but not this "
@@ -81,7 +104,8 @@ _GUIDANCE = (
     "A subagent can fail transiently (an API error, a corrupted child state); the failure comes "
     "back as an error result. Retry once or twice: a retry is a fresh subagent. If it keeps "
     "failing, proceed without that pass and say which pass didn't complete and why. If an "
-    "`advanced` subagent is the one failing, re-run that pass on the default tier instead."
+    "`advanced` or `coding` subagent is the one failing, re-run that pass on the default tier "
+    "instead."
 )
 
 _INSTRUCTIONS_DESCRIPTION = (
@@ -343,7 +367,7 @@ def make_builder(
         from strandly.core.agent import assemble_agent
 
         tier = spec.model if isinstance(spec.model, str) and spec.model else MODEL_TIER_DEFAULT
-        model, effort = MODEL_TIERS[tier]
+        model, effort = config.model_tier(tier)
         tools = spec.tools
         if tools is None or (allowed_tools is None and offered <= set(tools)):
             scope = None
@@ -413,7 +437,9 @@ def make_subagent_tool(
         ),
         instructions=Open(),
         tools=Choice(sorted(offered), multiple=True) if offered else Fixed([]),
-        model=Choice([Option(name, description=desc) for name, desc in _TIER_DESCRIPTIONS.items()]),
+        model=Choice(
+            [Option(name, description=desc) for name, desc in _tier_descriptions(config).items()]
+        ),
         context=Fixed("none"),
         presets=presets,
         default_preset=DEFAULT_ROLE,
