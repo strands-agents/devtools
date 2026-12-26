@@ -55,6 +55,10 @@ _TIER_DESCRIPTIONS: dict[str, str] = {
         "'default' and 'advanced' share a 1M context window."
     ),
     "fast": "Haiku 5.5, cheap and quick: routing decisions, formatting, small summaries.",
+    "coding": (
+        "Sonnet 5.6 at medium effort: writing code and tests to a plan you give it, and fixing "
+        "review findings."
+    ),
     "advanced": (
         "Fable 5.2 at max effort: passes where the quality of thought is the deliverable "
         "(adversarial testing, API bar-raising, subtle-correctness hunts, gnarly debugging). "
@@ -64,6 +68,7 @@ _TIER_DESCRIPTIONS: dict[str, str] = {
 # What an overridden tier is for, described as "<model> at effort <effort>: <use>".
 _TIER_USES: dict[str, str] = {
     "fast": "cheap and quick: routing decisions, formatting, small summaries.",
+    "coding": "writing code and tests to a plan you give it, and fixing review findings.",
     "advanced": (
         "passes where the quality of thought is the deliverable (adversarial testing, API "
         "bar-raising, subtle-correctness hunts, gnarly debugging)."

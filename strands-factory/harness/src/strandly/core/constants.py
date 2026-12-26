@@ -15,11 +15,12 @@ EFFORT_DEFAULT = "medium"
 #: Subagent tiers (the ``subagent`` tool's ``model`` argument; skills name them): a model string
 #: and effort, or ``None`` for both to inherit the top agent's. Fable models need the account's
 #: Bedrock retention setting to be ``provider_data_share``. ``Config.model_tier`` applies the
-#: STRANDLY_FAST_* / STRANDLY_ADVANCED_* overrides.
+#: STRANDLY_FAST_* / STRANDLY_CODING_* / STRANDLY_ADVANCED_* overrides.
 MODEL_TIER_DEFAULT = "default"
 MODEL_TIERS: dict[str, tuple[str | None, str | None]] = {
     "default": (None, None),
     "fast": ("bedrock/global.anthropic.claude-haiku-5-5", "off"),
+    "coding": ("bedrock/global.anthropic.claude-sonnet-5-6", "medium"),
     "advanced": ("bedrock/global.anthropic.claude-fable-5-2", "max"),
 }
 #: The web_fetch summarizer (the harness default for Bedrock is an older Haiku), unless
