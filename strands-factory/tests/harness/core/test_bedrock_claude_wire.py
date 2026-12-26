@@ -20,7 +20,7 @@ from typing import Any
 import anthropic
 import httpx2
 import pytest
-import strands.event_loop._retry as strands_retry
+import strands.retry.model_retry_strategy as strands_retry
 from strands.models.anthropic import AnthropicModel
 
 import strandly.core.agent as core_agent
