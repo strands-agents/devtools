@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-import strands.event_loop._retry as strands_retry
+import strands.retry.model_retry_strategy as strands_retry
 from strands import Agent, tool
 from strands.types.exceptions import ModelThrottledException
 
