@@ -17,7 +17,7 @@ cannot start runners.
 
 ## Deploy via GitHub Actions (preferred)
 
-Trigger the `cdk-ci-runners` workflow with `workflow_dispatch`. It authenticates to AWS via OIDC by assuming the
+Trigger the `aws-github-runner-deploy` workflow with `workflow_dispatch`. It authenticates to AWS via OIDC by assuming the
 `StrandsCIRunnersDeploy` role in the account held by the `STRANDS_ORG_RUNNER_ACCOUNT_ID` repo secret.
 
 Workflow inputs:
