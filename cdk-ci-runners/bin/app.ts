@@ -15,7 +15,7 @@ const projectName = "strands-agents";
 // Hard-coded allow-list. Each repo listed here can start a CodeBuild runner in the deploy account, so additions
 // are a security-relevant change: edit this file, review the PR, and redeploy. Public repos on this list also need
 // Actions settings that require approval for fork-PR workflow runs (see cdk-ci-runners/README.md).
-const repositories = ["harness-sdk", "evals"];
+const REPOSITORIES = ["harness-sdk", "evals"];
 
 if (!connectionArn) {
   throw new Error("Missing required context: -c connectionArn=arn:aws:codeconnections:...");
@@ -26,7 +26,7 @@ new CodeBuildRunnerStack(app, "StrandsCodeBuildStack", {
   env: { account, region: "us-east-1" },
   connectionArn,
   organization,
-  repositories,
+  repositories: REPOSITORIES,
   projectName,
   description: "CodeBuild GitHub Actions runners: Linux + Windows projects for the strands-agents organization",
 });
@@ -35,7 +35,7 @@ new CodeBuildRunnerStack(app, "StrandsCodeBuildMacosStack", {
   env: { account, region: "ap-southeast-2" },
   connectionArn,
   organization,
-  repositories,
+  repositories: REPOSITORIES,
   projectName: `${projectName}-macos`,
   macos: true,
   description: "CodeBuild GitHub Actions runners: reserved macOS fleet for the strands-agents organization",
