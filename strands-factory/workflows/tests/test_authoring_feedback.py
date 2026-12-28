@@ -1,4 +1,4 @@
-"""correction-triage: applying the model's operations, eviction, the table, and the GitHub scrape."""
+"""authoring-feedback: applying the model's operations, eviction, the table, and the GitHub scrape."""
 
 import json
 import runpy
@@ -12,7 +12,7 @@ import pytest
 
 from strandly_workflows import executor, runs
 from strandly_workflows.context import RunWindow
-from strandly_workflows.definitions import correction_triage as ct
+from strandly_workflows.definitions import authoring_feedback as af
 from strandly_workflows.executor import Invocation, PreparedRun
 from strandly_workflows.runs import MemoryRunStore
 
@@ -20,13 +20,13 @@ FIRE = datetime(2026, 12, 29, 7, tzinfo=UTC)
 REPO = "strands-agents/harness-sdk"
 
 
-def interaction(n: int, at: datetime = FIRE - timedelta(hours=1)) -> ct.Interaction:
-    return ct.Interaction(url=f"https://x/{n}", pr=n, pr_title=f"pr {n}", kind="comment", author="alice",
+def interaction(n: int, at: datetime = FIRE - timedelta(hours=1)) -> af.Interaction:
+    return af.Interaction(url=f"https://x/{n}", pr=n, pr_title=f"pr {n}", kind="comment", author="alice",
                           at=at - timedelta(minutes=n), text=f"comment {n}")
 
 
-def entry(eid: str, evidence: int, last: str = "2026-12-01T00:00:00+00:00") -> ct.Entry:
-    return ct.Entry(id=eid, pattern=f"pattern {eid}",
+def entry(eid: str, evidence: int, last: str = "2026-12-01T00:00:00+00:00") -> af.Entry:
+    return af.Entry(id=eid, pattern=f"pattern {eid}",
                     evidence=[{"url": f"https://x/{eid}/{k}", "pr": 1, "author": "a", "kind": "comment", "at": last}
                               for k in range(evidence)])
 
@@ -34,8 +34,8 @@ def entry(eid: str, evidence: int, last: str = "2026-12-01T00:00:00+00:00") -> c
 def test_ops_attach_create_and_merge_by_label() -> None:
     table = [entry("a", 2), entry("b", 1)]
     batch = [interaction(1), interaction(2), interaction(3)]
-    changes = ct.Changes()
-    ct.apply_ops(table, batch, [
+    changes = af.Changes()
+    af.apply_ops(table, batch, [
         {"op": "attach", "entry": "E1", "evidence": ["i1"]},
         {"op": "new", "pattern": "fresh", "evidence": ["i2"]},
         {"op": "merge", "from": "E2", "into": "E1", "pattern": "a and b"},
@@ -49,8 +49,8 @@ def test_ops_attach_create_and_merge_by_label() -> None:
 def test_ops_ignore_unknown_labels_reused_evidence_and_extra_new_entries() -> None:
     table = [entry("a", 1)]
     batch = [interaction(n) for n in range(1, 6)]
-    changes = ct.Changes()
-    ct.apply_ops(table, batch, [
+    changes = af.Changes()
+    af.apply_ops(table, batch, [
         {"op": "attach", "entry": "E9", "evidence": ["i1"]},
         {"op": "attach", "entry": "E1", "evidence": ["i1", "i99"]},
         {"op": "new", "pattern": "dup", "evidence": ["i1"]},  # i1 is already used: no evidence, no entry
@@ -62,16 +62,16 @@ def test_ops_ignore_unknown_labels_reused_evidence_and_extra_new_entries() -> No
 
 def test_eviction_takes_stale_one_offs_before_established_entries() -> None:
     table = [entry("old-strong", 8, "2026-12-01T00:00:00+00:00")]
-    table += [entry(f"s{k}", 1, f"2026-12-{10 + k:02d}T00:00:00+00:00") for k in range(ct.CAP)]
-    changes = ct.Changes()
-    ct.evict(table, changes)
-    assert len(table) == ct.CAP and "old-strong" in {e.id for e in table}
+    table += [entry(f"s{k}", 1, f"2026-12-{10 + k:02d}T00:00:00+00:00") for k in range(af.CAP)]
+    changes = af.Changes()
+    af.evict(table, changes)
+    assert len(table) == af.CAP and "old-strong" in {e.id for e in table}
     assert "s0" not in {e.id for e in table} and changes.removed == {"s0"}
 
 
 def test_eviction_falls_back_to_the_stalest_entry_when_none_is_a_one_off() -> None:
-    table = [entry(f"e{k}", 2, f"2026-12-{10 + k:02d}T00:00:00+00:00") for k in range(ct.CAP + 1)]
-    ct.evict(table, ct.Changes())
+    table = [entry(f"e{k}", 2, f"2026-12-{10 + k:02d}T00:00:00+00:00") for k in range(af.CAP + 1)]
+    af.evict(table, af.Changes())
     assert "e0" not in {e.id for e in table}
 
 
@@ -99,21 +99,21 @@ class FakeDynamo:
 def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {"db": FakeDynamo(), "interactions": [], "ops": [], "windows": []}
 
-    def fetch(repo: str, token: str, window: RunWindow) -> list[ct.Interaction]:
+    def fetch(repo: str, token: str, window: RunWindow) -> list[af.Interaction]:
         assert (repo, token) == (REPO, "tok")
         state["windows"].append(window)
         return state["interactions"]
 
-    monkeypatch.setattr(ct, "fetch_interactions", fetch)
-    monkeypatch.setattr(ct, "_github_token", lambda: "tok")
-    monkeypatch.setattr(ct, "ask_model", lambda region, table, batch: state["ops"].pop(0))
-    monkeypatch.setattr(ct, "findings_table", lambda ctx: ct.FindingsTable(state["db"], "findings"))
+    monkeypatch.setattr(af, "fetch_interactions", fetch)
+    monkeypatch.setattr(af, "_github_token", lambda: "tok")
+    monkeypatch.setattr(af, "ask_model", lambda region, table, batch: state["ops"].pop(0))
+    monkeypatch.setattr(af, "findings_table", lambda ctx: af.FindingsTable(state["db"], "findings"))
     monkeypatch.setenv("AWS_REGION", "us-west-2")
     return state
 
 
 def _run(store: MemoryRunStore, at: datetime) -> runs.RunRecord:
-    prepared = executor.prepare(Invocation("correction-triage", {"repo_config": "harness-sdk"}, at), store, now=at)
+    prepared = executor.prepare(Invocation("authoring-feedback", {"repo_config": "harness-sdk"}, at), store, now=at)
     assert isinstance(prepared, PreparedRun)
     return executor.execute(prepared, store)
 
@@ -124,7 +124,7 @@ def test_runs_accumulate_in_the_table_across_windows(fakes: dict[str, Any]) -> N
     fakes["ops"] = [[{"op": "new", "pattern": "skips tests", "evidence": ["i1", "i2"]}]]
     first = _run(store, FIRE)
     assert first.status == runs.SUCCEEDED, first.error
-    assert fakes["windows"][0].start == ct.INITIAL_START
+    assert fakes["windows"][0].start == af.INITIAL_START
     assert first.summary["created"] == ["skips tests"] and first.summary["entries"] == 1
 
     fakes["interactions"] = [interaction(3, FIRE + timedelta(hours=23))]
@@ -138,7 +138,7 @@ def test_runs_accumulate_in_the_table_across_windows(fakes: dict[str, Any]) -> N
 
 
 def test_interactions_go_to_the_model_in_batches(fakes: dict[str, Any]) -> None:
-    fakes["interactions"] = [interaction(n) for n in range(1, ct.BATCH + 2)]
+    fakes["interactions"] = [interaction(n) for n in range(1, af.BATCH + 2)]
     fakes["ops"] = [[], []]
     record = _run(MemoryRunStore(), FIRE)
     assert record.status == runs.SUCCEEDED and fakes["ops"] == []  # two batches, two calls
@@ -146,7 +146,7 @@ def test_interactions_go_to_the_model_in_batches(fakes: dict[str, Any]) -> None:
 
 
 def test_only_stored_entries_are_deleted(fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ct, "CAP", 1)
+    monkeypatch.setattr(af, "CAP", 1)
     fakes["db"].items[("harness-sdk", "kept")] = {
         "repo": {"S": "harness-sdk"}, "id": {"S": "kept"}, "pattern": {"S": "kept"},
         "evidence": {"S": json.dumps(entry("kept", 3).evidence)}}
@@ -159,10 +159,10 @@ def test_only_stored_entries_are_deleted(fakes: dict[str, Any], monkeypatch: pyt
 
 
 def test_a_bad_model_answer_fails_the_run_without_writing(fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(region: str, table: list[ct.Entry], batch: list[ct.Interaction]) -> list[dict[str, Any]]:
+    def broken(region: str, table: list[af.Entry], batch: list[af.Interaction]) -> list[dict[str, Any]]:
         raise ValueError("the model returned no JSON")
 
-    monkeypatch.setattr(ct, "ask_model", broken)
+    monkeypatch.setattr(af, "ask_model", broken)
     fakes["interactions"] = [interaction(1)]
     record = _run(MemoryRunStore(), FIRE)
     assert record.status == runs.FAILED and "no JSON" in record.error
@@ -171,7 +171,7 @@ def test_a_bad_model_answer_fails_the_run_without_writing(fakes: dict[str, Any],
 
 def test_model_matches_the_stack_grant() -> None:
     schedules = runpy.run_path(str(Path(__file__).resolve().parents[2] / "infra" / "stacks" / "workflow_schedules.py"))
-    assert schedules["CORRECTION_TRIAGE_MODEL"] == ct.MODEL
+    assert schedules["AUTHORING_FEEDBACK_MODEL"] == af.MODEL
 
 
 def _user(login: str) -> dict[str, str]:
@@ -213,8 +213,8 @@ def test_fetch_keeps_human_interactions_in_the_window(monkeypatch: pytest.Monkey
             seen_queries.append(request.url.params["q"])
         return httpx.Response(200, json=routes[request.url.path])
 
-    monkeypatch.setattr(ct.httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(handler)))
-    found = ct.fetch_interactions(REPO, "tok", window)
+    monkeypatch.setattr(af.httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(handler)))
+    found = af.fetch_interactions(REPO, "tok", window)
     assert seen_queries == [f"repo:{REPO} is:pr author:strandly-the-agent -label:design updated:>=2026-12-28T00:00:00Z"]
     assert [(i.kind, i.author) for i in found] == [("commit", "alice"), ("review", "bob"), ("inline_comment", "carol")]
     assert found[0].patches == ["a.py (+1/-0)\n+x"] and found[0].url.endswith("/pull/7/commits/c1")

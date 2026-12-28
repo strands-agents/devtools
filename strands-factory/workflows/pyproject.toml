@@ -12,7 +12,7 @@ license = "Apache-2.0"
 dependencies = [
     "boto3>=1.40.0",
     "pydantic>=2.7.0",
-    # correction-triage reads GitHub directly.
+    # authoring-feedback reads GitHub directly.
     "httpx>=0.27.0",
     # The runtime app (BedrockAgentCoreApp: /invocations, /ping, async-task HealthyBusy).
     "bedrock-agentcore>=1.25.3",

@@ -23,7 +23,7 @@ class WorkflowSchedule:
 
 
 #: Both are windowed, so each run covers [last success, fire time). pr-review-refresh runs at 06:00
-#: UTC, correction-triage at 07:00.
+#: UTC, authoring-feedback at 07:00.
 SCHEDULES: tuple[WorkflowSchedule, ...] = (
     WorkflowSchedule(
         workflow="pr-review-refresh",
@@ -32,13 +32,13 @@ SCHEDULES: tuple[WorkflowSchedule, ...] = (
         expression="cron(0 6 * * ? *)",
     ),
     WorkflowSchedule(
-        workflow="correction-triage",
+        workflow="authoring-feedback",
         params={"repo_config": "harness-sdk"},
         key="harness-sdk",
         expression="cron(0 7 * * ? *)",
     ),
 )
 
-#: The one Bedrock model correction-triage calls (``definitions/correction_triage.py``; a workflows
+#: The one Bedrock model authoring-feedback calls (``definitions/authoring_feedback.py``; a workflows
 #: test keeps the two in step). The execution role may invoke it and no other.
-CORRECTION_TRIAGE_MODEL = "global.anthropic.claude-opus-5-5"
+AUTHORING_FEEDBACK_MODEL = "global.anthropic.claude-opus-5-5"

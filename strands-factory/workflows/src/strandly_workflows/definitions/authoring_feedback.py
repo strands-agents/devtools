@@ -1,4 +1,4 @@
-"""correction-triage: keep a short table of the problems people keep correcting in the agent's PRs.
+"""authoring-feedback: keep a short table of the problems people keep correcting in the agent's PRs.
 
 Each run reads the window's human interactions on the agent's pull requests (commits people pushed
 on its branches, and their reviews and comments), and asks a model which of them correct the
@@ -29,7 +29,7 @@ from strandly_workflows.registry import Window, workflow
 #: The first run covers the month before the workflow shipped.
 INITIAL_START = datetime(2026, 11, 28, tzinfo=UTC)
 
-TABLE_ENV = "STRANDLY_CORRECTION_FINDINGS_TABLE"
+TABLE_ENV = "STRANDLY_AUTHORING_FEEDBACK_TABLE"
 #: Kept in step with ``infra/stacks/workflow_schedules.py`` (the execution role may invoke only it).
 MODEL = "global.anthropic.claude-opus-5-5"
 
@@ -346,13 +346,13 @@ def findings_table(ctx: WorkflowContext) -> FindingsTable:
 
 
 @workflow(
-    name="correction-triage",
+    name="authoring-feedback",
     params=Params,
     key=lambda p: p.repo_config,
     window=Window(initial_start=INITIAL_START),
     max_duration=timedelta(hours=2),
 )
-def correction_triage(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
+def authoring_feedback(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     assert ctx.window is not None  # declared with window=
     store = findings_table(ctx)
     interactions = fetch_interactions(REPOS[params.repo_config], _github_token(), ctx.window)

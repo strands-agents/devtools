@@ -333,9 +333,9 @@ class Naming:
         return f"{self.hyphen}-workflow-runs"
 
     @property
-    def correction_findings_table(self) -> str:
-        """correction-triage's table of recurring corrections, one row per entry."""
-        return f"{self.hyphen}-correction-findings"
+    def authoring_feedback_table(self) -> str:
+        """authoring-feedback's table of recurring corrections, one row per entry."""
+        return f"{self.hyphen}-authoring-feedback"
 
     @property
     def workflows_schedule_group(self) -> str:
