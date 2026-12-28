@@ -141,6 +141,7 @@ def _pages(client: httpx.Client, path: str, **params: Any) -> list[dict[str, Any
 def fetch_interactions(repo: str, token: str, window: RunWindow) -> list[Interaction]:
     """Human interactions in ``[window.start, window.end)`` on the agent's PRs, oldest first.
 
+    PRs labelled ``design`` are skipped: their threads discuss a proposal, not the agent's work.
     A commit counts at its committer date, the closest the API gives to when it was pushed.
     Merges (more than one parent) are skipped: they bring in main, not a correction.
     """
@@ -148,7 +149,7 @@ def fetch_interactions(repo: str, token: str, window: RunWindow) -> list[Interac
     found: list[Interaction] = []
     with httpx.Client(base_url=GITHUB_API, headers=headers, timeout=30, follow_redirects=True) as gh:
         since = window.start.strftime("%Y-%m-%dT%H:%M:%SZ")
-        prs = _pages(gh, "/search/issues", q=f"repo:{repo} is:pr author:{AGENT_LOGIN} updated:>={since}")
+        prs = _pages(gh, "/search/issues", q=f"repo:{repo} is:pr author:{AGENT_LOGIN} -label:design updated:>={since}")
 
         def keep(at: datetime) -> bool:
             return window.start <= at < window.end

@@ -215,7 +215,7 @@ def test_fetch_keeps_human_interactions_in_the_window(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(ct.httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(handler)))
     found = ct.fetch_interactions(REPO, "tok", window)
-    assert seen_queries == [f"repo:{REPO} is:pr author:strandly-the-agent updated:>=2026-12-28T00:00:00Z"]
+    assert seen_queries == [f"repo:{REPO} is:pr author:strandly-the-agent -label:design updated:>=2026-12-28T00:00:00Z"]
     assert [(i.kind, i.author) for i in found] == [("commit", "alice"), ("review", "bob"), ("inline_comment", "carol")]
     assert found[0].patches == ["a.py (+1/-0)\n+x"] and found[0].url.endswith("/pull/7/commits/c1")
     assert found[2].replying_to == "github-actions[bot]: bot says" and found[2].file == "b.py"
