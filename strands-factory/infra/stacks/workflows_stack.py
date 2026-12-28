@@ -10,7 +10,8 @@ in the DLQ.
 The execution role is the union of what the shipped workflows need, each grant scoped to one
 resource. pr-review-refresh: invoke the existing Strands Decider endpoint, write events to (and
 list records of) the PR review memory, read the config secret's GitHub token, scan the people
-directory for senior reviewers. Alarms have no actions (no paging or ticketing).
+directory for senior reviewers. correction-triage: read the config secret's GitHub token, call one
+Bedrock model, and read and write its findings table. Alarms have no actions (no paging or ticketing).
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from .common import (
     Naming,
     dynamodb_table_arn,
 )
-from .workflow_schedules import SCHEDULES, WorkflowSchedule
+from .workflow_schedules import CORRECTION_TRIAGE_MODEL, SCHEDULES, WorkflowSchedule
 
 WORKFLOWS_ENTRYPOINT = ("main.py",)
 #: Scheduler's universal target for InvokeAgentRuntime.
@@ -45,7 +46,7 @@ EXECUTION_ID = "<aws.scheduler.execution-id>"
 
 WORKFLOWS_DESCRIPTION = (
     "Strandly workflows: discrete background procedures started by EventBridge Scheduler, recorded "
-    "in the workflow run table. No model access; scoped grants per workflow."
+    "in the workflow run table. Scoped grants per workflow; Bedrock only for correction-triage's model."
 )
 
 
@@ -137,6 +138,19 @@ class WorkflowsStack(Stack):
             ),
         )
 
+        findings = dynamodb.Table(
+            self,
+            "CorrectionFindingsTable",
+            table_name=naming.correction_findings_table,
+            partition_key=dynamodb.Attribute(name="repo", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="id", type=dynamodb.AttributeType.STRING),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            removal_policy=RemovalPolicy.RETAIN,  # the findings outlive the stack
+            point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(
+                point_in_time_recovery_enabled=True
+            ),
+        )
+
         role = iam.Role(
             self,
             "ExecRole",
@@ -157,6 +171,7 @@ class WorkflowsStack(Stack):
             role, naming=naming, secret_arn=secret_arn, memory_id=pr_review_memory_id,
             decider_endpoint=pr_review_decider_endpoint, decider_region=decider_region,
         )
+        self._grant_correction_triage(role, findings)
 
         runtime = agentcore.Runtime(
             self,
@@ -188,6 +203,8 @@ class WorkflowsStack(Stack):
                 "STRANDLY_PR_REVIEW_MEMORY_ID": pr_review_memory_id,
                 "STRANDLY_PR_REVIEW_DECIDER_ENDPOINT": pr_review_decider_endpoint,
                 "STRANDLY_PR_REVIEW_DECIDER_REGION": decider_region,
+                # correction-triage (its GitHub token is the config secret's, as above)
+                "STRANDLY_CORRECTION_FINDINGS_TABLE": findings.table_name,
             },
         )
 
@@ -279,6 +296,7 @@ class WorkflowsStack(Stack):
         self.runtime, self.role, self.runs, self.dlq = runtime, role, runs, dlq
         CfnOutput(self, "WorkflowsRuntimeArn", value=runtime.agent_runtime_arn)
         CfnOutput(self, "WorkflowRunsTableName", value=runs.table_name)
+        CfnOutput(self, "CorrectionFindingsTableName", value=findings.table_name)
         CfnOutput(self, "WorkflowsDeadLetterQueueUrl", value=dlq.queue_url)
 
     def _grant_framework(self, role: iam.Role, runs: dynamodb.Table, metrics_namespace: str) -> None:
@@ -329,5 +347,30 @@ class WorkflowsStack(Stack):
                 sid="PeopleDirectoryRead",
                 actions=["dynamodb:Scan"],  # team = enabled rows with a GitHub login; seniors = rows flagged senior_plus
                 resources=[dynamodb_table_arn(naming.people_table, region=region, account=account)],
+            )
+        )
+
+    def _grant_correction_triage(self, role: iam.Role, findings: dynamodb.Table) -> None:
+        """Its findings table, and its one model: the cross-region inference profile and the
+        foundation model it routes to (any region, which is how a global profile serves). The config
+        secret is already granted for pr-review-refresh."""
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="CorrectionFindingsTable",
+                # A transaction's puts and deletes are authorized as PutItem and DeleteItem.
+                actions=["dynamodb:Query", "dynamodb:PutItem", "dynamodb:DeleteItem"],
+                resources=[findings.table_arn],
+            )
+        )
+        region, account, partition = self.region, self.account, self.partition
+        model = CORRECTION_TRIAGE_MODEL.split(".", 1)[1]  # global.anthropic.claude-x -> anthropic.claude-x
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="CorrectionTriageModel",
+                actions=["bedrock:InvokeModel"],
+                resources=[
+                    f"arn:{partition}:bedrock:{region}:{account}:inference-profile/{CORRECTION_TRIAGE_MODEL}",
+                    f"arn:{partition}:bedrock:*::foundation-model/{model}*",
+                ],
             )
         )

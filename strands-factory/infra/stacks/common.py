@@ -333,6 +333,11 @@ class Naming:
         return f"{self.hyphen}-workflow-runs"
 
     @property
+    def correction_findings_table(self) -> str:
+        """correction-triage's table of recurring corrections, one row per entry."""
+        return f"{self.hyphen}-correction-findings"
+
+    @property
     def workflows_schedule_group(self) -> str:
         return f"{self.hyphen}-workflows"
 

@@ -13,7 +13,7 @@ from aws_cdk.assertions import Match, Template
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "infra"))
 from stacks.common import Naming  # noqa: E402
-from stacks.workflow_schedules import SCHEDULES, WorkflowSchedule  # noqa: E402
+from stacks.workflow_schedules import CORRECTION_TRIAGE_MODEL, SCHEDULES, WorkflowSchedule  # noqa: E402
 from stacks.workflows_stack import INVOKE_RUNTIME_TARGET, WorkflowsStack  # noqa: E402
 
 _ENV = cdk.Environment(account="111111111111", region="us-west-2")
@@ -68,6 +68,7 @@ def test_runtime_is_its_own_with_the_workflow_environment(template: Template) ->
     assert env["STRANDLY_PEOPLE_TABLE"] == "example-agent-prod-people"
     assert env["STRANDLY_WORKFLOWS_METRICS_NAMESPACE"] == "Example-agent-prod/Workflows"
     assert props["LifecycleConfiguration"]["MaxLifetime"] == 28_800
+    assert "STRANDLY_CORRECTION_FINDINGS_TABLE" in env
 
 
 def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None:
@@ -83,29 +84,43 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
     assert _flat(mine["PrReviewMemoryWrite"]["Resource"]).endswith(f":memory/{MEMORY}")
     assert mine["PeopleDirectoryRead"]["Action"] == "dynamodb:Scan"
     assert mine["WorkflowMetrics"]["Condition"] == {"StringEquals": {"cloudwatch:namespace": "Example-agent-prod/Workflows"}}
+    findings = mine["CorrectionFindingsTable"]
+    assert findings["Action"] == ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:DeleteItem"]
+    model = mine["CorrectionTriageModel"]
+    assert model["Action"] == "bedrock:InvokeModel"
+    resources = sorted(_flat(r) for r in model["Resource"])
+    assert resources[0].endswith(f"::foundation-model/{CORRECTION_TRIAGE_MODEL.split('.', 1)[1]}*")
+    assert resources[1].endswith(f":111111111111:inference-profile/{CORRECTION_TRIAGE_MODEL}")
+    invoke_model = [st for st in sts.values() if "bedrock:InvokeModel" in json.dumps(st["Action"])]
+    assert invoke_model == [model]  # no other statement reaches Bedrock models
     every_action = json.dumps([st["Action"] for st in sts.values()])
-    for forbidden in ("bedrock:InvokeModel", "sagemaker:CreateEndpoint", "iam:PassRole", "DeleteEvent", "DeleteMemoryRecord"):
+    for forbidden in ("sagemaker:CreateEndpoint", "iam:PassRole", "DeleteEvent", "DeleteMemoryRecord"):
         assert forbidden not in every_action
 
 
-def test_run_table_is_kept_forever(template: Template) -> None:
+@pytest.mark.parametrize("name, keys", [
+    ("example-agent-prod-workflow-runs", ("pk", "sk")),
+    ("example-agent-prod-correction-findings", ("repo", "id")),
+])
+def test_tables_are_kept_forever(template: Template, name: str, keys: tuple[str, str]) -> None:
     template.has_resource("AWS::DynamoDB::Table", {
         "DeletionPolicy": "Retain",
         "Properties": Match.object_like({
-            "TableName": "example-agent-prod-workflow-runs",
-            "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
+            "TableName": name,
+            "KeySchema": [{"AttributeName": keys[0], "KeyType": "HASH"}, {"AttributeName": keys[1], "KeyType": "RANGE"}],
             "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": True},
         }),
     })
-    (table,) = template.find_resources("AWS::DynamoDB::Table").values()
-    assert "TimeToLiveSpecification" not in table["Properties"]
+    for table in template.find_resources("AWS::DynamoDB::Table").values():
+        assert "TimeToLiveSpecification" not in table["Properties"]
 
 
 def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Template) -> None:
     schedules = template.find_resources("AWS::Scheduler::Schedule")
     assert len(schedules) == len(SCHEDULES)
-    (sched,) = schedules.values()
-    props = sched["Properties"]
+    by_name = {s["Properties"]["Name"]: s["Properties"] for s in schedules.values()}
+    assert by_name["correction-triage-harness-sdk"]["ScheduleExpression"] == "cron(0 7 * * ? *)"
+    props = by_name["pr-review-refresh-harness-sdk"]
     assert props["Name"] == "pr-review-refresh-harness-sdk" and props["State"] == "ENABLED"
     assert props["ScheduleExpression"] == "cron(0 6 * * ? *)" and props["ScheduleExpressionTimezone"] == "UTC"
     target = props["Target"]
@@ -137,7 +152,8 @@ def test_scheduler_role_can_only_invoke_the_workflows_runtime_and_dead_letter(te
 def test_alarms_exist_but_notify_nobody(template: Template) -> None:
     alarms = template.find_resources("AWS::CloudWatch::Alarm")
     names = {a["Properties"]["AlarmName"] for a in alarms.values()}
-    assert names == {"example-agent-prod-workflow-pr-review-refresh-failed", "example-agent-prod-workflows-undelivered"}
+    assert names == {"example-agent-prod-workflow-pr-review-refresh-failed",
+                     "example-agent-prod-workflow-correction-triage-failed", "example-agent-prod-workflows-undelivered"}
     for alarm in alarms.values():
         assert alarm["Properties"]["ActionsEnabled"] is False
         assert not alarm["Properties"].get("AlarmActions")
