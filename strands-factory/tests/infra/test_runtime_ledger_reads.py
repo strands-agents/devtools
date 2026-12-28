@@ -41,3 +41,17 @@ def test_the_runtime_reads_only_the_recent_index_and_session_titles():
          "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["session-title#*"]}}},
     ]
 
+
+
+def test_the_runtime_reads_and_applies_to_the_authoring_feedback_table():
+    stack = RuntimeIamStack(cdk.App(), "RuntimeIam", naming=Naming(name="example-agent", env="preview"),
+                            exec_role_names=["agent-role"], env=_ENV,
+                            authoring_feedback_table="example-agent-preview-authoring-feedback")
+    (statement,) = [
+        st
+        for policy in Template.from_stack(stack).find_resources("AWS::IAM::Policy").values()
+        for st in policy["Properties"]["PolicyDocument"]["Statement"]
+        if st.get("Sid") == "AuthoringFeedbackTable"
+    ]
+    assert statement["Action"] == ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"]
+    assert statement["Resource"] == "arn:aws:dynamodb:us-west-2:111111111111:table/example-agent-preview-authoring-feedback"

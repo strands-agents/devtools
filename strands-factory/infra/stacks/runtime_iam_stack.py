@@ -43,6 +43,7 @@ class RuntimeIamStack(Stack):
         sandbox_runtime_arn: str | None = None,
         run_ledger_table: str | None = None,
         work_product_table: str | None = None,
+        authoring_feedback_table: str | None = None,
         config_secret_arn: str | None = None,
         session_bucket: str | None = None,
         with_pr_review_memory: bool = False,
@@ -146,6 +147,19 @@ class RuntimeIamStack(Stack):
                     actions=["dynamodb:PutItem"],
                     resources=[
                         f"arn:aws:dynamodb:{self.region}:{self.account}:table/{work_product_table}"
+                    ],
+                )
+            )
+        if authoring_feedback_table:
+            # The `authoring_feedback` tool (runs the authoring-feedback workflow starts): read the
+            # table and a batch, and apply it in one transaction (its puts and deletes are
+            # authorized as PutItem and DeleteItem).
+            statements.append(
+                iam.PolicyStatement(
+                    sid="AuthoringFeedbackTable",
+                    actions=["dynamodb:Query", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
+                    resources=[
+                        f"arn:aws:dynamodb:{self.region}:{self.account}:table/{authoring_feedback_table}"
                     ],
                 )
             )

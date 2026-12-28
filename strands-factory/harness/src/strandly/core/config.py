@@ -507,6 +507,11 @@ class Config:
         """The durable run-ledger is on only when its DynamoDB table name is configured."""
         return bool(self.run_ledger_table)
 
+    @property
+    def authoring_feedback_table(self) -> str | None:
+        """The authoring-feedback table (``strandly.ops.authoring_feedback``)."""
+        return self.get("STRANDLY_AUTHORING_FEEDBACK_TABLE")
+
     # ---- work-product store (portal review/triage artifacts) ---------
 
     @property

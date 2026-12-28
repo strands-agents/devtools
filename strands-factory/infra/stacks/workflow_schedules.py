@@ -38,7 +38,3 @@ SCHEDULES: tuple[WorkflowSchedule, ...] = (
         expression="cron(0 7 * * ? *)",
     ),
 )
-
-#: The one Bedrock model authoring-feedback calls (``definitions/authoring_feedback.py``; a workflows
-#: test keeps the two in step). The execution role may invoke it and no other.
-AUTHORING_FEEDBACK_MODEL = "global.anthropic.claude-opus-5-5"

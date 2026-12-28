@@ -1,0 +1,44 @@
+"""An in-memory low-level DynamoDB client covering what ``strandly.ops.authoring_feedback`` calls."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+class TransactionCanceled(Exception):
+    pass
+
+
+class FakeDynamo:
+    def __init__(self) -> None:
+        self.items: dict[tuple[str, str], dict[str, Any]] = {}
+        self.transactions: list[list[dict[str, Any]]] = []
+
+    @staticmethod
+    def _key(key: dict[str, Any]) -> tuple[str, str]:
+        return key["repo"]["S"], key["id"]["S"]
+
+    def query(self, **kw: Any) -> dict[str, Any]:
+        repo = kw["ExpressionAttributeValues"][":r"]["S"]
+        return {"Items": [item for (r, _), item in self.items.items() if r == repo]}
+
+    def put_item(self, TableName: str, Item: dict[str, Any]) -> None:  # noqa: N803
+        self.items[self._key(Item)] = Item
+
+    def get_item(self, TableName: str, Key: dict[str, Any], **kw: Any) -> dict[str, Any]:  # noqa: N803
+        item = self.items.get(self._key(Key))
+        return {"Item": item} if item else {}
+
+    def delete_item(self, TableName: str, Key: dict[str, Any]) -> None:  # noqa: N803
+        self.items.pop(self._key(Key), None)
+
+    def transact_write_items(self, TransactItems: list[dict[str, Any]]) -> None:  # noqa: N803
+        for t in TransactItems:
+            if "Delete" in t and t["Delete"].get("ConditionExpression") and self._key(t["Delete"]["Key"]) not in self.items:
+                raise TransactionCanceled("condition failed")
+        self.transactions.append(TransactItems)
+        for t in TransactItems:
+            if "Put" in t:
+                self.items[self._key(t["Put"]["Item"])] = t["Put"]["Item"]
+            else:
+                self.items.pop(self._key(t["Delete"]["Key"]), None)

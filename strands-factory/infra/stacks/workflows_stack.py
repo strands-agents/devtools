@@ -10,8 +10,9 @@ in the DLQ.
 The execution role is the union of what the shipped workflows need, each grant scoped to one
 resource. pr-review-refresh: invoke the existing Strands Decider endpoint, write events to (and
 list records of) the PR review memory, read the config secret's GitHub token, scan the people
-directory for senior reviewers. authoring-feedback: read the config secret's GitHub token, call one
-Bedrock model, and read and write its findings table. Alarms have no actions (no paging or ticketing).
+directory for senior reviewers. authoring-feedback: read the config secret's GitHub token, store
+and remove batches in its findings table, and start and poll runs on the agent runtime (Strandly
+applies each batch with its own grant on the table). Alarms have no actions (no paging or ticketing).
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from .common import (
     Naming,
     dynamodb_table_arn,
 )
-from .workflow_schedules import AUTHORING_FEEDBACK_MODEL, SCHEDULES, WorkflowSchedule
+from .workflow_schedules import SCHEDULES, WorkflowSchedule
 
 WORKFLOWS_ENTRYPOINT = ("main.py",)
 #: Scheduler's universal target for InvokeAgentRuntime.
@@ -46,7 +47,7 @@ EXECUTION_ID = "<aws.scheduler.execution-id>"
 
 WORKFLOWS_DESCRIPTION = (
     "Strandly workflows: discrete background procedures started by EventBridge Scheduler, recorded "
-    "in the workflow run table. Scoped grants per workflow; Bedrock only for authoring-feedback's model."
+    "in the workflow run table. Scoped grants per workflow."
 )
 
 
@@ -93,6 +94,7 @@ class WorkflowsStack(Stack):
         pr_review_memory_id: str,
         pr_review_decider_endpoint: str,
         pr_review_decider_region: str | None = None,
+        agent_runtime_arn: str,
         schedules: Sequence[WorkflowSchedule] = SCHEDULES,
         schedules_enabled: bool = True,
         **kwargs: object,
@@ -107,6 +109,7 @@ class WorkflowsStack(Stack):
             pr_review_memory_id: The PR review memory (Backend ``PrReviewMemoryId``).
             pr_review_decider_endpoint / pr_review_decider_region: The existing Strands Decider
                 SageMaker endpoint (default region: this stack's).
+            agent_runtime_arn: The agent runtime; authoring-feedback starts and polls runs on it.
             schedules: The schedules to create (default :data:`workflow_schedules.SCHEDULES`).
             schedules_enabled: ``False`` creates every schedule DISABLED.
 
@@ -118,6 +121,7 @@ class WorkflowsStack(Stack):
             ("secret_arn", secret_arn),
             ("pr_review_memory_id", pr_review_memory_id),
             ("pr_review_decider_endpoint", pr_review_decider_endpoint),
+            ("agent_runtime_arn", agent_runtime_arn),
         ):
             if not value:
                 raise ValueError(f"WorkflowsStack needs {label} (pass -c {label}=…)")
@@ -171,7 +175,7 @@ class WorkflowsStack(Stack):
             role, naming=naming, secret_arn=secret_arn, memory_id=pr_review_memory_id,
             decider_endpoint=pr_review_decider_endpoint, decider_region=decider_region,
         )
-        self._grant_authoring_feedback(role, findings)
+        self._grant_authoring_feedback(role, findings, agent_runtime_arn)
 
         runtime = agentcore.Runtime(
             self,
@@ -205,6 +209,7 @@ class WorkflowsStack(Stack):
                 "STRANDLY_PR_REVIEW_DECIDER_REGION": decider_region,
                 # authoring-feedback (its GitHub token is the config secret's, as above)
                 "STRANDLY_AUTHORING_FEEDBACK_TABLE": findings.table_name,
+                "STRANDLY_RUNTIME_ARN": agent_runtime_arn,
             },
         )
 
@@ -350,27 +355,20 @@ class WorkflowsStack(Stack):
             )
         )
 
-    def _grant_authoring_feedback(self, role: iam.Role, findings: dynamodb.Table) -> None:
-        """Its findings table, and its one model: the cross-region inference profile and the
-        foundation model it routes to (any region, which is how a global profile serves). The config
-        secret is already granted for pr-review-refresh."""
+    def _grant_authoring_feedback(self, role: iam.Role, findings: dynamodb.Table, agent_runtime_arn: str) -> None:
+        """Its batches in the findings table, and runs on the agent runtime (InvokeAgentRuntime starts
+        and polls them). The config secret is already granted for pr-review-refresh."""
         role.add_to_policy(
             iam.PolicyStatement(
                 sid="AuthoringFeedbackTable",
-                # A transaction's puts and deletes are authorized as PutItem and DeleteItem.
-                actions=["dynamodb:Query", "dynamodb:PutItem", "dynamodb:DeleteItem"],
+                actions=["dynamodb:Query", "dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DeleteItem"],
                 resources=[findings.table_arn],
             )
         )
-        region, account, partition = self.region, self.account, self.partition
-        model = AUTHORING_FEEDBACK_MODEL.split(".", 1)[1]  # global.anthropic.claude-x -> anthropic.claude-x
         role.add_to_policy(
             iam.PolicyStatement(
-                sid="AuthoringFeedbackModel",
-                actions=["bedrock:InvokeModel"],
-                resources=[
-                    f"arn:{partition}:bedrock:{region}:{account}:inference-profile/{AUTHORING_FEEDBACK_MODEL}",
-                    f"arn:{partition}:bedrock:*::foundation-model/{model}*",
-                ],
+                sid="AuthoringFeedbackAgentRuns",
+                actions=["bedrock-agentcore:InvokeAgentRuntime"],
+                resources=[agent_runtime_arn, f"{agent_runtime_arn}/*"],
             )
         )

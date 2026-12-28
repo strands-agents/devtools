@@ -1,4 +1,4 @@
-"""authoring-feedback: applying the model's operations, eviction, the table, and the GitHub scrape."""
+"""authoring-feedback: batches handed to Strandly, the table across runs, and the GitHub scrape."""
 
 import json
 import runpy
@@ -18,96 +18,45 @@ from strandly_workflows.runs import MemoryRunStore
 
 FIRE = datetime(2026, 12, 29, 7, tzinfo=UTC)
 REPO = "strands-agents/harness-sdk"
+FakeDynamo = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests" / "fake_findings.py"))["FakeDynamo"]
 
 
 def interaction(n: int, at: datetime = FIRE - timedelta(hours=1)) -> af.Interaction:
-    return af.Interaction(url=f"https://x/{n}", pr=n, pr_title=f"pr {n}", kind="comment", author="alice",
-                          at=at - timedelta(minutes=n), text=f"comment {n}")
-
-
-def entry(eid: str, evidence: int, last: str = "2026-12-01T00:00:00+00:00") -> af.Entry:
-    return af.Entry(id=eid, pattern=f"pattern {eid}",
-                    evidence=[{"url": f"https://x/{eid}/{k}", "pr": 1, "author": "a", "kind": "comment", "at": last}
-                              for k in range(evidence)])
-
-
-def test_ops_attach_create_and_merge_by_label() -> None:
-    table = [entry("a", 2), entry("b", 1)]
-    batch = [interaction(1), interaction(2), interaction(3)]
-    changes = af.Changes()
-    af.apply_ops(table, batch, [
-        {"op": "attach", "entry": "E1", "evidence": ["i1"]},
-        {"op": "new", "pattern": "fresh", "evidence": ["i2"]},
-        {"op": "merge", "from": "E2", "into": "E1", "pattern": "a and b"},
-    ], changes)
-    assert [e.pattern for e in table] == ["a and b", "fresh"]
-    assert len(table[0].evidence) == 4 and table[0].evidence[-2]["url"] == "https://x/1"
-    assert changes.attached == 1 and changes.created == ["fresh"] and changes.removed == {"b"}
-    assert changes.dirty == {"a", table[1].id}
-
-
-def test_ops_ignore_unknown_labels_reused_evidence_and_extra_new_entries() -> None:
-    table = [entry("a", 1)]
-    batch = [interaction(n) for n in range(1, 6)]
-    changes = af.Changes()
-    af.apply_ops(table, batch, [
-        {"op": "attach", "entry": "E9", "evidence": ["i1"]},
-        {"op": "attach", "entry": "E1", "evidence": ["i1", "i99"]},
-        {"op": "new", "pattern": "dup", "evidence": ["i1"]},  # i1 is already used: no evidence, no entry
-        *({"op": "new", "pattern": f"n{k}", "evidence": [f"i{k}"]} for k in range(2, 6)),
-    ], changes)
-    assert len(table[0].evidence) == 2
-    assert [e.pattern for e in table[1:]] == ["n2", "n3", "n4"]  # at most MAX_NEW_PER_BATCH
-
-
-def test_eviction_removes_the_least_recently_supported_entries_whatever_their_evidence() -> None:
-    table = [entry("old-strong", 8, "2026-12-01T00:00:00+00:00")]
-    table += [entry(f"e{k}", 1, f"2026-12-{10 + k:02d}T00:00:00+00:00") for k in range(af.CAP)]
-    changes = af.Changes()
-    af.evict(table, changes)
-    assert len(table) == af.CAP and "old-strong" not in {e.id for e in table}
-    assert changes.removed == {"old-strong"} and changes.evicted == ["pattern old-strong (8 evidence)"]
-
-
-class FakeDynamo:
-    def __init__(self) -> None:
-        self.items: dict[tuple[str, str], dict[str, Any]] = {}
-        self.transactions: list[list[dict[str, Any]]] = []
-
-    def query(self, **kw: Any) -> dict[str, Any]:
-        repo = kw["ExpressionAttributeValues"][":r"]["S"]
-        return {"Items": [item for (r, _), item in self.items.items() if r == repo]}
-
-    def transact_write_items(self, TransactItems: list[dict[str, Any]]) -> None:  # noqa: N803
-        self.transactions.append(TransactItems)
-        for t in TransactItems:
-            if "Put" in t:
-                item = t["Put"]["Item"]
-                self.items[(item["repo"]["S"], item["id"]["S"])] = item
-            else:
-                key = t["Delete"]["Key"]
-                self.items.pop((key["repo"]["S"], key["id"]["S"]), None)
+    return af.Interaction(url=f"https://x/{n}", pr=n, pr_title=f"pr {n}", kind="comment",
+                          author="alice", at=at - timedelta(minutes=n), text=f"comment {n}")
 
 
 @pytest.fixture
 def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    state: dict[str, Any] = {"db": FakeDynamo(), "interactions": [], "ops": [], "windows": []}
+    """A run where Strandly applies the next queued ops to the batch its prompt names."""
+    state: dict[str, Any] = {"db": FakeDynamo(), "interactions": [], "ops": [], "windows": [],
+                             "launches": []}
+    table = af.table_ops.FindingsTable(state["db"], "findings")
 
     def fetch(repo: str, token: str, window: RunWindow) -> list[af.Interaction]:
         assert (repo, token) == (REPO, "tok")
         state["windows"].append(window)
         return state["interactions"]
 
+    def run_strandly(ctx: Any, session_id: str, prompt: str) -> str:
+        batch = prompt.split("`")[1]
+        state["launches"].append((session_id, batch, len(table.get_batch("harness-sdk", batch))))
+        ops = state["ops"].pop(0)
+        if ops is None:  # the run ends without applying
+            return "failed"
+        table.apply("harness-sdk", batch, ops)
+        return "completed"
+
     monkeypatch.setattr(af, "fetch_interactions", fetch)
     monkeypatch.setattr(af, "_github_token", lambda: "tok")
-    monkeypatch.setattr(af, "ask_model", lambda region, table, batch: state["ops"].pop(0))
-    monkeypatch.setattr(af, "findings_table", lambda ctx: af.FindingsTable(state["db"], "findings"))
-    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    monkeypatch.setattr(af, "run_strandly", run_strandly)
+    monkeypatch.setattr(af, "findings_table", lambda ctx: table)
     return state
 
 
 def _run(store: MemoryRunStore, at: datetime) -> runs.RunRecord:
-    prepared = executor.prepare(Invocation("authoring-feedback", {"repo_config": "harness-sdk"}, at), store, now=at)
+    invocation = Invocation("authoring-feedback", {"repo_config": "harness-sdk"}, at)
+    prepared = executor.prepare(invocation, store, now=at)
     assert isinstance(prepared, PreparedRun)
     return executor.execute(prepared, store)
 
@@ -119,83 +68,49 @@ def test_runs_accumulate_in_the_table_across_windows(fakes: dict[str, Any]) -> N
     first = _run(store, FIRE)
     assert first.status == runs.SUCCEEDED, first.error
     assert fakes["windows"][0].start == af.INITIAL_START
-    assert first.summary["created"] == ["skips tests"] and first.summary["entries"] == 1
+    assert first.summary == {"interactions": 2, "batches": 1, "entries": 1}
 
+    (eid,) = (k for _, k in fakes["db"].items)
     fakes["interactions"] = [interaction(3, FIRE + timedelta(hours=23))]
-    fakes["ops"] = [[{"op": "attach", "entry": "E1", "evidence": ["i1"]}]]
+    fakes["ops"] = [[{"op": "attach", "entry": eid, "evidence": ["i1"]}]]
     second = _run(store, FIRE + timedelta(days=1))
     assert second.status == runs.SUCCEEDED, second.error
     assert fakes["windows"][1].start == FIRE
     (row,) = fakes["db"].items.values()
     assert row["pattern"]["S"] == "skips tests" and row["evidence_count"]["N"] == "3"
-    assert [e["url"] for e in json.loads(row["evidence"]["S"])] == ["https://x/1", "https://x/2", "https://x/3"]
+    urls = [e["url"] for e in json.loads(row["evidence"]["S"])]
+    assert urls == ["https://x/1", "https://x/2", "https://x/3"]
 
 
-def test_interactions_go_to_the_model_in_batches(fakes: dict[str, Any]) -> None:
+def test_each_batch_gets_its_own_strandly_run(fakes: dict[str, Any]) -> None:
     fakes["interactions"] = [interaction(n) for n in range(1, af.BATCH + 2)]
     fakes["ops"] = [[], []]
     record = _run(MemoryRunStore(), FIRE)
-    assert record.status == runs.SUCCEEDED and fakes["ops"] == []  # two batches, two calls
-    assert fakes["db"].transactions == []  # nothing changed, nothing written
+    assert record.status == runs.SUCCEEDED, record.error
+    names = [f"{record.run_id}-1", f"{record.run_id}-2"]
+    assert fakes["launches"] == [(f"authoring-feedback-{names[0]}", names[0], af.BATCH),
+                                 (f"authoring-feedback-{names[1]}", names[1], 1)]
+    assert fakes["db"].items == {}
 
 
-def _stored(fakes: dict[str, Any], eid: str, evidence: int, last: str) -> None:
-    fakes["db"].items[("harness-sdk", eid)] = {
-        "repo": {"S": "harness-sdk"}, "id": {"S": eid}, "pattern": {"S": eid},
-        "evidence": {"S": json.dumps(entry(eid, evidence, last).evidence)}}
-
-
-def test_a_new_entry_survives_a_full_table_of_established_ones(fakes: dict[str, Any]) -> None:
-    for k in range(af.CAP):
-        _stored(fakes, f"e{k}", 3, f"2026-12-{10 + k:02d}T00:00:00+00:00")
-    fakes["interactions"] = [interaction(1)]
-    fakes["ops"] = [[{"op": "new", "pattern": "fresh", "evidence": ["i1"]}]]
+def test_an_unapplied_batch_fails_the_run_and_leaves_no_batches(fakes: dict[str, Any]) -> None:
+    fakes["interactions"] = [interaction(n) for n in range(1, 2 * af.BATCH + 1)]
+    fakes["ops"] = [None]
     record = _run(MemoryRunStore(), FIRE)
-    assert record.summary["created"] == ["fresh"] and record.summary["evicted"] == ["e0 (3 evidence)"]
-    patterns = {item["pattern"]["S"] for item in fakes["db"].items.values()}
-    assert "fresh" in patterns and "e0" not in patterns and len(patterns) == af.CAP
+    assert record.status == runs.FAILED and "without applying it" in (record.error or "")
+    assert len(fakes["launches"]) == 1 and fakes["db"].items == {}
 
 
-def test_eviction_waits_until_every_batch_is_applied(fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(af, "CAP", 1)
-    seen: list[int] = []
-
-    def ask(region: str, table: list[af.Entry], batch: list[af.Interaction]) -> list[dict[str, Any]]:
-        seen.append(len(table))
-        return [{"op": "new", "pattern": f"p{len(seen)}", "evidence": ["i1"]}]
-
-    monkeypatch.setattr(af, "ask_model", ask)
+def test_a_window_redone_after_a_failure_does_not_double_evidence(fakes: dict[str, Any]) -> None:
+    store = MemoryRunStore()
     fakes["interactions"] = [interaction(n) for n in range(1, af.BATCH + 2)]
-    record = _run(MemoryRunStore(), FIRE)
-    assert seen == [0, 1]  # the second batch still sees the first batch's entry
-    assert record.summary["entries"] == 1 and len(record.summary["evicted"]) == 1
-
-
-def test_only_stored_entries_are_deleted(fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(af, "CAP", 1)
-    _stored(fakes, "kept", 3, "2027-01-01T00:00:00+00:00")  # fresher than anything this run adds
-    fakes["interactions"] = [interaction(1), interaction(2)]
-    fakes["ops"] = [[{"op": "new", "pattern": "a", "evidence": ["i1"]}, {"op": "new", "pattern": "b", "evidence": ["i2"]}]]
-    record = _run(MemoryRunStore(), FIRE)
-    assert len(record.summary["evicted"]) == 2
-    assert fakes["db"].transactions == []  # the evicted entries were never stored; nothing to delete
-    assert list(fakes["db"].items) == [("harness-sdk", "kept")]
-
-
-def test_a_bad_model_answer_fails_the_run_without_writing(fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(region: str, table: list[af.Entry], batch: list[af.Interaction]) -> list[dict[str, Any]]:
-        raise ValueError("the model returned no JSON")
-
-    monkeypatch.setattr(af, "ask_model", broken)
-    fakes["interactions"] = [interaction(1)]
-    record = _run(MemoryRunStore(), FIRE)
-    assert record.status == runs.FAILED and "no JSON" in record.error
-    assert fakes["db"].transactions == []
-
-
-def test_model_matches_the_stack_grant() -> None:
-    schedules = runpy.run_path(str(Path(__file__).resolve().parents[2] / "infra" / "stacks" / "workflow_schedules.py"))
-    assert schedules["AUTHORING_FEEDBACK_MODEL"] == af.MODEL
+    fakes["ops"] = [[{"op": "new", "pattern": "skips tests", "evidence": ["i1"]}], None]
+    assert _run(store, FIRE).status == runs.FAILED
+    fakes["ops"] = [[{"op": "new", "pattern": "skips tests again", "evidence": ["i1"]}], []]
+    assert _run(store, FIRE + timedelta(days=1)).status == runs.SUCCEEDED
+    assert fakes["windows"][1].start == fakes["windows"][0].start
+    (row,) = fakes["db"].items.values()
+    assert row["pattern"]["S"] == "skips tests"
 
 
 def _user(login: str) -> dict[str, str]:

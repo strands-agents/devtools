@@ -3,8 +3,8 @@
 The harness provides ``shell``, ``read``, ``write``, ``edit``, ``web_fetch``,
 ``programmatic_tool_caller`` and, where the model supports it, ``web_search``. This module adds
 ``subagent`` (depth 0 only), ``use_github`` (a GitHub token), ``use_slack`` (a Slack token and a
-Slack-triggered run, or the enabled home channel), ``schedule``, ``notify_team`` and ``set_session_title`` (depth 0, unscoped, when their backends are
-configured), ``sessions`` (any depth with a run ledger; send/cancel at depth 0, unscoped, with the
+Slack-triggered run, or the enabled home channel), ``schedule``, ``notify_team``, ``set_session_title`` and ``authoring_feedback`` (depth 0, unscoped, when their
+backends are configured; ``authoring_feedback`` only in the authoring-feedback workflow's runs), ``sessions`` (any depth with a run ledger; send/cancel at depth 0, unscoped, with the
 schedules service), and the MCP tool providers. ``allowed_tools`` narrows the set for a scoped subagent
 (``constants.SUBAGENT_SCOPABLE_TOOLS``); the read-only lookups (MCP, ``web_search``) stay available.
 """
@@ -17,7 +17,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from strandly.core.constants import SUBAGENT_MAX_DEPTH
-from strandly.core.context import is_team_run
+from strandly.core.context import TRIGGER_SOURCE_KEY, is_team_run
 from strandly.tools.subagent import SUBAGENT_TOOL_NAME, make_subagent_tool
 
 logger = logging.getLogger(__name__)
@@ -168,6 +168,16 @@ def build_tools(
             from strandly.tools.session_title import ledger_table_factory, make_session_title_tool
 
             tools.append(make_session_title_tool(ctx, ledger_table_factory(config)))
+
+        # The authoring-feedback table: only the runs the authoring-feedback workflow starts.
+        from strandly.ops import authoring_feedback
+
+        source = str((ctx.event or {}).get(TRIGGER_SOURCE_KEY) or "")
+        if config.authoring_feedback_table and source == authoring_feedback.TRIGGER_SOURCE:
+            from strandly.tools.authoring_feedback import make_authoring_feedback_tool
+
+            table_name, region = config.authoring_feedback_table, config.aws_region
+            tools.append(make_authoring_feedback_tool(lambda: authoring_feedback.findings_table(table_name, region)))
 
     # Sessions: any agent wherever the run ledger exists; a subagent's reads only (no invoker).
     if config.run_ledger_enabled and allowed("sessions"):

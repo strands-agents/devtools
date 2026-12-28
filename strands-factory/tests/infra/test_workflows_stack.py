@@ -13,13 +13,14 @@ from aws_cdk.assertions import Match, Template
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "infra"))
 from stacks.common import Naming  # noqa: E402
-from stacks.workflow_schedules import AUTHORING_FEEDBACK_MODEL, SCHEDULES, WorkflowSchedule  # noqa: E402
+from stacks.workflow_schedules import SCHEDULES, WorkflowSchedule  # noqa: E402
 from stacks.workflows_stack import INVOKE_RUNTIME_TARGET, WorkflowsStack  # noqa: E402
 
 _ENV = cdk.Environment(account="111111111111", region="us-west-2")
 _NAMING = Naming(name="example-agent", env="prod")
 SECRET = "arn:aws:secretsmanager:us-west-2:111111111111:secret:example-agent-prod-config-AbCdEf"
 MEMORY = "example_agent_prod_review_memory-AbCdEfGhIj"
+AGENT = "arn:aws:bedrock-agentcore:us-west-2:111111111111:runtime/example_agent_prod-AbCdEfGhIj"
 
 
 def _stack(tmp_path: Path, **kwargs: Any) -> WorkflowsStack:
@@ -27,7 +28,7 @@ def _stack(tmp_path: Path, **kwargs: Any) -> WorkflowsStack:
     args: dict[str, Any] = {
         "naming": _NAMING, "code_asset_dir": str(tmp_path), "secret_arn": SECRET,
         "pr_review_memory_id": MEMORY, "pr_review_decider_endpoint": "pr-review-decider-v2",
-        "pr_review_decider_region": "us-east-1", "env": _ENV, **kwargs,
+        "pr_review_decider_region": "us-east-1", "agent_runtime_arn": AGENT, "env": _ENV, **kwargs,
     }
     return WorkflowsStack(cdk.App(), "Workflows", **args)
 
@@ -68,7 +69,7 @@ def test_runtime_is_its_own_with_the_workflow_environment(template: Template) ->
     assert env["STRANDLY_PEOPLE_TABLE"] == "example-agent-prod-people"
     assert env["STRANDLY_WORKFLOWS_METRICS_NAMESPACE"] == "Example-agent-prod/Workflows"
     assert props["LifecycleConfiguration"]["MaxLifetime"] == 28_800
-    assert "STRANDLY_AUTHORING_FEEDBACK_TABLE" in env
+    assert "STRANDLY_AUTHORING_FEEDBACK_TABLE" in env and env["STRANDLY_RUNTIME_ARN"] == AGENT
 
 
 def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None:
@@ -85,14 +86,10 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
     assert mine["PeopleDirectoryRead"]["Action"] == "dynamodb:Scan"
     assert mine["WorkflowMetrics"]["Condition"] == {"StringEquals": {"cloudwatch:namespace": "Example-agent-prod/Workflows"}}
     findings = mine["AuthoringFeedbackTable"]
-    assert findings["Action"] == ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:DeleteItem"]
-    model = mine["AuthoringFeedbackModel"]
-    assert model["Action"] == "bedrock:InvokeModel"
-    resources = sorted(_flat(r) for r in model["Resource"])
-    assert resources[0].endswith(f"::foundation-model/{AUTHORING_FEEDBACK_MODEL.split('.', 1)[1]}*")
-    assert resources[1].endswith(f":111111111111:inference-profile/{AUTHORING_FEEDBACK_MODEL}")
-    invoke_model = [st for st in sts.values() if "bedrock:InvokeModel" in json.dumps(st["Action"])]
-    assert invoke_model == [model]  # no other statement reaches Bedrock models
+    assert findings["Action"] == ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DeleteItem"]
+    assert mine["AuthoringFeedbackAgentRuns"]["Action"] == "bedrock-agentcore:InvokeAgentRuntime"
+    assert mine["AuthoringFeedbackAgentRuns"]["Resource"] == [AGENT, f"{AGENT}/*"]
+    assert "bedrock:InvokeModel" not in json.dumps([st["Action"] for st in sts.values()])
     every_action = json.dumps([st["Action"] for st in sts.values()])
     for forbidden in ("sagemaker:CreateEndpoint", "iam:PassRole", "DeleteEvent", "DeleteMemoryRecord"):
         assert forbidden not in every_action
@@ -166,7 +163,7 @@ def test_schedules_can_be_created_disabled(tmp_path: Path) -> None:
     assert sched["Properties"]["State"] == "DISABLED"
 
 
-@pytest.mark.parametrize("missing", ["secret_arn", "pr_review_memory_id", "pr_review_decider_endpoint"])
+@pytest.mark.parametrize("missing", ["secret_arn", "pr_review_memory_id", "pr_review_decider_endpoint", "agent_runtime_arn"])
 def test_required_inputs(tmp_path: Path, missing: str) -> None:
     with pytest.raises(ValueError, match=missing):
         _stack(tmp_path, **{missing: ""})

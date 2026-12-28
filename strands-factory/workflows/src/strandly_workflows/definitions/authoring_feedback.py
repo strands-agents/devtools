@@ -1,25 +1,23 @@
 """authoring-feedback: keep a short table of the problems people keep correcting in the agent's PRs.
 
-Each run reads the window's human interactions on the agent's pull requests (commits people pushed
-on its branches, and their reviews and comments), and asks a model which of them correct the
-agent's work and which table entry each one supports. The model answers with operations (attach,
-new, merge) that this module applies; entries it doesn't touch stay as they are. Once the whole
-window is applied, entries over the cap are evicted, least recently supported first.
-
-The table only links evidence to a pattern. Working out a cause and a fix is left to whoever reads it.
+Each run scrapes the window's human interactions on the agent's pull requests (commits people
+pushed on its branches, and their reviews and comments), stores them as batches in the
+authoring-feedback table, and starts one Strandly run per batch. Strandly judges the batch with the
+``authoring-feedback`` skill and applies it with the ``authoring_feedback`` tool, which keeps the
+table's rules (``strandly.ops.authoring_feedback``). A batch Strandly didn't apply fails the run, so
+the next run redoes the window.
 """
 
 from __future__ import annotations
 
-import json
-import re
-import uuid
-from dataclasses import dataclass, field
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict
+from strandly.ops import authoring_feedback as table_ops
+from strandly.ops.authoring_feedback import Interaction
 
 from strandly_workflows.context import RunWindow, WorkflowContext
 from strandly_workflows.definitions.pr_review_refresh import _github_token
@@ -28,9 +26,7 @@ from strandly_workflows.registry import Window, workflow
 #: The first run covers the month before the workflow shipped.
 INITIAL_START = datetime(2026, 11, 28, tzinfo=UTC)
 
-TABLE_ENV = "STRANDLY_AUTHORING_FEEDBACK_TABLE"
-#: Kept in step with ``infra/stacks/workflow_schedules.py`` (the execution role may invoke only it).
-MODEL = "global.anthropic.claude-opus-5-5"
+RUNTIME_ARN_ENV = "STRANDLY_RUNTIME_ARN"
 
 RepoConfig = Literal["harness-sdk"]
 REPOS: dict[str, str] = {"harness-sdk": "strands-agents/harness-sdk"}
@@ -38,73 +34,20 @@ AGENT_LOGIN = "strandly-the-agent"
 #: Logins whose activity is never a human's. "strandly" is an old login on some of the agent's commits.
 NOT_HUMAN = {AGENT_LOGIN, "strandly", "github-actions"}
 
-CAP = 25
-BATCH = 15
-MAX_NEW_PER_BATCH = 3
+#: Interactions per Strandly run; with the clips below a stored batch stays well under DynamoDB's 400 KB item.
+BATCH = 20
 TEXT_LIMIT = 2500
 PATCH_LIMIT = 2500
+PATCHES_LIMIT = 6000
+POLL_SECONDS = 30
 
 GITHUB_API = "https://api.github.com"
-
-PROMPT = f"""\
-You maintain a small table of recurring problems in the work of a coding agent ("{AGENT_LOGIN}") that \
-opens and updates pull requests. Humans review its PRs; sometimes they push commits on top of its work or ask \
-it to change something.
-
-Each run you get the current table and a batch of new human interactions on the agent's PRs. Decide which \
-interactions show a human correcting or redirecting the agent's own work: fixing something it got wrong, \
-adding something it should have done, undoing something it shouldn't have done, or asking it to redo part of \
-its work. Ignore everything else: approvals, thanks, questions answered without a change, requests for new \
-work that wasn't part of the task, CI re-runs, rebases, and commits that are ordinary follow-on work.
-
-An entry is a pattern in the agent's behaviour that recurs across unrelated changes, stated as what humans \
-observe, for example "leaves docs out of sync with the code it changes". It is not a fact about the codebase \
-and not a guess at a cause. Prefer attaching to an existing entry over creating one; create an entry only for \
-a correction that fits none of them. A new entry may have one piece of evidence; it is kept only if more come \
-later. Merge two entries when they turn out to be the same pattern.
-
-Return only JSON:
-{{"ops": [
-  {{"op": "attach", "entry": "E3", "evidence": ["i12", "i40"]}},
-  {{"op": "new", "pattern": "...", "evidence": ["i7"]}},
-  {{"op": "merge", "from": "E2", "into": "E5", "pattern": "restated pattern covering both"}}
-]}}
-At most {MAX_NEW_PER_BATCH} "new" ops. An interaction can be evidence for one entry only. Return {{"ops": []}} if \
-nothing in the batch is a correction.
-"""
 
 
 class Params(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     repo_config: RepoConfig
-
-
-@dataclass
-class Interaction:
-    url: str
-    pr: int
-    pr_title: str
-    kind: str  # commit, review, inline_comment, comment
-    author: str
-    at: datetime
-    text: str
-    file: str | None = None
-    diff_hunk: str | None = None
-    replying_to: str | None = None
-    patches: list[str] = field(default_factory=list)
-
-
-@dataclass(eq=False)  # entries are compared by identity
-class Entry:
-    id: str
-    pattern: str
-    #: Each is ``{"url", "pr", "author", "kind", "at"}``.
-    evidence: list[dict[str, Any]]
-
-    @property
-    def last_seen(self) -> str:
-        return max(e["at"] for e in self.evidence)
 
 
 # GitHub
@@ -164,16 +107,23 @@ def fetch_interactions(repo: str, token: str, window: RunWindow) -> list[Interac
                     continue
                 detail = gh.get(f"/repos/{repo}/commits/{c['sha']}")
                 detail.raise_for_status()
-                patches = [f"{f['filename']} (+{f['additions']}/-{f['deletions']})\n{_clip(f.get('patch'), PATCH_LIMIT)}"
-                           for f in detail.json()["files"]]
+                patches, size = [], 0
+                for f in detail.json()["files"]:
+                    patch = f"{f['filename']} (+{f['additions']}/-{f['deletions']})\n{_clip(f.get('patch'), PATCH_LIMIT)}"
+                    if size + len(patch) > PATCHES_LIMIT:
+                        patches.append("…[more files truncated]")
+                        break
+                    patches.append(patch)
+                    size += len(patch)
                 found.append(Interaction(url=f"https://github.com/{repo}/pull/{n}/commits/{c['sha']}", kind="commit",
-                                         author=login, at=at, text=c["commit"]["message"], patches=patches, **base))
+                                         author=login, at=at, text=_clip(c["commit"]["message"], TEXT_LIMIT),
+                                         patches=patches, **base))
 
             for r in _pages(gh, f"/repos/{repo}/pulls/{n}/reviews"):
                 login = (r.get("user") or {}).get("login")
                 if _is_human(login) and (r.get("body") or "").strip() and r.get("submitted_at") and keep(_when(r["submitted_at"])):
                     found.append(Interaction(url=r["html_url"], kind="review", author=login,
-                                             at=_when(r["submitted_at"]), text=r["body"], **base))
+                                             at=_when(r["submitted_at"]), text=_clip(r["body"], TEXT_LIMIT), **base))
 
             inline = _pages(gh, f"/repos/{repo}/pulls/{n}/comments")
             by_id = {c["id"]: c for c in inline}
@@ -183,165 +133,44 @@ def fetch_interactions(repo: str, token: str, window: RunWindow) -> list[Interac
                     continue
                 parent = by_id.get(c.get("in_reply_to_id"))
                 found.append(Interaction(
-                    url=c["html_url"], kind="inline_comment", author=login, at=_when(c["created_at"]), text=c["body"],
-                    file=c.get("path"), diff_hunk=c.get("diff_hunk"),
-                    replying_to=parent and f"{parent['user']['login']}: {parent['body']}", **base))
+                    url=c["html_url"], kind="inline_comment", author=login, at=_when(c["created_at"]),
+                    text=_clip(c["body"], TEXT_LIMIT), file=c.get("path"), diff_hunk=_clip(c.get("diff_hunk"), 1500),
+                    replying_to=parent and _clip(f"{parent['user']['login']}: {parent['body']}", 1200), **base))
 
             for c in _pages(gh, f"/repos/{repo}/issues/{n}/comments"):
                 login = (c.get("user") or {}).get("login")
                 if _is_human(login) and keep(_when(c["created_at"])):
                     found.append(Interaction(url=c["html_url"], kind="comment", author=login,
-                                             at=_when(c["created_at"]), text=c["body"], **base))
+                                             at=_when(c["created_at"]), text=_clip(c["body"], TEXT_LIMIT), **base))
     return sorted(found, key=lambda i: i.at)
 
 
-# The model
+# Strandly
 
 
-def _describe(label: str, i: Interaction) -> str:
-    lines = [f"[{label}] {i.kind} by {i.author} on PR #{i.pr} \"{i.pr_title}\""]
-    if i.replying_to:
-        lines.append(f"replying to {_clip(i.replying_to, 1200)}")
-    if i.diff_hunk:
-        lines.append(f"on {i.file}:\n{_clip(i.diff_hunk, 1500)}")
-    lines.append(_clip(i.text, TEXT_LIMIT))
-    lines += i.patches
-    return "\n".join(lines)
+def task(repo: str, batch: str) -> str:
+    return (f"Use the authoring-feedback skill on batch `{batch}` for repo config `{repo}`: read it with the "
+            "authoring_feedback tool, judge it, and apply it.")
 
 
-def ask_model(region: str, table: list[Entry], batch: list[Interaction]) -> list[dict[str, Any]]:
-    """The model's operations for one batch, with entries labelled E1.. and interactions i1.. in order."""
-    import boto3
+def run_strandly(ctx: WorkflowContext, session_id: str, prompt: str) -> str:
+    """Launch a Strandly run and poll it to the end; returns its final status."""
+    from strandly.ops import runtime_client
 
-    rows = "\n".join(f"E{n}: {e.pattern} ({len(e.evidence)} pieces of evidence)" for n, e in enumerate(table, 1))
-    user = (f"Current table:\n{rows or '(empty)'}\n\nNew interactions:\n\n"
-            + "\n\n---\n\n".join(_describe(f"i{n}", i) for n, i in enumerate(batch, 1)))
-    resp = boto3.client("bedrock-runtime", region_name=region).converse(
-        modelId=MODEL,
-        system=[{"text": PROMPT}],
-        messages=[{"role": "user", "content": [{"text": user}]}],
-        inferenceConfig={"maxTokens": 4000},
-    )
-    text = next(b["text"] for b in resp["output"]["message"]["content"] if "text" in b)
-    match = re.search(r"\{.*\}", text, re.S)
-    if not match:
-        raise ValueError(f"the model returned no JSON: {text[:300]!r}")
-    return json.loads(match.group(0))["ops"]
+    arn, region = ctx.env(RUNTIME_ARN_ENV), ctx.env("AWS_REGION")
+    resp = runtime_client.launch_run(arn, region, session_id, prompt, trigger_source=table_ops.TRIGGER_SOURCE)
+    if resp.get("status") != "accepted" or not resp.get("taskId"):
+        raise RuntimeError(f"Strandly did not accept the run on {session_id}: {resp}")
+    while datetime.now(UTC) < ctx.deadline - timedelta(minutes=1):
+        time.sleep(POLL_SECONDS)
+        status = runtime_client.poll_run(arn, region, session_id, resp["taskId"]).get("status")
+        if status in ("completed", "failed", "cancelled"):
+            return status
+    raise RuntimeError(f"the Strandly run on {session_id} did not finish within the run's budget")
 
 
-# Applying operations
-
-
-@dataclass
-class Changes:
-    attached: int = 0
-    created: list[str] = field(default_factory=list)
-    merged: list[str] = field(default_factory=list)
-    evicted: list[str] = field(default_factory=list)
-    #: Ids whose rows must be written, and ids whose rows must be deleted.
-    dirty: set[str] = field(default_factory=set)
-    removed: set[str] = field(default_factory=set)
-
-
-def apply_ops(table: list[Entry], batch: list[Interaction], ops: list[dict[str, Any]], changes: Changes) -> None:
-    """Apply one batch's operations to ``table`` in place. Unknown labels and reused evidence are ignored."""
-    entries = {f"E{n}": e for n, e in enumerate(table, 1)}
-    interactions = {f"i{n}": i for n, i in enumerate(batch, 1)}
-    used: set[str] = set()
-
-    def evidence(labels: list[str]) -> list[dict[str, Any]]:
-        fresh = [label for label in labels if label in interactions and label not in used]
-        used.update(fresh)
-        return [{"url": i.url, "pr": i.pr, "author": i.author, "kind": i.kind,
-                 "at": i.at.astimezone(UTC).isoformat()} for i in map(interactions.__getitem__, fresh)]
-
-    new = 0
-    for op in ops:
-        kind = op.get("op")
-        if kind == "attach" and op.get("entry") in entries and entries[op["entry"]] in table:
-            entry = entries[op["entry"]]
-            found = evidence(op.get("evidence", []))
-            if found:
-                entry.evidence += found
-                changes.attached += len(found)
-                changes.dirty.add(entry.id)
-        elif kind == "new" and new < MAX_NEW_PER_BATCH and op.get("pattern"):
-            found = evidence(op.get("evidence", []))
-            if found:
-                entry = Entry(id=uuid.uuid4().hex[:12], pattern=op["pattern"], evidence=found)
-                table.append(entry)
-                new += 1
-                changes.created.append(entry.pattern)
-                changes.dirty.add(entry.id)
-        elif kind == "merge" and op.get("from") in entries and op.get("into") in entries and op["from"] != op["into"]:
-            src, dst = entries[op["from"]], entries[op["into"]]
-            if src in table and dst in table:
-                table.remove(src)
-                dst.evidence += src.evidence
-                if op.get("pattern"):
-                    dst.pattern = op["pattern"]
-                changes.merged.append(f"{src.pattern} -> {dst.pattern}")
-                changes.dirty.add(dst.id)
-                changes.dirty.discard(src.id)
-                changes.removed.add(src.id)
-
-
-def evict(table: list[Entry], changes: Changes) -> None:
-    """Cut ``table`` to :data:`CAP`, removing the entries whose newest evidence is oldest. A new
-    entry carries the newest evidence, so it survives; an entry leaves once others are fresher."""
-    while len(table) > CAP:
-        stale = min(table, key=lambda e: e.last_seen)
-        table.remove(stale)
-        changes.evicted.append(f"{stale.pattern} ({len(stale.evidence)} evidence)")
-        changes.dirty.discard(stale.id)
-        changes.removed.add(stale.id)
-
-
-# The findings table
-
-
-class FindingsTable:
-    """One row per entry: ``repo`` (the repo config) and ``id`` keys; ``evidence`` is a JSON list."""
-
-    def __init__(self, client: Any, name: str) -> None:
-        self.client, self.name = client, name
-
-    def load(self, repo: str) -> list[Entry]:
-        rows, start = [], None
-        while True:
-            kwargs: dict[str, Any] = {"TableName": self.name, "KeyConditionExpression": "repo = :r",
-                                      "ExpressionAttributeValues": {":r": {"S": repo}}}
-            if start:
-                kwargs["ExclusiveStartKey"] = start
-            resp = self.client.query(**kwargs)
-            rows += resp["Items"]
-            start = resp.get("LastEvaluatedKey")
-            if not start:
-                break
-        entries = [Entry(id=r["id"]["S"], pattern=r["pattern"]["S"], evidence=json.loads(r["evidence"]["S"]))
-                   for r in rows]
-        return sorted(entries, key=lambda e: -len(e.evidence))
-
-    def save(self, repo: str, put: list[Entry], delete: set[str]) -> None:
-        """Write ``put`` and delete the ``delete`` ids in one transaction (at most 100 actions;
-        both are bounded by the cap)."""
-        items: list[dict[str, Any]] = [
-            {"Put": {"TableName": self.name, "Item": {
-                "repo": {"S": repo}, "id": {"S": e.id}, "pattern": {"S": e.pattern},
-                "evidence": {"S": json.dumps(e.evidence)}, "evidence_count": {"N": str(len(e.evidence))},
-                "last_seen": {"S": e.last_seen}}}}
-            for e in put
-        ]
-        items += [{"Delete": {"TableName": self.name, "Key": {"repo": {"S": repo}, "id": {"S": eid}}}}
-                  for eid in sorted(delete)]
-        if items:
-            self.client.transact_write_items(TransactItems=items)
-
-
-def findings_table(ctx: WorkflowContext) -> FindingsTable:
-    import boto3
-
-    return FindingsTable(boto3.client("dynamodb", region_name=ctx.env("AWS_REGION")), ctx.env(TABLE_ENV))
+def findings_table(ctx: WorkflowContext) -> table_ops.FindingsTable:
+    return table_ops.findings_table(ctx.env(table_ops.TABLE_ENV), ctx.env("AWS_REGION"))
 
 
 @workflow(
@@ -349,29 +178,25 @@ def findings_table(ctx: WorkflowContext) -> FindingsTable:
     params=Params,
     key=lambda p: p.repo_config,
     window=Window(initial_start=INITIAL_START),
-    max_duration=timedelta(hours=2),
+    max_duration=timedelta(hours=4),
 )
 def authoring_feedback(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     assert ctx.window is not None  # declared with window=
+    repo = params.repo_config
     store = findings_table(ctx)
-    interactions = fetch_interactions(REPOS[params.repo_config], _github_token(), ctx.window)
-    table = store.load(params.repo_config)
-    stored = {e.id for e in table}
-    changes = Changes()
-    for start in range(0, len(interactions), BATCH):
-        batch = interactions[start:start + BATCH]
-        apply_ops(table, batch, ask_model(ctx.env("AWS_REGION"), table, batch), changes)
-    evict(table, changes)
-    # Entries created and evicted within this run were never stored, so only stored ones are deleted.
-    store.save(params.repo_config, [e for e in table if e.id in changes.dirty], changes.removed & stored)
-    ctx.logger.info("%d interaction(s): %d attached, %d new, %d merged, %d evicted; %d entries",
-                    len(interactions), changes.attached, len(changes.created), len(changes.merged),
-                    len(changes.evicted), len(table))
-    return {
-        "interactions": len(interactions),
-        "attached": changes.attached,
-        "created": changes.created,
-        "merged": changes.merged,
-        "evicted": changes.evicted,
-        "entries": len(table),
-    }
+    interactions = fetch_interactions(REPOS[repo], _github_token(), ctx.window)
+    names = []
+    try:
+        for n, start in enumerate(range(0, len(interactions), BATCH), 1):
+            name = f"{ctx.run_id}-{n}"
+            store.put_batch(repo, name, interactions[start:start + BATCH])
+            names.append(name)
+            status = run_strandly(ctx, f"authoring-feedback-{name}", task(repo, name))
+            if store.get_batch(repo, name) is not None:
+                raise RuntimeError(f"Strandly's run on batch {name} ended {status} without applying it")
+    finally:
+        for name in names:  # a batch Strandly applied is already gone
+            store.delete_batch(repo, name)
+    entries = store.load(repo)
+    ctx.logger.info("%d interaction(s) in %d batch(es); the table has %d entries", len(interactions), len(names), len(entries))
+    return {"interactions": len(interactions), "batches": len(names), "entries": len(entries)}

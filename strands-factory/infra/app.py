@@ -263,6 +263,7 @@ if exec_role_names:
         sandbox_runtime_arn=ctx("sandbox_runtime_arn"),
         run_ledger_table=ctx("run_ledger_table") or naming.run_ledger_table,
         work_product_table=ctx("work_product_table") or naming.work_product_table,
+        authoring_feedback_table=naming.authoring_feedback_table,
         config_secret_arn=ctx("secret_arn"),
         # The session store (DataStack's sessions bucket) by its deterministic name — read/write
         # on its three prefixes + the session CMK. Account from the shared env (a token in an
@@ -388,6 +389,7 @@ if ctx_bool("workflows_enabled", False):
         pr_review_memory_id=ctx("pr_review_memory_id") or "",
         pr_review_decider_endpoint=ctx("pr_review_decider_endpoint") or "",
         pr_review_decider_region=ctx("pr_review_decider_region"),
+        agent_runtime_arn=ctx("runtime_arn") or "",
         schedules_enabled=ctx_bool("workflow_schedules_enabled", True),
         env=env,
     )
