@@ -1,19 +1,9 @@
 name: aws-github-runner-deploy
 
-# Manual-only. Deploys the CodeBuild-hosted GitHub Actions runner stacks under cdk-ci-runners/ to the account held by
+# Manual-only. Deploys both CodeBuild-hosted GitHub Actions runner stacks under cdk-ci-runners/ to the account held by
 # the STRANDS_ORG_RUNNER_ACCOUNT_ID secret.
 on:
   workflow_dispatch:
-    inputs:
-      stacks:
-        description: "Which stacks to deploy."
-        required: true
-        type: choice
-        options:
-          - all
-          - linux-windows
-          - macos
-        default: all
 
 permissions:
   contents: read
@@ -29,7 +19,7 @@ defaults:
 
 jobs:
   deploy:
-    name: cdk deploy (${{ inputs.stacks }})
+    name: cdk deploy --all
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # OIDC token to assume the deploy role; contents:read already granted at workflow level.
@@ -53,18 +43,10 @@ jobs:
           role-session-name: aws-github-runner-deploy-${{ github.run_id }}
           # Session needs any region to start; each stack pins its own.
           aws-region: us-east-1
-      - name: Resolve stack selector
-        id: pick
-        run: |
-          case "${{ inputs.stacks }}" in
-            all)           echo "stacks=--all" >> "$GITHUB_OUTPUT" ;;
-            linux-windows) echo "stacks=StrandsCodeBuildStack" >> "$GITHUB_OUTPUT" ;;
-            macos)         echo "stacks=StrandsCodeBuildMacosStack" >> "$GITHUB_OUTPUT" ;;
-          esac
       - name: CDK deploy
         env:
           CDK_DEFAULT_ACCOUNT: ${{ secrets.STRANDS_ORG_RUNNER_ACCOUNT_ID }}
         run: |
-          npx cdk deploy ${{ steps.pick.outputs.stacks }} \
+          npx cdk deploy --all \
             --require-approval never \
             -c connectionArn='${{ secrets.STRANDS_ORG_RUNNER_CONNECTION_ARN }}'

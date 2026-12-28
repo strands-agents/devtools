@@ -21,11 +21,8 @@ Trigger the `aws-github-runner-deploy` workflow with `workflow_dispatch`. It aut
 the `StrandsCIRunnersDeploy` role in the account held by the `STRANDS_ORG_RUNNER_ACCOUNT_ID` repo secret, and reads the
 CodeConnections connection ARN from the `STRANDS_ORG_RUNNER_CONNECTION_ARN` repo secret.
 
-Workflow inputs:
-
-- `stacks` — which stacks to deploy (`all`, `linux-windows`, or `macos`).
-
-The repository allow-list is hard-coded in `bin/app.ts`. Adding a repo is a security-relevant change (any listed repo
+The workflow takes no inputs — it always runs `cdk deploy --all`. The repository allow-list is hard-coded in
+`bin/app.ts`. Adding a repo is a security-relevant change (any listed repo
 can start CodeBuild runs against the deploy account's role), so it's done via PR, not a workflow input. Public repos on
 the list additionally require their Actions settings to gate fork-PR workflow runs behind approval.
 
