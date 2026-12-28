@@ -1,0 +1,113 @@
+name: cdk-ci-runners
+
+# Synthesizes on PRs touching the stack; deploys only on manual dispatch. Path-filtered so the rest of this repo is
+# unaffected.
+on:
+  pull_request:
+    paths:
+      - "cdk-ci-runners/**"
+      - ".github/workflows/cdk-ci-runners.yml"
+  workflow_dispatch:
+    inputs:
+      connection_arn:
+        description: "CodeConnections connection ARN (an existing connection in the target account; CDK never creates one)."
+        required: true
+        type: string
+      repositories:
+        description: "Comma-separated repos in strands-agents whose jobs the runners pick up (e.g. harness-sdk,evals)."
+        required: true
+        type: string
+        default: "harness-sdk"
+      stacks:
+        description: "Which stacks to deploy."
+        required: true
+        type: choice
+        options:
+          - all
+          - linux-windows
+          - macos
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cdk-ci-runners-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: cdk-ci-runners
+
+jobs:
+  synth:
+    name: cdk synth (no AWS)
+    # Runs on PRs; also runs before deploy to catch a synth failure before anyone assumes a role.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Install deps
+        run: npm install
+      # Placeholder context: synth contacts no account, but bin/app.ts requires the inputs to construct stacks.
+      - name: Synth
+        env:
+          AWS_CONFIG_FILE: /dev/null
+          AWS_SHARED_CREDENTIALS_FILE: /dev/null
+          AWS_EC2_METADATA_DISABLED: "true"
+          CDK_DEFAULT_ACCOUNT: "111111111111"
+        run: |
+          npx cdk synth \
+            -c connectionArn=arn:aws:codeconnections:us-east-1:111111111111:connection/00000000-0000-0000-0000-000000000000 \
+            -c repositories=harness-sdk \
+            --quiet
+
+  deploy:
+    name: cdk deploy (${{ inputs.stacks }})
+    if: github.event_name == 'workflow_dispatch'
+    needs: synth
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # OIDC token to assume the deploy role; contents:read already granted at workflow level.
+    permissions:
+      id-token: write
+      contents: read
+    environment: ci-runners-deploy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Install deps
+        run: npm install
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.STRANDS_ORG_RUNNER_ACCOUNT_ID }}:role/StrandsCIRunnersDeploy
+          role-session-name: cdk-ci-runners-${{ github.run_id }}
+          # Session needs any region to start; each stack pins its own.
+          aws-region: us-east-1
+      - name: Resolve stack selector
+        id: pick
+        run: |
+          case "${{ inputs.stacks }}" in
+            all)           echo "stacks=--all" >> "$GITHUB_OUTPUT" ;;
+            linux-windows) echo "stacks=StrandsCodeBuildStack" >> "$GITHUB_OUTPUT" ;;
+            macos)         echo "stacks=StrandsCodeBuildMacosStack" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - name: CDK deploy
+        env:
+          CDK_DEFAULT_ACCOUNT: ${{ secrets.STRANDS_ORG_RUNNER_ACCOUNT_ID }}
+        run: |
+          npx cdk deploy ${{ steps.pick.outputs.stacks }} \
+            --require-approval never \
+            -c connectionArn='${{ inputs.connection_arn }}' \
+            -c repositories='${{ inputs.repositories }}'
