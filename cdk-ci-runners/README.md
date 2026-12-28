@@ -23,8 +23,11 @@ CodeConnections connection ARN from the `STRANDS_ORG_RUNNER_CONNECTION_ARN` repo
 
 Workflow inputs:
 
-- `repositories` — comma-separated repo names in the org whose jobs the runners pick up (e.g. `harness-sdk,evals`).
 - `stacks` — which stacks to deploy (`all`, `linux-windows`, or `macos`).
+
+The repository allow-list is hard-coded in `bin/app.ts`. Adding a repo is a security-relevant change (any listed repo
+can start CodeBuild runs against the deploy account's role), so it's done via PR, not a workflow input. Public repos on
+the list additionally require their Actions settings to gate fork-PR workflow runs behind approval.
 
 ## Deploy locally
 
@@ -33,8 +36,7 @@ cd cdk-ci-runners
 npm install
 export CDK_DEFAULT_ACCOUNT=<account-id>
 npx cdk deploy --all \
-  -c connectionArn=arn:aws:codeconnections:<region>:<account>:connection/<id> \
-  -c repositories=harness-sdk,evals
+  -c connectionArn=arn:aws:codeconnections:<region>:<account>:connection/<id>
 ```
 
 Both stacks resolve the account from `CDK_DEFAULT_ACCOUNT`; each pins its own region.

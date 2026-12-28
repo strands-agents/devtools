@@ -5,11 +5,6 @@ name: aws-github-runner-deploy
 on:
   workflow_dispatch:
     inputs:
-      repositories:
-        description: "Comma-separated repos in strands-agents whose jobs the runners pick up (e.g. harness-sdk,evals)."
-        required: true
-        type: string
-        default: "harness-sdk"
       stacks:
         description: "Which stacks to deploy."
         required: true
@@ -72,5 +67,4 @@ jobs:
         run: |
           npx cdk deploy ${{ steps.pick.outputs.stacks }} \
             --require-approval never \
-            -c connectionArn='${{ secrets.STRANDS_ORG_RUNNER_CONNECTION_ARN }}' \
-            -c repositories='${{ inputs.repositories }}'
+            -c connectionArn='${{ secrets.STRANDS_ORG_RUNNER_CONNECTION_ARN }}'
