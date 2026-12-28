@@ -60,19 +60,13 @@ def test_ops_ignore_unknown_labels_reused_evidence_and_extra_new_entries() -> No
     assert [e.pattern for e in table[1:]] == ["n2", "n3", "n4"]  # at most MAX_NEW_PER_BATCH
 
 
-def test_eviction_takes_stale_one_offs_before_established_entries() -> None:
+def test_eviction_removes_the_least_recently_supported_entries_whatever_their_evidence() -> None:
     table = [entry("old-strong", 8, "2026-12-01T00:00:00+00:00")]
-    table += [entry(f"s{k}", 1, f"2026-12-{10 + k:02d}T00:00:00+00:00") for k in range(af.CAP)]
+    table += [entry(f"e{k}", 1, f"2026-12-{10 + k:02d}T00:00:00+00:00") for k in range(af.CAP)]
     changes = af.Changes()
     af.evict(table, changes)
-    assert len(table) == af.CAP and "old-strong" in {e.id for e in table}
-    assert "s0" not in {e.id for e in table} and changes.removed == {"s0"}
-
-
-def test_eviction_falls_back_to_the_stalest_entry_when_none_is_a_one_off() -> None:
-    table = [entry(f"e{k}", 2, f"2026-12-{10 + k:02d}T00:00:00+00:00") for k in range(af.CAP + 1)]
-    af.evict(table, af.Changes())
-    assert "e0" not in {e.id for e in table}
+    assert len(table) == af.CAP and "old-strong" not in {e.id for e in table}
+    assert changes.removed == {"old-strong"} and changes.evicted == ["pattern old-strong (8 evidence)"]
 
 
 class FakeDynamo:
@@ -145,16 +139,46 @@ def test_interactions_go_to_the_model_in_batches(fakes: dict[str, Any]) -> None:
     assert fakes["db"].transactions == []  # nothing changed, nothing written
 
 
+def _stored(fakes: dict[str, Any], eid: str, evidence: int, last: str) -> None:
+    fakes["db"].items[("harness-sdk", eid)] = {
+        "repo": {"S": "harness-sdk"}, "id": {"S": eid}, "pattern": {"S": eid},
+        "evidence": {"S": json.dumps(entry(eid, evidence, last).evidence)}}
+
+
+def test_a_new_entry_survives_a_full_table_of_established_ones(fakes: dict[str, Any]) -> None:
+    for k in range(af.CAP):
+        _stored(fakes, f"e{k}", 3, f"2026-12-{10 + k:02d}T00:00:00+00:00")
+    fakes["interactions"] = [interaction(1)]
+    fakes["ops"] = [[{"op": "new", "pattern": "fresh", "evidence": ["i1"]}]]
+    record = _run(MemoryRunStore(), FIRE)
+    assert record.summary["created"] == ["fresh"] and record.summary["evicted"] == ["e0 (3 evidence)"]
+    patterns = {item["pattern"]["S"] for item in fakes["db"].items.values()}
+    assert "fresh" in patterns and "e0" not in patterns and len(patterns) == af.CAP
+
+
+def test_eviction_waits_until_every_batch_is_applied(fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(af, "CAP", 1)
+    seen: list[int] = []
+
+    def ask(region: str, table: list[af.Entry], batch: list[af.Interaction]) -> list[dict[str, Any]]:
+        seen.append(len(table))
+        return [{"op": "new", "pattern": f"p{len(seen)}", "evidence": ["i1"]}]
+
+    monkeypatch.setattr(af, "ask_model", ask)
+    fakes["interactions"] = [interaction(n) for n in range(1, af.BATCH + 2)]
+    record = _run(MemoryRunStore(), FIRE)
+    assert seen == [0, 1]  # the second batch still sees the first batch's entry
+    assert record.summary["entries"] == 1 and len(record.summary["evicted"]) == 1
+
+
 def test_only_stored_entries_are_deleted(fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(af, "CAP", 1)
-    fakes["db"].items[("harness-sdk", "kept")] = {
-        "repo": {"S": "harness-sdk"}, "id": {"S": "kept"}, "pattern": {"S": "kept"},
-        "evidence": {"S": json.dumps(entry("kept", 3).evidence)}}
-    fakes["interactions"] = [interaction(1)]
-    fakes["ops"] = [[{"op": "new", "pattern": "one-off", "evidence": ["i1"]}]]
+    _stored(fakes, "kept", 3, "2027-01-01T00:00:00+00:00")  # fresher than anything this run adds
+    fakes["interactions"] = [interaction(1), interaction(2)]
+    fakes["ops"] = [[{"op": "new", "pattern": "a", "evidence": ["i1"]}, {"op": "new", "pattern": "b", "evidence": ["i2"]}]]
     record = _run(MemoryRunStore(), FIRE)
-    assert record.summary["evicted"] == ["one-off (1 evidence)"]
-    assert fakes["db"].transactions == []  # the one-off was never stored; nothing to delete
+    assert len(record.summary["evicted"]) == 2
+    assert fakes["db"].transactions == []  # the evicted entries were never stored; nothing to delete
     assert list(fakes["db"].items) == [("harness-sdk", "kept")]
 
 

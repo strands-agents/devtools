@@ -3,9 +3,8 @@
 Each run reads the window's human interactions on the agent's pull requests (commits people pushed
 on its branches, and their reviews and comments), and asks a model which of them correct the
 agent's work and which table entry each one supports. The model answers with operations (attach,
-new, merge) that this module applies; entries it doesn't touch stay as they are. Over the cap, the
-least recently supported entry with a single piece of evidence is evicted first, then the least
-recently supported of any.
+new, merge) that this module applies; entries it doesn't touch stay as they are. Once the whole
+window is applied, entries over the cap are evicted, least recently supported first.
 
 The table only links evidence to a pattern. Working out a cause and a fix is left to whoever reads it.
 """
@@ -288,10 +287,10 @@ def apply_ops(table: list[Entry], batch: list[Interaction], ops: list[dict[str, 
 
 
 def evict(table: list[Entry], changes: Changes) -> None:
-    """Cut ``table`` to :data:`CAP`: the stalest one-off entries go first, then the stalest of any."""
+    """Cut ``table`` to :data:`CAP`, removing the entries whose newest evidence is oldest. A new
+    entry carries the newest evidence, so it survives; an entry leaves once others are fresher."""
     while len(table) > CAP:
-        singles = [e for e in table if len(e.evidence) == 1]
-        stale = min(singles or table, key=lambda e: e.last_seen)
+        stale = min(table, key=lambda e: e.last_seen)
         table.remove(stale)
         changes.evicted.append(f"{stale.pattern} ({len(stale.evidence)} evidence)")
         changes.dirty.discard(stale.id)
@@ -362,7 +361,7 @@ def authoring_feedback(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     for start in range(0, len(interactions), BATCH):
         batch = interactions[start:start + BATCH]
         apply_ops(table, batch, ask_model(ctx.env("AWS_REGION"), table, batch), changes)
-        evict(table, changes)
+    evict(table, changes)
     # Entries created and evicted within this run were never stored, so only stored ones are deleted.
     store.save(params.repo_config, [e for e in table if e.id in changes.dirty], changes.removed & stored)
     ctx.logger.info("%d interaction(s): %d attached, %d new, %d merged, %d evicted; %d entries",
