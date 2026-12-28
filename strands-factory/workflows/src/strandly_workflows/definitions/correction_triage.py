@@ -39,7 +39,7 @@ AGENT_LOGIN = "strandly-the-agent"
 #: Logins whose activity is never a human's. "strandly" is an old login on some of the agent's commits.
 NOT_HUMAN = {AGENT_LOGIN, "strandly", "github-actions"}
 
-CAP = 20
+CAP = 25
 BATCH = 15
 MAX_NEW_PER_BATCH = 3
 TEXT_LIMIT = 2500
