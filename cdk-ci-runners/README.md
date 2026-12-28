@@ -17,13 +17,12 @@ cannot start runners.
 
 ## Deploy via GitHub Actions (preferred)
 
-Trigger the `aws-github-runner-deploy` workflow with `workflow_dispatch`. It authenticates to AWS via OIDC by assuming the
-`StrandsCIRunnersDeploy` role in the account held by the `STRANDS_ORG_RUNNER_ACCOUNT_ID` repo secret.
+Trigger the `aws-github-runner-deploy` workflow with `workflow_dispatch`. It authenticates to AWS via OIDC by assuming
+the `StrandsCIRunnersDeploy` role in the account held by the `STRANDS_ORG_RUNNER_ACCOUNT_ID` repo secret, and reads the
+CodeConnections connection ARN from the `STRANDS_ORG_RUNNER_CONNECTION_ARN` repo secret.
 
 Workflow inputs:
 
-- `connection_arn` — ARN of an existing CodeConnections GitHub app connection in the target account. An org owner must
-  create this out of band (CDK never creates one).
 - `repositories` — comma-separated repo names in the org whose jobs the runners pick up (e.g. `harness-sdk,evals`).
 - `stacks` — which stacks to deploy (`all`, `linux-windows`, or `macos`).
 
@@ -48,6 +47,9 @@ Both stacks resolve the account from `CDK_DEFAULT_ACCOUNT`; each pins its own re
    - Trust policy allowing GitHub OIDC from `strands-agents/devtools` (`token.actions.githubusercontent.com`).
    - Permissions for `cdk deploy`: CloudFormation, S3 (CDK assets), IAM, CodeBuild, Logs, and read access to the
      CodeConnections connection.
+4. Repo secrets on `strands-agents/devtools`:
+   - `STRANDS_ORG_RUNNER_ACCOUNT_ID` — the target AWS account ID.
+   - `STRANDS_ORG_RUNNER_CONNECTION_ARN` — the CodeConnections ARN from step 1.
 
 ## Workflow `runs-on` label
 
