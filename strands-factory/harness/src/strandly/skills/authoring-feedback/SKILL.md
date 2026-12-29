@@ -11,7 +11,7 @@ allowed-tools: authoring_feedback use_github shell read write edit
 
 # Authoring feedback
 
-The table holds the problems people keep correcting in your PRs, at most 25 of them, each a
+The table holds the problems people keep correcting in your PRs, at most 25 after each daily run, each a
 pattern plus links to the interactions that show it. Your job on a batch is to decide which
 interactions correct your work and which pattern each supports. You don't fix the patterns, post
 on the interactions, or reply to anyone; the one thing you may change is this skill (step 5).

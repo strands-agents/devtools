@@ -30,7 +30,7 @@ def interaction(n: int, at: datetime = FIRE - timedelta(hours=1)) -> af.Interact
 def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A run where Strandly applies the next queued ops to the batch its prompt names."""
     state: dict[str, Any] = {"db": FakeDynamo(), "interactions": [], "ops": [], "windows": [],
-                             "launches": []}
+                             "launches": [], "last": {}}
     table = af.table_ops.FindingsTable(state["db"], "findings")
 
     def fetch(repo: str, token: str, window: RunWindow) -> list[af.Interaction]:
@@ -40,6 +40,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     def run_strandly(ctx: Any, session_id: str, prompt: str) -> str:
         batch = prompt.split("`")[1]
+        state["last"][batch] = state["db"].items[("harness-sdk", "batch#" + batch)]["last"]["BOOL"]
         state["launches"].append((session_id, batch, len(table.get_batch("harness-sdk", batch))))
         ops = state["ops"].pop(0)
         if ops is None:  # the run ends without applying
@@ -90,6 +91,7 @@ def test_each_batch_gets_its_own_strandly_run(fakes: dict[str, Any]) -> None:
     names = [f"{record.run_id}-1", f"{record.run_id}-2"]
     assert fakes["launches"] == [(f"authoring-feedback-{names[0]}", names[0], af.BATCH),
                                  (f"authoring-feedback-{names[1]}", names[1], 1)]
+    assert [fakes["last"][n] for n in names] == [False, True]  # only the last batch evicts
     assert fakes["db"].items == {}
 
 

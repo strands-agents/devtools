@@ -183,32 +183,41 @@ class FindingsTable:
     def batches(self, repo: str) -> list[str]:
         return [r["id"]["S"][len(BATCH_PREFIX):] for r in self._rows(repo) if r["id"]["S"].startswith(BATCH_PREFIX)]
 
-    def put_batch(self, repo: str, name: str, interactions: list[Interaction]) -> None:
+    def put_batch(self, repo: str, name: str, interactions: list[Interaction], *, last: bool = True) -> None:
+        """Store a batch. ``last`` marks a run's final batch: applying it evicts over the cap."""
         self.client.put_item(TableName=self.name, Item={
-            "repo": {"S": repo}, "id": {"S": BATCH_PREFIX + name},
+            "repo": {"S": repo}, "id": {"S": BATCH_PREFIX + name}, "last": {"BOOL": last},
             "interactions": {"S": json.dumps([i.to_json() for i in interactions])}})
 
-    def get_batch(self, repo: str, name: str) -> list[Interaction] | None:
-        item = self.client.get_item(TableName=self.name, Key={"repo": {"S": repo}, "id": {"S": BATCH_PREFIX + name}},
+    def _batch_item(self, repo: str, name: str) -> dict[str, Any] | None:
+        return self.client.get_item(TableName=self.name, Key={"repo": {"S": repo}, "id": {"S": BATCH_PREFIX + name}},
                                     ConsistentRead=True).get("Item")
+
+    def get_batch(self, repo: str, name: str) -> list[Interaction] | None:
+        item = self._batch_item(repo, name)
         return [Interaction.from_json(d) for d in json.loads(item["interactions"]["S"])] if item else None
 
     def delete_batch(self, repo: str, name: str) -> None:
         self.client.delete_item(TableName=self.name, Key={"repo": {"S": repo}, "id": {"S": BATCH_PREFIX + name}})
 
     def apply(self, repo: str, batch: str, ops: list[dict[str, Any]]) -> tuple[Changes, list[str], int]:
-        """Apply ``ops`` to the stored ``batch``, evict over the cap, and in one transaction write the
-        changed entries, delete the removed ones and delete the batch. Returns the changes, what was
-        ignored, and the entry count. Raises ``LookupError`` if the batch is not stored (unknown, or
-        already applied)."""
-        interactions = self.get_batch(repo, batch)
-        if interactions is None:
+        """Apply ``ops`` to the stored ``batch``, evict over the cap if it is the run's last batch, and
+        in one transaction write the changed entries, delete the removed ones and delete the batch.
+        Returns the changes, what was ignored, and the entry count. Raises ``LookupError`` if the batch
+        is not stored (unknown, or already applied).
+
+        Evicting only after the last batch lets an entry refreshed later in the window survive, at
+        the cost of the table going over the cap during a run."""
+        item = self._batch_item(repo, batch)
+        if item is None:
             raise LookupError(f"no pending batch {batch!r} for {repo!r} (unknown, or already applied)")
+        interactions = [Interaction.from_json(d) for d in json.loads(item["interactions"]["S"])]
         table = self.load(repo)
         stored = {e.id for e in table}
         changes = Changes()
         ignored = apply_ops(table, interactions, ops, changes)
-        evict(table, changes)
+        if item.get("last", {}).get("BOOL", True):
+            evict(table, changes)
         items: list[dict[str, Any]] = [
             {"Put": {"TableName": self.name, "Item": {
                 "repo": {"S": repo}, "id": {"S": e.id}, "pattern": {"S": e.pattern},
@@ -219,8 +228,9 @@ class FindingsTable:
         # Entries created and evicted in this batch were never stored, so only stored ones are deleted.
         items += [{"Delete": {"TableName": self.name, "Key": {"repo": {"S": repo}, "id": {"S": eid}}}}
                   for eid in sorted(changes.removed & stored)]
-        # The batch goes in the same transaction (at most 100 actions; the cap keeps this far below):
-        # a batch is applied exactly once.
+        # The batch goes in the same transaction, so a batch is applied exactly once. A transaction
+        # holds at most 100 actions; at 3 new entries per batch, the last batch's eviction stays
+        # under that for runs of up to about 25 batches (a daily window is a few).
         items.append({"Delete": {"TableName": self.name, "Key": {"repo": {"S": repo}, "id": {"S": BATCH_PREFIX + batch}},
                                  "ConditionExpression": "attribute_exists(id)"}})
         self.client.transact_write_items(TransactItems=items)

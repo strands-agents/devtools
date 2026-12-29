@@ -189,7 +189,8 @@ def authoring_feedback(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     try:
         for n, start in enumerate(range(0, len(interactions), BATCH), 1):
             name = f"{ctx.run_id}-{n}"
-            store.put_batch(repo, name, interactions[start:start + BATCH])
+            last = start + BATCH >= len(interactions)
+            store.put_batch(repo, name, interactions[start:start + BATCH], last=last)
             names.append(name)
             status = run_strandly(ctx, f"authoring-feedback-{name}", task(repo, name))
             if store.get_batch(repo, name) is not None:

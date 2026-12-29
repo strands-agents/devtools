@@ -114,8 +114,8 @@ def test_entries_created_and_evicted_in_one_batch_are_never_written(monkeypatch:
 def test_a_batch_deleted_under_apply_fails_the_transaction() -> None:
     store = _store()
     store.put_batch("harness-sdk", "b", [interaction(1)])
-    real = store.get_batch
-    store.get_batch = lambda repo, name: (real(repo, name), store.delete_batch(repo, name))[0]  # type: ignore[method-assign]
+    real = store._batch_item
+    store._batch_item = lambda repo, name: (real(repo, name), store.delete_batch(repo, name))[0]  # type: ignore[method-assign]
     with pytest.raises(TransactionCanceled):
         store.apply("harness-sdk", "b", [{"op": "new", "pattern": "x", "evidence": ["i1"]}])
     assert store.load("harness-sdk") == []
@@ -126,3 +126,18 @@ def test_evidence_already_in_the_table_is_not_attached_again() -> None:
     table[0].evidence[0]["url"] = "https://x/1"  # applied by an earlier run over the same window
     ignored = af.apply_ops(table, [interaction(1)], [{"op": "attach", "entry": "a", "evidence": ["i1"]}], af.Changes())
     assert len(table[0].evidence) == 1 and len(ignored) == 1
+
+
+def test_a_full_table_evicts_once_after_the_runs_last_batch() -> None:
+    store = _store()
+    for k in range(af.CAP):
+        _stored(store, f"e{k}", 3, f"2026-12-{10 + k:02d}T00:00:00+00:00")
+    # Batch 1 brings a new pattern; batch 2 refreshes e0, the stalest entry.
+    store.put_batch("harness-sdk", "b1", [interaction(1)], last=False)
+    store.put_batch("harness-sdk", "b2", [interaction(2)])
+    first, _, count = store.apply("harness-sdk", "b1", [{"op": "new", "pattern": "fresh", "evidence": ["i1"]}])
+    assert first.evicted == [] and count == af.CAP + 1
+    stale = next(e for e in store.load("harness-sdk") if e.pattern == "e0")
+    last, _, count = store.apply("harness-sdk", "b2", [{"op": "attach", "entry": stale.id, "evidence": ["i1"]}])
+    assert count == af.CAP and last.evicted == ["e1 (3 evidence)"]
+    assert {"e0", "fresh"} <= {e.pattern for e in store.load("harness-sdk")}
