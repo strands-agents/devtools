@@ -82,6 +82,7 @@ SUBAGENT_SCOPABLE_TOOLS = frozenset(
         "pr_picture_material",
         "publish_pr_artifact",
         "computer",
+        "publish_visual_evidence",
     }
 )
 # Names a scope may legally CONTAIN but that the harness does not gate: they come from plugins /

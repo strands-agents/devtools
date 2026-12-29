@@ -23,6 +23,7 @@ You ask in plain language. The agent picks a packaged skill when one fits the re
 | `release-notes` | Draft release notes with a validated example per feature |
 | `brief` | Summarize recent activity across your repositories |
 | `pr-picture` | Draw a pull request as one page in its Artifacts tab, in the background |
+| `visual-verify` | Run the base and the head of a web app in the sandbox and show their screenshots side by side in the PR's Artifacts tab |
 | `diagrams`, `e2e-test`, `test-simplify`, `github` | Draw diagrams, run end-to-end tests, simplify a test suite, and use GitHub |
 
 The agent searches the web with `web_search` (Amazon Bedrock AgentCore Web Search on Bedrock models, the provider's own search on OpenAI, Anthropic, and Gemini models) and reads pages with `web_fetch`. Search results carry no publication date, so name the period you mean ("this week", "November 2026") when recency matters.
@@ -34,6 +35,18 @@ Skills live in `harness/src/strandly/skills/`. The set is curated in code; an op
 `pr-picture` starts an artist subagent and does not wait for it. The artist reads the pull request, draws one HTML page of what it changes, and publishes it as the `PR Picture` [pull request artifact](https://blog.github.com/changelog/2026-12-15-pull-request-artifacts-public-preview/) of the head commit. An artist that finds that artifact already on the head commit stops without drawing. You hear back only when it fails.
 
 A repository can add its own picture rules in `.agents/skills/pr-picture/SKILL.md`, for example a second page for API changes. The artist reads that file from the PR's base branch, so a PR cannot change the rules that draw it. Pull request artifacts are in public preview: to see the tab, turn on the preview under Feature preview in your GitHub settings.
+
+### Visual verify
+
+`visual-verify` starts a demonstrator subagent for a pull request that changes a user-facing web app. The demonstrator checks out the base and the head into separate directories, starts each build on `127.0.0.1` the way the repository's `AGENTS.md` or README (and a `## Demo` section in the PR or the docs, when there is one) says, drives the base in a headless browser with the `computer` tool, replays the same actions on the head, and publishes the `Visual Verify` artifact of the head commit with `publish_visual_evidence`. The page shows the base and head screenshot of each step side by side with the agent's notes, and marks the steps that differ. The screenshots are embedded in the page, so it loads nothing, and the page goes through the same cleaning as a PR picture. You hear back with the link, or with the reason it failed.
+
+Limits:
+
+- It needs a web app that the agent can install and start inside the sandbox with no secrets or outside services. A PR with no runnable web UI, and a repository the deployment does not manage, are skipped.
+- A step is marked as differing when its two screenshots are not identical, so a clock, an animation or random data marks a step too. There is no perceptual comparison.
+- The page keeps under 2 MB. The `computer` tool saves a JPEG copy of every screenshot for the page; when the images still do not fit, the page keeps the steps that differ and the steps with a note first, then the others in order, and names the steps it left out.
+- Artifacts cannot play video. The recording stays in the sandbox as `/mnt/workspace/.visual/<run>/video.webm` and goes away with it.
+- The page carries the same notice as a PR picture, that an AI drew it from the pull request text.
 
 ### How code reviews test behavior
 

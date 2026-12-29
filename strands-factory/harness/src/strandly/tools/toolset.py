@@ -5,8 +5,8 @@ The harness provides ``shell``, ``read``, ``write``, ``edit``, ``web_fetch``,
 ``subagent`` (depth 0 only), ``use_github`` (a GitHub token), ``use_slack`` (a Slack token and a
 Slack-triggered run, or the enabled home channel), ``schedule``, ``notify_team`` and ``set_session_title`` (depth 0, unscoped, when their backends are
 configured), ``sessions`` (any depth with a run ledger; send/cancel at depth 0, unscoped, with the
-schedules service), ``computer`` (a headless browser in the sandbox; subagents only), and the MCP tool
-providers. ``allowed_tools`` narrows the set for a scoped subagent
+schedules service), ``computer`` (a headless browser in the sandbox; subagents only), ``publish_visual_evidence`` (subagents,
+with a GitHub token), and the MCP tool providers. ``allowed_tools`` narrows the set for a scoped subagent
 (``constants.SUBAGENT_SCOPABLE_TOOLS``); the read-only lookups (MCP, ``web_search``) stay available.
 """
 
@@ -71,6 +71,11 @@ def build_tools(
         from strandly.tools.pr_picture import make_pr_picture_tools
 
         tools.extend(tool for tool in make_pr_picture_tools(config.github) if allowed(tool.tool_name))
+
+        if allowed("publish_visual_evidence"):
+            from strandly.tools.visual_evidence import make_visual_evidence_tool
+
+            tools.append(make_visual_evidence_tool(config.github, sandbox))
 
     if spawn_depth > 0 and allowed("computer"):
         from strandly.tools.computer import make_computer_tool
