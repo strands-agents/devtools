@@ -93,6 +93,10 @@ def sandbox_assume_roles() -> tuple[str, ...]:
     return tuple(item for item in (ctx_list("sandbox_assume_roles") or ()) if item != "none")
 
 
+def sandbox_invoke_endpoints() -> tuple[str, ...]:
+    return tuple(item for item in (ctx_list("sandbox_invoke_endpoints") or ()) if item != "none")
+
+
 def runtime_invokers() -> tuple[str, ...]:
     return tuple(item for item in (ctx_list("runtime_invokers") or ()) if item != "none")
 
@@ -303,6 +307,8 @@ SandboxStack(
     ),
     # Exact cross-account role grants, selected explicitly by the deployment profile.
     assumable_role_arns=sandbox_assume_roles(),
+    # Exact SageMaker endpoint ARNs the sandbox may invoke (e.g. the shared Strands Decider endpoint).
+    invokable_endpoint_arns=sandbox_invoke_endpoints(),
     # Explicit JSON context overrides the deployment env, including {} to disable. Public IDs only;
     # provider setup and AWS outbound federation enablement are one-time manual prerequisites.
     provider_federation=load_provider_federation(

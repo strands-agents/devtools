@@ -129,6 +129,7 @@ class SandboxStack(Stack):
         bedrock_test_grants: bool = True,
         sagemaker_test_grants: bool = False,
         assumable_role_arns: tuple[str, ...] = (),
+        invokable_endpoint_arns: tuple[str, ...] = (),
         provider_federation: dict[str, dict[str, str]] | None = None,
         workspace_gib: int = WORKSPACE_GIB,
         **kwargs: object,
@@ -149,6 +150,8 @@ class SandboxStack(Stack):
                 GPU endpoints bill hourly.
             assumable_role_arns: Cross-account roles the sandbox may ``sts:AssumeRole`` into
                 (see :meth:`_add_assume_role_grants`). Empty by default; exact role ARNs are operator-selected.
+            invokable_endpoint_arns: Existing SageMaker endpoints the sandbox may invoke, and nothing
+                else on them (see :meth:`_add_endpoint_invoke_grants`). Empty by default.
             provider_federation: Public Anthropic/OpenAI/Google federation identifiers. Disabled by
                 default (equivalent to an empty dict); Anthropic/OpenAI get only audience/TTL-scoped
                 STS identity-token issuance, Google gets no grant. Account enablement and provider
@@ -278,6 +281,7 @@ class SandboxStack(Stack):
             self._retain_on_replace(runtime)
         self.ttl_group, self.ttl_role = self._session_ttl(naming, capacity_provider)
         self._add_assume_role_grants(role, assumable_role_arns)
+        self._add_endpoint_invoke_grants(role, invokable_endpoint_arns)
         if federation.keys() & PROVIDER_AUDIENCES.keys():
             self._add_provider_federation_grant(role, federation)
         if bedrock_test_grants:
@@ -391,6 +395,25 @@ class SandboxStack(Stack):
                 sid="AssumeExternalRoles",
                 actions=["sts:AssumeRole"],
                 resources=list(role_arns),
+            )
+        )
+
+    def _add_endpoint_invoke_grants(self, role: iam.Role, endpoint_arns: tuple[str, ...]) -> None:
+        """``sagemaker:InvokeEndpoint`` on an explicit list of existing endpoints — nothing else.
+
+        For experiments against a shared model endpoint (such as the Strands Decider endpoint the
+        workflows use) without the endpoint lifecycle grants: no describe, create, update or delete.
+        """
+        if not endpoint_arns:
+            return
+        for arn in endpoint_arns:
+            if "*" in arn or not arn.startswith("arn:aws:sagemaker:") or ":endpoint/" not in arn:
+                raise ValueError(f"invokable_endpoint_arns must be exact SageMaker endpoint ARNs, got {arn!r}")
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="InvokeSharedEndpoints",
+                actions=["sagemaker:InvokeEndpoint"],
+                resources=list(endpoint_arns),
             )
         )
 
