@@ -341,6 +341,11 @@ class Naming:
         """The role workflow schedules run as: invoke the workflows runtime, nothing else."""
         return f"{self.hyphen}-workflows-scheduler"
 
+    def sync_role(self, source_env: str) -> str:
+        """The role ``source_env``'s workflows assume to copy its state into this deployment
+        (``SyncTargetStack``), e.g. ``strandly-beta-prod-sync``."""
+        return f"{self.hyphen}-{source_env}-sync"
+
     @property
     def workflows_dlq(self) -> str:
         """Where a workflow schedule sends a fire it could not deliver."""

@@ -22,12 +22,19 @@ class WorkflowSchedule:
     expression: str = "cron(0 6 * * ? *)"
 
 
-#: Daily at 06:00 UTC. pr-review-refresh is windowed, so each run covers [last success, 06:00).
+#: pr-review-refresh, daily at 06:00 UTC, is windowed, so each run covers [last success, 06:00).
+#: memory-sync, weekly on Monday at 09:00 UTC, copies this deployment's memories to another; only a
+#: stack configured with a target creates its schedule.
 SCHEDULES: tuple[WorkflowSchedule, ...] = (
     WorkflowSchedule(
         workflow="pr-review-refresh",
         params={"repo_config": "harness-sdk"},
         key="harness-sdk",
         expression="cron(0 6 * * ? *)",
+    ),
+    WorkflowSchedule(
+        workflow="memory-sync",
+        params={"apply": True},
+        expression="cron(0 9 ? * MON *)",
     ),
 )

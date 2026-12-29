@@ -103,7 +103,7 @@ def test_run_table_is_kept_forever(template: Template) -> None:
 
 def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Template) -> None:
     schedules = template.find_resources("AWS::Scheduler::Schedule")
-    assert len(schedules) == len(SCHEDULES)
+    assert len(schedules) == len([e for e in SCHEDULES if e.workflow != "memory-sync"])
     (sched,) = schedules.values()
     props = sched["Properties"]
     assert props["Name"] == "pr-review-refresh-harness-sdk" and props["State"] == "ENABLED"
@@ -148,6 +148,47 @@ def test_schedules_can_be_created_disabled(tmp_path: Path) -> None:
                                    schedules=[WorkflowSchedule("pr-review-refresh", {"repo_config": "harness-sdk"}, "harness-sdk")]))
     (sched,) = t.find_resources("AWS::Scheduler::Schedule").values()
     assert sched["Properties"]["State"] == "DISABLED"
+
+
+def test_a_memory_sync_target_adds_its_schedule_and_grants(tmp_path: Path) -> None:
+    t = Template.from_stack(_stack(tmp_path, sync_target_account="222222222222", sync_target_env="beta"))
+    names = {s["Properties"]["Name"] for s in t.find_resources("AWS::Scheduler::Schedule").values()}
+    assert names == {"pr-review-refresh-harness-sdk", "memory-sync-default"}
+    sync = next(s for s in t.find_resources("AWS::Scheduler::Schedule").values() if s["Properties"]["Name"] == "memory-sync-default")
+    assert sync["Properties"]["ScheduleExpression"] == "cron(0 9 ? * MON *)"
+    sts = _statements(t, "ExecRole")
+    assert _flat(sts["SyncAssumeTargetRole"]["Resource"]).endswith(":iam::222222222222:role/example-agent-beta-prod-sync")
+    read = sts["MemorySyncReadSource"]
+    assert read["Action"] == ["bedrock-agentcore:GetMemory", "bedrock-agentcore:ListMemoryRecords"]
+    assert [r.rsplit(":", 1)[-1] for r in read["Resource"]] == [
+        "memory/example_agent_prod_memory-*", "memory/example_agent_prod_review_memory-*"]
+    (runtime,) = t.find_resources("AWS::BedrockAgentCore::Runtime").values()
+    env = runtime["Properties"]["EnvironmentVariables"]
+    assert env["STRANDLY_MEMORY_SYNC_PAIRS"] == (
+        "example_agent_prod_memory=example_agent_beta_memory,"
+        "example_agent_prod_review_memory=example_agent_beta_review_memory")
+
+
+def test_memory_sync_needs_both_target_inputs(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="sync_target_env"):
+        _stack(tmp_path, sync_target_account="222222222222")
+
+
+def test_the_sync_role_trusts_only_the_source_workflows_role() -> None:
+    from stacks.sync_target_stack import SyncTargetStack
+
+    beta = Naming(name="example-agent", env="beta")
+    t = Template.from_stack(SyncTargetStack(
+        cdk.App(), "Writer", naming=beta, source_account="111111111111", source_env="prod",
+        env=cdk.Environment(account="222222222222", region="us-west-2")))
+    (role,) = t.find_resources("AWS::IAM::Role").values()
+    assert role["Properties"]["RoleName"] == "example-agent-beta-prod-sync"
+    (trust,) = role["Properties"]["AssumeRolePolicyDocument"]["Statement"]
+    assert _flat(trust["Principal"]["AWS"]).endswith(":iam::111111111111:role/example-agent-prod-workflows-runtime")
+    sts = _statements(t, "SyncRole")
+    assert [r.rsplit(":", 1)[-1] for r in sts["MemorySyncMirror"]["Resource"]] == [
+        "memory/example_agent_beta_memory-*", "memory/example_agent_beta_review_memory-*"]
+    assert "UpdateMemoryRecords" not in json.dumps(sts) and "CreateEvent" not in json.dumps(sts)
 
 
 @pytest.mark.parametrize("missing", ["secret_arn", "pr_review_memory_id", "pr_review_decider_endpoint"])

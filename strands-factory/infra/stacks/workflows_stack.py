@@ -10,7 +10,8 @@ in the DLQ.
 The execution role is the union of what the shipped workflows need, each grant scoped to one
 resource. pr-review-refresh: invoke the existing Strands Decider endpoint, write events to (and
 list records of) the PR review memory, read the config secret's GitHub token, scan the people
-directory for senior reviewers. Alarms have no actions (no paging or ticketing).
+directory for senior reviewers. memory-sync (with a target): read this deployment's two memories
+and assume the target's sync role. Alarms have no actions (no paging or ticketing).
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ from .common import (
     AGENT_PLATFORM_VERSION,
     Naming,
     dynamodb_table_arn,
+    memory_arn,
+    pr_review_memory_arn,
 )
 from .workflow_schedules import SCHEDULES, WorkflowSchedule
 
@@ -94,6 +97,8 @@ class WorkflowsStack(Stack):
         pr_review_decider_region: str | None = None,
         schedules: Sequence[WorkflowSchedule] = SCHEDULES,
         schedules_enabled: bool = True,
+        sync_target_account: str | None = None,
+        sync_target_env: str | None = None,
         **kwargs: object,
     ) -> None:
         """Create the workflows runtime, run table, schedules, DLQ and alarms.
@@ -108,6 +113,9 @@ class WorkflowsStack(Stack):
                 SageMaker endpoint (default region: this stack's).
             schedules: The schedules to create (default :data:`workflow_schedules.SCHEDULES`).
             schedules_enabled: ``False`` creates every schedule DISABLED.
+            sync_target_account / sync_target_env: The deployment memory-sync copies this one's
+                memories to, through its ``SyncTargetStack`` role. Unset: no memory-sync schedule
+                or grants.
 
         Raises:
             ValueError: If a required input is empty.
@@ -120,6 +128,11 @@ class WorkflowsStack(Stack):
         ):
             if not value:
                 raise ValueError(f"WorkflowsStack needs {label} (pass -c {label}=…)")
+        if bool(sync_target_account) != bool(sync_target_env):
+            raise ValueError("memory-sync needs both sync_target_account and sync_target_env")
+        sync_target = Naming(name=naming.name, env=sync_target_env) if sync_target_env else None
+        if sync_target is None:
+            schedules = [entry for entry in schedules if entry.workflow != "memory-sync"]
         region, account, partition = self.region, self.account, self.partition
         decider_region = pr_review_decider_region or region
         metrics_namespace = f"{naming.metrics_namespace}/Workflows"
@@ -157,6 +170,15 @@ class WorkflowsStack(Stack):
             role, naming=naming, secret_arn=secret_arn, memory_id=pr_review_memory_id,
             decider_endpoint=pr_review_decider_endpoint, decider_region=decider_region,
         )
+        sync_env: dict[str, str] = {}
+        if sync_target is not None:
+            sync_role = f"arn:{partition}:iam::{sync_target_account}:role/{sync_target.sync_role(naming.env)}"
+            self._grant_memory_sync(role, naming=naming, sync_role=sync_role)
+            sync_env = {
+                "STRANDLY_SYNC_ROLE_ARN": sync_role,
+                "STRANDLY_MEMORY_SYNC_PAIRS": f"{naming.memory}={sync_target.memory},"
+                f"{naming.pr_review_memory}={sync_target.pr_review_memory}",
+            }
 
         runtime = agentcore.Runtime(
             self,
@@ -188,6 +210,7 @@ class WorkflowsStack(Stack):
                 "STRANDLY_PR_REVIEW_MEMORY_ID": pr_review_memory_id,
                 "STRANDLY_PR_REVIEW_DECIDER_ENDPOINT": pr_review_decider_endpoint,
                 "STRANDLY_PR_REVIEW_DECIDER_REGION": decider_region,
+                **sync_env,
             },
         )
 
@@ -330,4 +353,23 @@ class WorkflowsStack(Stack):
                 actions=["dynamodb:Scan"],  # team = enabled rows with a GitHub login; seniors = rows flagged senior_plus
                 resources=[dynamodb_table_arn(naming.people_table, region=region, account=account)],
             )
+        )
+
+    def _grant_memory_sync(self, role: iam.Role, *, naming: Naming, sync_role: str) -> None:
+        """Read this deployment's memories; write the target's through its sync role."""
+        role.add_to_policy(
+            iam.PolicyStatement(sid="MemorySyncFindMemories", actions=["bedrock-agentcore:ListMemories"], resources=["*"])
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="MemorySyncReadSource",
+                actions=["bedrock-agentcore:GetMemory", "bedrock-agentcore:ListMemoryRecords"],
+                resources=[
+                    memory_arn(self.region, self.account, naming),
+                    pr_review_memory_arn(self.region, self.account, naming),
+                ],
+            )
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(sid="SyncAssumeTargetRole", actions=["sts:AssumeRole"], resources=[sync_role])
         )
