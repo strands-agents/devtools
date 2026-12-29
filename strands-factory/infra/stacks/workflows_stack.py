@@ -11,14 +11,18 @@ The execution role is the union of what the shipped workflows need, each grant s
 resource. pr-review-refresh: invoke the existing Strands Decider endpoint, write events to (and
 list records of) the PR review memory, read the config secret's GitHub token, scan the people
 directory for senior reviewers. Alarms have no actions (no paging or ticketing).
+
+A workflow defined outside ``strandly_workflows`` runs here too: :meth:`WorkflowsStack.add_workflow`
+gives it a schedule, a failure alarm, grants on the shared role and runtime environment, and names
+its module in ``STRANDLY_WORKFLOW_MODULES``; ``build_workflows_bundle.py --extra-source`` ships it.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
-from aws_cdk import CfnOutput, Duration, RemovalPolicy, Stack
+from aws_cdk import CfnOutput, CfnResource, Duration, RemovalPolicy, Stack
 from aws_cdk import aws_bedrockagentcore as agentcore
 from aws_cdk import aws_cloudwatch as cloudwatch
 from aws_cdk import aws_dynamodb as dynamodb
@@ -37,6 +41,8 @@ from .common import (
 from .workflow_schedules import SCHEDULES, WorkflowSchedule
 
 WORKFLOWS_ENTRYPOINT = ("main.py",)
+#: Mirrors ``strandly_workflows.registry.EXTRA_MODULES_ENV``.
+EXTRA_MODULES_ENV = "STRANDLY_WORKFLOW_MODULES"
 #: Scheduler's universal target for InvokeAgentRuntime.
 INVOKE_RUNTIME_TARGET = "arn:aws:scheduler:::aws-sdk:bedrockagentcore:invokeAgentRuntime"
 #: Scheduler fills these in per fire.
@@ -158,6 +164,17 @@ class WorkflowsStack(Stack):
             decider_endpoint=pr_review_decider_endpoint, decider_region=decider_region,
         )
 
+        environment = {
+            "AWS_REGION": region,
+            "STRANDLY_WORKFLOWS_RUNS_TABLE": runs.table_name,
+            "STRANDLY_WORKFLOWS_METRICS_NAMESPACE": metrics_namespace,
+            # pr-review-refresh
+            "STRANDLY_SECRETS_ARN": secret_arn,
+            "STRANDLY_PEOPLE_TABLE": naming.people_table,
+            "STRANDLY_PR_REVIEW_MEMORY_ID": pr_review_memory_id,
+            "STRANDLY_PR_REVIEW_DECIDER_ENDPOINT": pr_review_decider_endpoint,
+            "STRANDLY_PR_REVIEW_DECIDER_REGION": decider_region,
+        }
         runtime = agentcore.Runtime(
             self,
             "Runtime",
@@ -178,17 +195,7 @@ class WorkflowsStack(Stack):
                 max_lifetime=Duration.seconds(AGENT_MAX_LIFETIME_SECONDS),
             ),
             protocol_configuration=agentcore.ProtocolType.HTTP,
-            environment_variables={
-                "AWS_REGION": region,
-                "STRANDLY_WORKFLOWS_RUNS_TABLE": runs.table_name,
-                "STRANDLY_WORKFLOWS_METRICS_NAMESPACE": metrics_namespace,
-                # pr-review-refresh
-                "STRANDLY_SECRETS_ARN": secret_arn,
-                "STRANDLY_PEOPLE_TABLE": naming.people_table,
-                "STRANDLY_PR_REVIEW_MEMORY_ID": pr_review_memory_id,
-                "STRANDLY_PR_REVIEW_DECIDER_ENDPOINT": pr_review_decider_endpoint,
-                "STRANDLY_PR_REVIEW_DECIDER_REGION": decider_region,
-            },
+            environment_variables=environment,
         )
 
         group = scheduler.CfnScheduleGroup(self, "ScheduleGroup", name=naming.workflows_schedule_group)
@@ -220,49 +227,16 @@ class WorkflowsStack(Stack):
         )
         dlq.grant_send_messages(scheduler_role)
 
+        self.runtime, self.role, self.runs, self.dlq = runtime, role, runs, dlq
+        self._naming, self._metrics_namespace, self._schedules_enabled = naming, metrics_namespace, schedules_enabled
+        self._group, self._scheduler_role = group, scheduler_role
+        self._environment_keys = set(environment)
+        self._modules: list[str] = []
+        self._alarmed: set[str] = set()
         for entry in schedules:
-            sched = scheduler.CfnSchedule(
-                self,
-                f"Schedule-{schedule_name(entry)}",
-                name=schedule_name(entry),
-                group_name=group.ref,
-                state="ENABLED" if schedules_enabled else "DISABLED",
-                schedule_expression=entry.expression,
-                schedule_expression_timezone="UTC",
-                flexible_time_window=scheduler.CfnSchedule.FlexibleTimeWindowProperty(mode="OFF"),
-                target=scheduler.CfnSchedule.TargetProperty(
-                    arn=INVOKE_RUNTIME_TARGET,
-                    role_arn=scheduler_role.role_arn,
-                    input=target_input(entry, runtime.agent_runtime_arn),
-                    dead_letter_config=scheduler.CfnSchedule.DeadLetterConfigProperty(arn=dlq.queue_arn),
-                    # A retried fire that did start is rejected by the run lock; past an hour the
-                    # next day's run covers the span anyway.
-                    retry_policy=scheduler.CfnSchedule.RetryPolicyProperty(
-                        maximum_event_age_in_seconds=3600, maximum_retry_attempts=3
-                    ),
-                ),
-            )
-            sched.node.add_dependency(scheduler_role)
-
+            self._add_schedule(entry)
         for workflow in sorted({entry.workflow for entry in schedules}):
-            cloudwatch.Alarm(
-                self,
-                f"FailedAlarm-{workflow}",
-                alarm_name=f"{naming.hyphen}-workflow-{workflow}-failed",
-                alarm_description=f"A {workflow} run failed (see the workflow run table). No actions.",
-                metric=cloudwatch.Metric(
-                    namespace=metrics_namespace,
-                    metric_name="Failed",
-                    dimensions_map={"Workflow": workflow},
-                    statistic="Sum",
-                    period=Duration.hours(1),
-                ),
-                threshold=1,
-                evaluation_periods=1,
-                comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
-                treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
-                actions_enabled=False,
-            )
+            self._add_failed_alarm(workflow)
         cloudwatch.Alarm(
             self,
             "DeadLetterAlarm",
@@ -276,10 +250,92 @@ class WorkflowsStack(Stack):
             actions_enabled=False,
         )
 
-        self.runtime, self.role, self.runs, self.dlq = runtime, role, runs, dlq
         CfnOutput(self, "WorkflowsRuntimeArn", value=runtime.agent_runtime_arn)
         CfnOutput(self, "WorkflowRunsTableName", value=runs.table_name)
         CfnOutput(self, "WorkflowsDeadLetterQueueUrl", value=dlq.queue_url)
+
+    def add_workflow(
+        self,
+        schedule: WorkflowSchedule,
+        *,
+        module: str | None = None,
+        statements: Sequence[iam.PolicyStatement] = (),
+        environment: Mapping[str, str] | None = None,
+    ) -> None:
+        """Run a workflow defined outside ``strandly_workflows`` on this runtime.
+
+        Adds its schedule (shaped like each of :data:`SCHEDULES`, under ``schedules_enabled``) and
+        failure alarm, ``statements`` on the shared execution role, ``environment`` on the runtime, and
+        names ``module`` in ``STRANDLY_WORKFLOW_MODULES`` so the runtime imports it. The bundle must
+        ship the module (``build_workflows_bundle.py --extra-source``). Another schedule of the same
+        workflow (another key) shares its alarm.
+
+        Raises:
+            ValueError: If ``environment`` would replace a variable the runtime already has.
+        """
+        env = dict(environment or {})
+        if clash := sorted(set(env) & (self._environment_keys | {EXTRA_MODULES_ENV})):
+            raise ValueError(f"add_workflow({schedule.workflow!r}): the runtime already sets {clash}")
+        for statement in statements:
+            self.role.add_to_policy(statement)
+        cfn = self.runtime.node.default_child
+        assert isinstance(cfn, CfnResource)
+        for key, value in env.items():
+            cfn.add_property_override(f"EnvironmentVariables.{key}", value)
+        self._environment_keys |= set(env)
+        if module and module not in self._modules:
+            self._modules.append(module)
+            cfn.add_property_override(f"EnvironmentVariables.{EXTRA_MODULES_ENV}", ",".join(self._modules))
+        self._add_schedule(schedule)
+        if schedule.workflow not in self._alarmed:
+            self._add_failed_alarm(schedule.workflow)
+
+    def _add_schedule(self, entry: WorkflowSchedule) -> None:
+        """One EventBridge Scheduler schedule calling InvokeAgentRuntime directly, with the DLQ."""
+        sched = scheduler.CfnSchedule(
+            self,
+            f"Schedule-{schedule_name(entry)}",
+            name=schedule_name(entry),
+            group_name=self._group.ref,
+            state="ENABLED" if self._schedules_enabled else "DISABLED",
+            schedule_expression=entry.expression,
+            schedule_expression_timezone="UTC",
+            flexible_time_window=scheduler.CfnSchedule.FlexibleTimeWindowProperty(mode="OFF"),
+            target=scheduler.CfnSchedule.TargetProperty(
+                arn=INVOKE_RUNTIME_TARGET,
+                role_arn=self._scheduler_role.role_arn,
+                input=target_input(entry, self.runtime.agent_runtime_arn),
+                dead_letter_config=scheduler.CfnSchedule.DeadLetterConfigProperty(arn=self.dlq.queue_arn),
+                # A retried fire that did start is rejected by the run lock; past an hour the
+                # next day's run covers the span anyway.
+                retry_policy=scheduler.CfnSchedule.RetryPolicyProperty(
+                    maximum_event_age_in_seconds=3600, maximum_retry_attempts=3
+                ),
+            ),
+        )
+        sched.node.add_dependency(self._scheduler_role)
+
+    def _add_failed_alarm(self, workflow: str) -> None:
+        """A no-action alarm on the workflow's ``Failed`` metric."""
+        self._alarmed.add(workflow)
+        cloudwatch.Alarm(
+            self,
+            f"FailedAlarm-{workflow}",
+            alarm_name=f"{self._naming.hyphen}-workflow-{workflow}-failed",
+            alarm_description=f"A {workflow} run failed (see the workflow run table). No actions.",
+            metric=cloudwatch.Metric(
+                namespace=self._metrics_namespace,
+                metric_name="Failed",
+                dimensions_map={"Workflow": workflow},
+                statistic="Sum",
+                period=Duration.hours(1),
+            ),
+            threshold=1,
+            evaluation_periods=1,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+            actions_enabled=False,
+        )
 
     def _grant_framework(self, role: iam.Role, runs: dynamodb.Table, metrics_namespace: str) -> None:
         """What every run needs: its rows and lock in the run table, and its outcome metric."""

@@ -11,6 +11,8 @@ Schedules and AWS permissions are not declared here: the Workflows CDK stack wri
 
 from __future__ import annotations
 
+import importlib
+import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -30,6 +32,9 @@ KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 #: A run's budget stays under the runtime session's 8 h maximum lifetime.
 MAX_DURATION = timedelta(hours=7)
 DEFAULT_KEY = "default"
+#: Modules of workflows defined outside this package, comma-separated (``WorkflowsStack.add_workflow``
+#: sets it). Each registers itself on import, like the shipped definitions.
+EXTRA_MODULES_ENV = "STRANDLY_WORKFLOW_MODULES"
 
 
 class NoParams(BaseModel):
@@ -112,6 +117,19 @@ def all_workflows() -> list[WorkflowSpec[Any]]:
     return [_REGISTRY[name] for name in sorted(_REGISTRY)]
 
 
+def extra_modules() -> list[str]:
+    """The modules :data:`EXTRA_MODULES_ENV` names, in order."""
+    return [m.strip() for m in os.environ.get(EXTRA_MODULES_ENV, "").split(",") if m.strip()]
+
+
 def load_definitions() -> None:
-    """Import the shipped definitions (each registers itself on import)."""
+    """Import the shipped definitions, then the :data:`EXTRA_MODULES_ENV` modules.
+
+    Raises:
+        ImportError: If a named module is missing; a runtime never serves without a workflow it was
+            configured with.
+    """
     import strandly_workflows.definitions  # noqa: F401
+
+    for module in extra_modules():
+        importlib.import_module(module)
