@@ -510,7 +510,9 @@ class Config:
     @property
     def authoring_feedback_table(self) -> str | None:
         """The authoring-feedback table (``strandly.ops.authoring_feedback``)."""
-        return self.get("STRANDLY_AUTHORING_FEEDBACK_TABLE")
+        from strandly.ops.authoring_feedback import TABLE_ENV
+
+        return self.get(TABLE_ENV)
 
     # ---- work-product store (portal review/triage artifacts) ---------
 

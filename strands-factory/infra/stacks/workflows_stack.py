@@ -117,14 +117,14 @@ class WorkflowsStack(Stack):
             ValueError: If a required input is empty.
         """
         super().__init__(scope, construct_id, **kwargs)
-        for label, value in (
-            ("secret_arn", secret_arn),
-            ("pr_review_memory_id", pr_review_memory_id),
-            ("pr_review_decider_endpoint", pr_review_decider_endpoint),
-            ("agent_runtime_arn", agent_runtime_arn),
+        for label, value, context_key in (
+            ("secret_arn", secret_arn, "secret_arn"),
+            ("pr_review_memory_id", pr_review_memory_id, "pr_review_memory_id"),
+            ("pr_review_decider_endpoint", pr_review_decider_endpoint, "pr_review_decider_endpoint"),
+            ("agent_runtime_arn", agent_runtime_arn, "runtime_arn"),
         ):
             if not value:
-                raise ValueError(f"WorkflowsStack needs {label} (pass -c {label}=…)")
+                raise ValueError(f"WorkflowsStack needs {label} (pass -c {context_key}=…)")
         region, account, partition = self.region, self.account, self.partition
         decider_region = pr_review_decider_region or region
         metrics_namespace = f"{naming.metrics_namespace}/Workflows"

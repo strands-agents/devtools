@@ -1,10 +1,12 @@
 """authoring-feedback: batches handed to Strandly, the table across runs, and the GitHub scrape."""
 
 import json
+import logging
 import runpy
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -33,8 +35,8 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                              "launches": [], "last": {}}
     table = af.table_ops.FindingsTable(state["db"], "findings")
 
-    def fetch(repo: str, token: str, window: RunWindow) -> list[af.Interaction]:
-        assert (repo, token) == (REPO, "tok")
+    def fetch(repo: str, token: str, window: RunWindow, team: set[str]) -> list[af.Interaction]:
+        assert (repo, token, team) == (REPO, "tok", {"alice", "bob"})
         state["windows"].append(window)
         return state["interactions"]
 
@@ -44,12 +46,13 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["launches"].append((session_id, batch, len(table.get_batch("harness-sdk", batch))))
         ops = state["ops"].pop(0)
         if ops is None:  # the run ends without applying
-            return "failed"
+            return "failed", ""
         table.apply("harness-sdk", batch, ops)
-        return "completed"
+        return "completed", "1 new"
 
     monkeypatch.setattr(af, "fetch_interactions", fetch)
     monkeypatch.setattr(af, "_github_token", lambda: "tok")
+    monkeypatch.setattr(af, "_roster", lambda ctx: SimpleNamespace(team=["Alice", "bob"], seniors=[]))
     monkeypatch.setattr(af, "run_strandly", run_strandly)
     monkeypatch.setattr(af, "findings_table", lambda ctx: table)
     return state
@@ -115,6 +118,67 @@ def test_a_window_redone_after_a_failure_does_not_double_evidence(fakes: dict[st
     assert row["pattern"]["S"] == "skips tests"
 
 
+def test_batches_stay_under_the_item_size() -> None:
+    big = [af.Interaction(url=f"u{n}", pr=1, pr_title="t", kind="commit", author="a", at=FIRE,
+                          text="字" * 2500, patches=["字" * 6000]) for n in range(20)]
+    chunks = af.batches(big)
+    assert sum(map(len, chunks)) == 20 and len(chunks) > 1
+    assert all(len(json.dumps([i.to_json() for i in c]).encode()) <= af.BATCH_BYTES for c in chunks)
+    assert [len(c) for c in af.batches([interaction(n) for n in range(45)])] == [20, 20, 5]
+
+
+class FakeRuntime:
+    def __init__(self, polls: list[Any], launch: dict[str, Any] | None = None) -> None:
+        self.polls, self.launch_reply, self.calls = polls, launch or {"status": "accepted", "taskId": "t1"}, []
+
+    def launch_run(self, arn: str, region: str, session_id: str, prompt: str, **kw: Any) -> dict[str, Any]:
+        self.calls.append(("launch", session_id, kw))
+        return self.launch_reply
+
+    def poll_run(self, arn: str, region: str, session_id: str, task_id: str) -> dict[str, Any]:
+        self.calls.append(("poll", task_id))
+        poll = self.polls.pop(0) if self.polls else {"status": "running"}
+        if isinstance(poll, Exception):
+            raise poll
+        return poll
+
+    def cancel_run(self, arn: str, region: str, session_id: str) -> dict[str, Any]:
+        self.calls.append(("cancel", session_id))
+        return {"status": "cancelled"}
+
+
+def _ctx(monkeypatch: pytest.MonkeyPatch, runtime: FakeRuntime, deadline: datetime) -> Any:
+    from strandly.ops import runtime_client
+
+    for name in ("launch_run", "poll_run", "cancel_run"):
+        monkeypatch.setattr(runtime_client, name, getattr(runtime, name))
+    monkeypatch.setattr(af.time, "sleep", lambda s: None)
+    env = {af.RUNTIME_ARN_ENV: "arn:agent", "AWS_REGION": "us-west-2"}
+    return SimpleNamespace(env=env.get, deadline=deadline, logger=logging.getLogger("t"))
+
+
+def test_run_strandly_starts_the_run_as_the_workflow_and_returns_its_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime = FakeRuntime([RuntimeError("throttled"), {"status": "running"}, {"status": "completed", "result": "3 new"}])
+    ctx = _ctx(monkeypatch, runtime, datetime.now(UTC) + timedelta(hours=1))
+    assert af.run_strandly(ctx, "s1", "go") == ("completed", "3 new")
+    assert runtime.calls[0] == ("launch", "s1", {"trigger_source": "workflow:authoring-feedback"})
+
+
+def test_run_strandly_refuses_an_unaccepted_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime = FakeRuntime([], launch={"status": "error", "error": "busy"})
+    with pytest.raises(RuntimeError, match="did not accept"):
+        af.run_strandly(_ctx(monkeypatch, runtime, datetime.now(UTC) + timedelta(hours=1)), "s1", "go")
+
+
+def test_a_run_past_its_time_is_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime = FakeRuntime([])
+    ctx = _ctx(monkeypatch, runtime, datetime.now(UTC) + timedelta(seconds=61))
+    clock = iter([datetime.now(UTC)] + [datetime.now(UTC) + timedelta(hours=2)] * 10)
+    monkeypatch.setattr(af, "datetime", SimpleNamespace(now=lambda tz=None: next(clock)))
+    assert af.run_strandly(ctx, "s1", "go") == ("timed out", "")
+    assert runtime.calls[-1] == ("cancel", "s1")
+
+
 def _user(login: str) -> dict[str, str]:
     return {"login": login}
 
@@ -132,6 +196,7 @@ def test_fetch_keeps_human_interactions_in_the_window(monkeypatch: pytest.Monkey
             commit("c2", "strandly-the-agent", inside),
             commit("c3", "alice", inside, parents=2),  # merge from main
             commit("c4", "alice", before),
+            commit("c5", "mallory", inside),  # not on the team
         ],
         f"/repos/{REPO}/commits/c1": {"files": [{"filename": "a.py", "additions": 1, "deletions": 0, "patch": "+x"}]},
         f"/repos/{REPO}/pulls/7/reviews": [
@@ -155,8 +220,14 @@ def test_fetch_keeps_human_interactions_in_the_window(monkeypatch: pytest.Monkey
         return httpx.Response(200, json=routes[request.url.path])
 
     monkeypatch.setattr(af.httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(handler)))
-    found = af.fetch_interactions(REPO, "tok", window)
+    found = af.fetch_interactions(REPO, "tok", window, {"alice", "bob", "carol", "dave"})
     assert seen_queries == [f"repo:{REPO} is:pr author:strandly-the-agent -label:design updated:>=2026-12-28T00:00:00Z"]
     assert [(i.kind, i.author) for i in found] == [("commit", "alice"), ("review", "bob"), ("inline_comment", "carol")]
     assert found[0].patches == ["a.py (+1/-0)\n+x"] and found[0].url.endswith("/pull/7/commits/c1")
     assert found[2].replying_to == "github-actions[bot]: bot says" and found[2].file == "b.py"
+
+
+def test_an_empty_roster_fails_the_run(fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(af, "_roster", lambda ctx: SimpleNamespace(team=[], seniors=[]))
+    record = _run(MemoryRunStore(), FIRE)
+    assert record.status == runs.FAILED and "no team members" in (record.error or "")

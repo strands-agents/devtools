@@ -152,12 +152,12 @@ class RuntimeIamStack(Stack):
             )
         if authoring_feedback_table:
             # The `authoring_feedback` tool (runs the authoring-feedback workflow starts): read the
-            # table and a batch, and apply it in one transaction (its puts and deletes are
-            # authorized as PutItem and DeleteItem).
+            # table and a batch, and apply it in one transaction (its updates and deletes are
+            # authorized as UpdateItem and DeleteItem).
             statements.append(
                 iam.PolicyStatement(
                     sid="AuthoringFeedbackTable",
-                    actions=["dynamodb:Query", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
+                    actions=["dynamodb:Query", "dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"],
                     resources=[
                         f"arn:aws:dynamodb:{self.region}:{self.account}:table/{authoring_feedback_table}"
                     ],

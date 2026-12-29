@@ -40,5 +40,11 @@ class FakeDynamo:
         for t in TransactItems:
             if "Put" in t:
                 self.items[self._key(t["Put"]["Item"])] = t["Put"]["Item"]
+            elif "Update" in t:  # only the "SET a = :x, b = :y" form the module writes
+                u = t["Update"]
+                item = self.items.setdefault(self._key(u["Key"]), dict(u["Key"]))
+                for clause in u["UpdateExpression"].removeprefix("SET ").split(", "):
+                    name, value = clause.split(" = ")
+                    item[name] = u["ExpressionAttributeValues"][value]
             else:
                 self.items.pop(self._key(t["Delete"]["Key"]), None)

@@ -95,6 +95,8 @@ SUBAGENT_UNGATED_TOOLS = frozenset(
 UNSCOPED_BUILTIN_TOOLS = frozenset({"web_search"})
 # The harness AgentSkills plugin's tool: loads one skill's full instructions as its result.
 SKILLS_TOOL_NAME = "skills"
+# The authoring-feedback workflow's tool, the only one its runs get (tools/authoring_feedback.py).
+AUTHORING_FEEDBACK_TOOL_NAME = "authoring_feedback"
 # The SDK "auto" context-manager pipeline, rebuilt in core/agent.py so `skills` results are exempt
 # from the truncation: tool results over the threshold become a preview, summarization at the
 # utilization.

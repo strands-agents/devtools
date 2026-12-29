@@ -53,5 +53,5 @@ def test_the_runtime_reads_and_applies_to_the_authoring_feedback_table():
         for st in policy["Properties"]["PolicyDocument"]["Statement"]
         if st.get("Sid") == "AuthoringFeedbackTable"
     ]
-    assert statement["Action"] == ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"]
+    assert statement["Action"] == ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
     assert statement["Resource"] == "arn:aws:dynamodb:us-west-2:111111111111:table/example-agent-preview-authoring-feedback"
