@@ -78,6 +78,7 @@ SUBAGENT_SCOPABLE_TOOLS = frozenset(
         "use_github",
         "use_slack",
         "subagent",
+        "decide",
         "sessions",
     }
 )

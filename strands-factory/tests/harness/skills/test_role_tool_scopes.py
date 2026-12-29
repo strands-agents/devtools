@@ -31,6 +31,8 @@ _NO_WRITE_ROLES = [
     "triage/triage",
     "port/validator",
     "integration-review/auditor",
+    "memory-cleanup/judge",
+    "memory-cleanup/module",
 ]
 
 # Roles that must not be able to reach GitHub (the orchestrator owns every public statement).
@@ -38,6 +40,8 @@ _NO_GITHUB_ROLES = [
     "bug-verify/reproducer",
     "code-review/adversarial-tester",
     "port/validator",
+    "memory-cleanup/judge",
+    "memory-cleanup/module",
 ]
 
 

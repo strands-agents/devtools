@@ -144,19 +144,26 @@ def _runtime_statements(**kwargs: Any) -> list[dict[str, Any]]:
     ]
 
 
-def test_the_runtime_may_only_retrieve_from_it():
-    (statement,) = [
+def test_the_runtime_may_retrieve_list_and_delete_its_records_only():
+    statements = [
         st for st in _runtime_statements(with_pr_review_memory=True)
         if _NAMING.pr_review_memory in json.dumps(st["Resource"])
     ]
-    assert statement == {
-        "Action": "bedrock-agentcore:RetrieveMemoryRecords",
-        "Effect": "Allow",
-        "Sid": "PrReviewMemoryRead",
-        "Resource": (
-            f"arn:aws:bedrock-agentcore:us-west-2:111111111111:memory/{_NAMING.pr_review_memory}-*"
-        ),
+    resource = f"arn:aws:bedrock-agentcore:us-west-2:111111111111:memory/{_NAMING.pr_review_memory}-*"
+    assert {st["Sid"]: st["Action"] for st in statements} == {
+        "PrReviewMemoryRead": "bedrock-agentcore:RetrieveMemoryRecords",
+        # The review_memory tool, built only for a run the memory-cleanup workflow started.
+        "PrReviewMemoryCleanup": ["bedrock-agentcore:ListMemoryRecords", "bedrock-agentcore:DeleteMemoryRecord"],
     }
+    assert all(st["Resource"] == resource for st in statements)
+
+
+def test_the_runtime_may_invoke_the_decider_endpoint_only():
+    (statement,) = [st for st in _runtime_statements(decider_endpoint="PR-Review-Decider", decider_region="us-east-1")
+                    if st.get("Sid") == "Decider"]
+    assert statement["Action"] == "sagemaker:InvokeEndpoint"
+    assert statement["Resource"] == "arn:aws:sagemaker:us-east-1:111111111111:endpoint/pr-review-decider"
+    assert not [st for st in _runtime_statements() if st.get("Sid") == "Decider"]
 
 
 def test_no_runtime_grant_without_it():

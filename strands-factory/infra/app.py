@@ -139,6 +139,9 @@ backend = BackendStack(
     ci_bedrock_role=ctx_bool("ci_bedrock_role", False),
     # The PR review memory pr-review-extractor fills (every repository, one namespace each).
     with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
+    # The Strands Decider endpoint pr-review-refresh scores with; the agent's `decide` tool asks it.
+    decider_endpoint=ctx("pr_review_decider_endpoint"),
+    decider_region=ctx("pr_review_decider_region"),
     # Languages of audio attachments Amazon Transcribe transcribes (comma-separated codes); unset
     # identifies the language.
     transcribe_languages=ctx_list("transcribe_languages"),
@@ -270,6 +273,8 @@ if exec_role_names:
         session_bucket=naming.session_bucket(data.account),
         # The PR review memory's retrieve, which the agent reads through `search_memory`.
         with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
+        decider_endpoint=ctx("pr_review_decider_endpoint"),
+        decider_region=ctx("pr_review_decider_region"),
         env=env,
     )
 
@@ -388,6 +393,7 @@ if ctx_bool("workflows_enabled", False):
         pr_review_memory_id=ctx("pr_review_memory_id") or "",
         pr_review_decider_endpoint=ctx("pr_review_decider_endpoint") or "",
         pr_review_decider_region=ctx("pr_review_decider_region"),
+        agent_runtime_arn=ctx("runtime_arn") or "",
         schedules_enabled=ctx_bool("workflow_schedules_enabled", True),
         env=env,
     )

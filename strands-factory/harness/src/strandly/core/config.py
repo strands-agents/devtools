@@ -47,6 +47,10 @@ MEMORY_ID = "AGENTCORE_MEMORY_ID"
 # The shared PR review memory pr-review-extractor fills (``-c with_pr_review_memory``): review rules
 # per repository, read through ``search_memory`` (memory/long_term.py). Optional.
 PR_REVIEW_MEMORY_ID = "STRANDLY_PR_REVIEW_MEMORY_ID"
+# The decision model the ``decide`` tool asks (tools/decide.py): a SageMaker endpoint and its
+# region. Optional; without an endpoint there is no ``decide``.
+DECIDER_ENDPOINT = "STRANDLY_DECIDER_ENDPOINT"
+DECIDER_REGION = "STRANDLY_DECIDER_REGION"
 # The per-env S3 bucket holding the short-term session store (memory/session_store.py): snapshots
 # and the context-manager stash. Unset ⇒ local files.
 SESSION_BUCKET = "STRANDLY_SESSION_BUCKET"
@@ -418,6 +422,16 @@ class Config:
     def pr_review_memory_id(self) -> str | None:
         """The PR review memory id (``STRANDLY_PR_REVIEW_MEMORY_ID``): its review-rule stores."""
         return self.get(PR_REVIEW_MEMORY_ID)
+
+    @property
+    def decider_endpoint(self) -> str | None:
+        """The ``decide`` tool's SageMaker endpoint (``STRANDLY_DECIDER_ENDPOINT``)."""
+        return self.get(DECIDER_ENDPOINT)
+
+    @property
+    def decider_region(self) -> str | None:
+        """The endpoint's region (``STRANDLY_DECIDER_REGION``, else the deployment's)."""
+        return self.get(DECIDER_REGION) or self.aws_region
 
     @property
     def model(self) -> str:

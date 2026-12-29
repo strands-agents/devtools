@@ -22,12 +22,21 @@ class WorkflowSchedule:
     expression: str = "cron(0 6 * * ? *)"
 
 
-#: Daily at 06:00 UTC. pr-review-refresh is windowed, so each run covers [last success, 06:00).
+#: pr-review-refresh and memory-cleanup are windowed, so each run covers [last success, fire time).
+#: pr-review-refresh ingests at 06:00 UTC; memory-cleanup runs two hours later, after the memory has
+#: consolidated the new records. Its Strandly run deletes (``apply``), at most ``max_deletes`` (100)
+#: a run: the first cleanup of the whole store is a one-off manual run with a higher limit.
 SCHEDULES: tuple[WorkflowSchedule, ...] = (
     WorkflowSchedule(
         workflow="pr-review-refresh",
         params={"repo_config": "harness-sdk"},
         key="harness-sdk",
         expression="cron(0 6 * * ? *)",
+    ),
+    WorkflowSchedule(
+        workflow="memory-cleanup",
+        params={"repo_config": "harness-sdk", "apply": True},
+        key="harness-sdk",
+        expression="cron(0 8 * * ? *)",
     ),
 )
