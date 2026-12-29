@@ -110,7 +110,19 @@ export class CodeBuildRunnerStack extends cdk.Stack {
 
     // Workflow jobs run as this role, so it gets only what starting a runner needs.
     const role = new iam.Role(this, "ServiceRole", {
-      assumedBy: new iam.ServicePrincipal("codebuild.amazonaws.com"),
+      // Confused-deputy guard: only this stack's own projects can assume the role.
+      assumedBy: new iam.ServicePrincipal("codebuild.amazonaws.com", {
+        conditions: {
+          StringEquals: { "aws:SourceAccount": this.account },
+          ArnLike: {
+            "aws:SourceArn": this.formatArn({
+              service: "codebuild",
+              resource: "project",
+              resourceName: `${props.projectName}*`,
+            }),
+          },
+        },
+      }),
       inlinePolicies: {
         Runner: new iam.PolicyDocument({
           statements: [
