@@ -19,6 +19,7 @@ You ask in plain language. The agent picks a packaged skill when one fits the re
 | `implement` | Turn an issue into a pull request with tests and an independent review |
 | `port` | Port a change between the Python and TypeScript SDKs |
 | `dependabot-review` | Check whether a dependency bump breaks the repository |
+| `ci-failure` | Find why CI failed on a pull request: a broken change, a broken default branch, a stale branch, or a flake |
 | `integration-review` | Review an integrations catalog submission |
 | `release-notes` | Draft release notes with a validated example per feature |
 | `brief` | Summarize recent activity across your repositories |
@@ -229,6 +230,44 @@ The deployment admits a call only when all of these hold, checked from the token
 - The workflow is on the deployment's workflow allow-list ([`actions_workflows`](deploy.md#stack-switches)), when it has one.
 
 The run is recorded with the trigger `github-actions:<owner>/<repo>/<workflow file>`, and the agent sees the repository, workflow, run, and actor. A run on an issue shares that issue's session with mentions. Keep untrusted text out of `prompt`: pass the issue number through `session` and let the agent read the issue, rather than pasting its body into the prompt.
+
+### Respond to failed CI
+
+The [CI failure action](../action/ci-failure/action.yml) runs the `ci-failure` skill on a failed pull request run and acts on the verdict. This workflow, on the default branch, responds to failed runs of the `CI` workflow:
+
+```yaml
+name: CI failure
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+permissions:
+  id-token: write
+  actions: write
+jobs:
+  respond:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: strands-agents/devtools/strands-factory/action/ci-failure@main # pin a commit SHA
+        with:
+          url: https://abc123.execute-api.us-west-2.amazonaws.com
+```
+
+The agent tests the causes in this order and answers with the first verdict its evidence supports:
+
+| Verdict | Cause | Response |
+|---|---|---|
+| `stop` | The pull request broke the run | The action cancels the pull request's other unfinished runs on that commit |
+| `fix` | The default branch fails the same way | The agent opens one fix pull request against the default branch, unless an open pull request already fixes the failure |
+| `update` | The default branch passes because of a commit the failed run did not include | The agent asks the author, once per head commit, to update the branch |
+| `rerun` | A flaky test or an infrastructure fault | The action reruns the failed jobs |
+| `none` | The evidence settles nothing | Nothing |
+
+- The action handles only a run's first attempt, so it reruns a run at most once and leaves a failed rerun to a person. It skips runs that did not fail and runs that no pull request started. Each run it handles starts one agent run, and a `fix` verdict starts a second one that opens the pull request.
+- The action reruns and cancels with the job's `GITHUB_TOKEN`, which is why the job needs `actions: write`. The agent needs no write access to the repository: it comments, and it opens the fix pull request from its own fork.
+- A `workflow_run` workflow runs on the default branch, so the deployment admits it even when the failed run belongs to a fork's pull request. The action never checks out the pull request's code, sends the agent only the run's URL, and acts only on a verdict from the table, read from the last line of the answer.
+- The action takes `url`, `audience`, and `timeout` (seconds to wait for the verdict, default `1800`), with the same meaning as above. It outputs `verdict` and `session_id`.
 
 ## Schedule work
 
