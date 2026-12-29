@@ -50,6 +50,10 @@ def test_no_endpoint_grant_by_default():
     "arn",
     [
         "arn:aws:sagemaker:us-east-1:111111111111:endpoint/*",
+        "arn:aws:sagemaker:us-east-1:111111111111:endpoint/pr-review-decider-v?",
+        "arn:aws:sagemaker:us-east-1:111111111111:endpoint/",
+        "arn:aws:sagemaker:::endpoint/pr-review-decider-v2",
+        "arn:aws:sagemaker:us-east-1:111111111111:endpoint/PR-Review-Decider-v2",
         "arn:aws:sagemaker:us-east-1:111111111111:model/pr-review-decider-v2",
         "pr-review-decider-v2",
     ],

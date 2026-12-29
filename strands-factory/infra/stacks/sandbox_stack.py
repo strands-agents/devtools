@@ -12,6 +12,8 @@ federation is opt-in and audience-restricted. See docs/operations.md.
 
 from __future__ import annotations
 
+import re
+
 from aws_cdk import Annotations, CfnDeletionPolicy, CfnOutput, Duration, Fn, Stack
 from aws_cdk import aws_bedrockagentcore as agentcore
 from aws_cdk import aws_ec2 as ec2
@@ -55,6 +57,8 @@ SANDBOX_ASSET_EXCLUDE = ["*", *(f"!{name}" for name in SANDBOX_ASSET_INCLUDES)]
 SAGEMAKER_TEST_INSTANCE_TYPES = ("ml.g5.xlarge", "ml.g5.2xlarge", "ml.g6.xlarge", "ml.g6.2xlarge")
 #: AWS Deep Learning Containers registry for every non-opt-in commercial region.
 DLC_REGISTRY_ACCOUNT = "763104351884"
+#: An exact SageMaker endpoint ARN, as IAM matches it (no wildcards, lowercase name).
+_ENDPOINT_ARN = re.compile(r"arn:aws:sagemaker:[a-z0-9-]+:\d{12}:endpoint/[a-z0-9](-*[a-z0-9]){0,62}")
 
 #: The sandbox runtime's description, carried over from the imperative deployer it replaces.
 SANDBOX_DESCRIPTION = (
@@ -407,7 +411,8 @@ class SandboxStack(Stack):
         if not endpoint_arns:
             return
         for arn in endpoint_arns:
-            if "*" in arn or not arn.startswith("arn:aws:sagemaker:") or ":endpoint/" not in arn:
+            # Lowercase only: SageMaker lowercases endpoint names in ARNs, so any other ARN never matches.
+            if not _ENDPOINT_ARN.fullmatch(arn):
                 raise ValueError(f"invokable_endpoint_arns must be exact SageMaker endpoint ARNs, got {arn!r}")
         role.add_to_policy(
             iam.PolicyStatement(
