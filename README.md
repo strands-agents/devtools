@@ -35,6 +35,53 @@ This repo serves as a central location for:
 |------|-------------|
 | [`strands-factory`](strands-factory/) | Reference architecture for a software factory on Strands Agents: an autonomous maintainer agent you deploy to your own AWS account |
 
+## Working on this fork
+
+This repo is a fork of [strands-agents/devtools](https://github.com/strands-agents/devtools). It has two remotes:
+
+| Remote | Points to | Used for |
+|---|---|---|
+| `origin` | `yaakovtayeb/devtools` (this fork) | Pushing your own work |
+| `upstream` | `strands-agents/devtools` (original) | Getting updates only. Its push URL is set to `DISABLE`. |
+
+To check them, run `git remote -v`.
+
+### Get updates from the original project
+
+```bash
+git switch main
+git fetch upstream
+git merge upstream/main
+git push
+```
+
+Or click **Sync fork** on the fork's GitHub page, then run `git pull`. If a merge conflicts, it's where your changes and upstream's touch the same lines. Fix those files, then `git add` and `git commit`.
+
+### Push your own work
+
+Make each improvement on its own branch:
+
+```bash
+git switch -c my-change
+# ...edit...
+git add -A
+git commit -m "Describe the change"
+git push -u origin my-change     # -u only the first time; later just: git push
+```
+
+When it's ready, merge it into `main` and push:
+
+```bash
+git switch main
+git merge my-change
+git push
+```
+
+To offer a change to the original project, open a PR from your branch with `gh pr create --repo strands-agents/devtools`.
+
+> [!WARNING]
+> This fork is public. Never commit tokens, `.env` files or account-specific deploy config. Run `git status` before every commit.
+
 ## Documentation
 
 For more information about Strands Agents, visit our [documentation](https://strandsagents.com/latest/documentation/docs/).
