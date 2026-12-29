@@ -264,6 +264,7 @@ if exec_role_names:
         run_ledger_table=ctx("run_ledger_table") or naming.run_ledger_table,
         work_product_table=ctx("work_product_table") or naming.work_product_table,
         authoring_feedback_table=naming.authoring_feedback_table,
+        people_table=naming.people_table,
         config_secret_arn=ctx("secret_arn"),
         # The session store (DataStack's sessions bucket) by its deterministic name — read/write
         # on its three prefixes + the session CMK. Account from the shared env (a token in an

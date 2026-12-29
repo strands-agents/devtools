@@ -162,6 +162,7 @@ class BackendStack(Stack):
             "STRANDLY_WORK_PRODUCT_TABLE": naming.work_product_table,
             # The authoring-feedback table (WorkflowsStack owns it); the agent's tool for it.
             "STRANDLY_AUTHORING_FEEDBACK_TABLE": naming.authoring_feedback_table,
+            "STRANDLY_PEOPLE_TABLE": naming.people_table,
             # The session store (DataStack's sessions bucket), same by-name derivation. This is what
             # switches the deployed runtime's short-term session from local files to S3 — without
             # it every cold start would begin an empty conversation.

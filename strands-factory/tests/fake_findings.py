@@ -32,9 +32,19 @@ class FakeDynamo:
     def delete_item(self, TableName: str, Key: dict[str, Any]) -> None:  # noqa: N803
         self.items.pop(self._key(Key), None)
 
+    def _holds(self, put: dict[str, Any]) -> bool:
+        """The two conditions the module puts the cursor under."""
+        cond, item = put.get("ConditionExpression"), self.items.get(self._key(put["Item"]))
+        if cond == "attribute_not_exists(id)":
+            return item is None
+        if cond == "#u = :prev":
+            name = put["ExpressionAttributeNames"]["#u"]
+            return item is not None and item.get(name) == put["ExpressionAttributeValues"][":prev"]
+        return cond is None
+
     def transact_write_items(self, TransactItems: list[dict[str, Any]]) -> None:  # noqa: N803
         for t in TransactItems:
-            if "Delete" in t and t["Delete"].get("ConditionExpression") and self._key(t["Delete"]["Key"]) not in self.items:
+            if "Put" in t and not self._holds(t["Put"]):
                 raise TransactionCanceled("condition failed")
         self.transactions.append(TransactItems)
         for t in TransactItems:

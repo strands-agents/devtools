@@ -69,7 +69,7 @@ def test_runtime_is_its_own_with_the_workflow_environment(template: Template) ->
     assert env["STRANDLY_PEOPLE_TABLE"] == "example-agent-prod-people"
     assert env["STRANDLY_WORKFLOWS_METRICS_NAMESPACE"] == "Example-agent-prod/Workflows"
     assert props["LifecycleConfiguration"]["MaxLifetime"] == 28_800
-    assert "STRANDLY_AUTHORING_FEEDBACK_TABLE" in env and env["STRANDLY_RUNTIME_ARN"] == AGENT
+    assert "STRANDLY_AUTHORING_FEEDBACK_TABLE" not in env and env["STRANDLY_RUNTIME_ARN"] == AGENT  # Strandly writes it
 
 
 def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None:
@@ -85,8 +85,7 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
     assert _flat(mine["PrReviewMemoryWrite"]["Resource"]).endswith(f":memory/{MEMORY}")
     assert mine["PeopleDirectoryRead"]["Action"] == "dynamodb:Scan"
     assert mine["WorkflowMetrics"]["Condition"] == {"StringEquals": {"cloudwatch:namespace": "Example-agent-prod/Workflows"}}
-    findings = mine["AuthoringFeedbackTable"]
-    assert findings["Action"] == ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DeleteItem"]
+    assert "AuthoringFeedbackTable" not in mine  # the workflow only starts Strandly
     assert mine["AuthoringFeedbackAgentRuns"]["Action"] == "bedrock-agentcore:InvokeAgentRuntime"
     assert mine["AuthoringFeedbackAgentRuns"]["Resource"] == [AGENT, f"{AGENT}/*"]
     assert "bedrock:InvokeModel" not in json.dumps([st["Action"] for st in sts.values()])

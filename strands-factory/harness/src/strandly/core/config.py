@@ -514,6 +514,11 @@ class Config:
 
         return self.get(TABLE_ENV)
 
+    @property
+    def people_table(self) -> str | None:
+        """The people directory (``strandly.ops.people``)."""
+        return self.get(PEOPLE_TABLE)
+
     # ---- work-product store (portal review/triage artifacts) ---------
 
     @property

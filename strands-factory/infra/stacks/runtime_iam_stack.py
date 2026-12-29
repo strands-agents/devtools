@@ -44,6 +44,7 @@ class RuntimeIamStack(Stack):
         run_ledger_table: str | None = None,
         work_product_table: str | None = None,
         authoring_feedback_table: str | None = None,
+        people_table: str | None = None,
         config_secret_arn: str | None = None,
         session_bucket: str | None = None,
         with_pr_review_memory: bool = False,
@@ -152,17 +153,27 @@ class RuntimeIamStack(Stack):
             )
         if authoring_feedback_table:
             # The `authoring_feedback` tool (runs the authoring-feedback workflow starts): read the
-            # table and a batch, and apply it in one transaction (its updates and deletes are
-            # authorized as UpdateItem and DeleteItem).
+            # table and its cursor, and apply a batch in one transaction (its updates, deletes and
+            # cursor put are authorized as UpdateItem, DeleteItem and PutItem).
             statements.append(
                 iam.PolicyStatement(
                     sid="AuthoringFeedbackTable",
-                    actions=["dynamodb:Query", "dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"],
+                    actions=["dynamodb:Query", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
+                             "dynamodb:DeleteItem"],
                     resources=[
                         f"arn:aws:dynamodb:{self.region}:{self.account}:table/{authoring_feedback_table}"
                     ],
                 )
             )
+            if people_table:
+                # The same tool reads the people directory for the team whose interactions count.
+                statements.append(
+                    iam.PolicyStatement(
+                        sid="AuthoringFeedbackPeopleRead",
+                        actions=["dynamodb:Scan"],
+                        resources=[f"arn:aws:dynamodb:{self.region}:{self.account}:table/{people_table}"],
+                    )
+                )
         if session_bucket:
             statements.extend(session_store_statements(
                     session_bucket, naming, self.region, self.account, write=True

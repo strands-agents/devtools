@@ -1,13 +1,13 @@
 """The authoring-feedback table: recurring corrections people make to the agent's PRs.
 
-The ``authoring-feedback`` workflow scrapes the window's human interactions on the agent's PRs and
-stores them as batches in this table; a Strandly run then reads a batch with the
-``authoring_feedback`` tool and applies its judgement as operations (attach, new, merge). This
-module is both halves' storage and the rules that keep the table's shape: at most :data:`CAP`
-entries, the least recently supported evicted first.
+A Strandly run the ``authoring-feedback`` workflow starts reads the people's interactions on the
+agent's PRs since the cursor, batch by batch, with the ``authoring_feedback`` tool, and applies its
+judgement as operations (attach, new, merge). This module is the storage and the rules that keep
+the table's shape: at most :data:`CAP` entries, the least recently supported evicted first.
 
 One DynamoDB table, keys ``repo`` (the repo config) and ``id``: an entry row per entry
-(``pattern``, ``evidence`` as a JSON list), and a ``batch#<name>`` row per pending batch.
+(``pattern``, ``evidence`` as a JSON list), and a ``cursor`` row holding how far the interactions
+have been read (``until``).
 """
 
 from __future__ import annotations
@@ -26,7 +26,11 @@ TRIGGER_SOURCE = "workflow:authoring-feedback"
 
 CAP = 25
 MAX_NEW_PER_BATCH = 3
-BATCH_PREFIX = "batch#"
+CURSOR_ID = "cursor"
+
+
+class BadOps(ValueError):
+    """Operations that can't be applied as given; nothing was written."""
 
 
 @dataclass
@@ -45,10 +49,6 @@ class Interaction:
 
     def to_json(self) -> dict[str, Any]:
         return {**asdict(self), "at": self.at.astimezone(timezone.utc).isoformat()}
-
-    @classmethod
-    def from_json(cls, data: dict[str, Any]) -> Interaction:
-        return cls(**{**data, "at": datetime.fromisoformat(data["at"])})
 
     @property
     def key(self) -> str:
@@ -241,54 +241,54 @@ class FindingsTable:
     def load(self, repo: str) -> list[Entry]:
         """The entries, most evidence first."""
         entries = [Entry(id=r["id"]["S"], pattern=r["pattern"]["S"], evidence=json.loads(r["evidence"]["S"]))
-                   for r in self._rows(repo) if not r["id"]["S"].startswith(BATCH_PREFIX)]
+                   for r in self._rows(repo) if r["id"]["S"] != CURSOR_ID]
         return sorted(entries, key=lambda e: -len(e.evidence))
 
-    def batches(self, repo: str) -> list[str]:
-        return [r["id"]["S"][len(BATCH_PREFIX):] for r in self._rows(repo) if r["id"]["S"].startswith(BATCH_PREFIX)]
+    def cursor(self, repo: str) -> datetime | None:
+        """Where the next run starts reading: the end of the last run that applied everything."""
+        item = self.client.get_item(TableName=self.name, Key=self._key(repo, CURSOR_ID), ConsistentRead=True).get("Item")
+        return datetime.fromisoformat(item["until"]["S"]) if item else None
 
-    def put_batch(self, repo: str, name: str, interactions: list[Interaction], *, last: bool = True) -> None:
-        """Store a batch. ``last`` marks a run's final batch: applying it evicts over the cap."""
-        self.client.put_item(TableName=self.name, Item={
-            "repo": {"S": repo}, "id": {"S": BATCH_PREFIX + name}, "last": {"BOOL": last},
-            "interactions": {"S": json.dumps([i.to_json() for i in interactions])}})
+    def _key(self, repo: str, id: str) -> dict[str, Any]:
+        return {"repo": {"S": repo}, "id": {"S": id}}
 
-    def _batch_item(self, repo: str, name: str) -> dict[str, Any] | None:
-        return self.client.get_item(TableName=self.name, Key={"repo": {"S": repo}, "id": {"S": BATCH_PREFIX + name}},
-                                    ConsistentRead=True).get("Item")
+    def _cursor_put(self, repo: str, prev: datetime | None, until: datetime) -> dict[str, Any]:
+        # Conditional on the cursor this run started from, so two overlapping runs can't both move it.
+        put: dict[str, Any] = {"TableName": self.name, "Item": {**self._key(repo, CURSOR_ID),
+                                                               "until": {"S": until.astimezone(timezone.utc).isoformat()}}}
+        if prev is None:
+            put["ConditionExpression"] = "attribute_not_exists(id)"
+        else:
+            put["ConditionExpression"] = "#u = :prev"
+            put["ExpressionAttributeNames"] = {"#u": "until"}
+            put["ExpressionAttributeValues"] = {":prev": {"S": prev.astimezone(timezone.utc).isoformat()}}
+        return put
 
-    def get_batch(self, repo: str, name: str) -> list[Interaction] | None:
-        item = self._batch_item(repo, name)
-        return [Interaction.from_json(d) for d in json.loads(item["interactions"]["S"])] if item else None
+    def move_cursor(self, repo: str, prev: datetime | None, until: datetime) -> None:
+        """Move the cursor without applying anything (a window with no interactions)."""
+        self.client.transact_write_items(TransactItems=[{"Put": self._cursor_put(repo, prev, until)}])
 
-    def delete_batch(self, repo: str, name: str) -> None:
-        self.client.delete_item(TableName=self.name, Key={"repo": {"S": repo}, "id": {"S": BATCH_PREFIX + name}})
-
-    def apply(self, repo: str, batch: str, ops: Any) -> tuple[Changes, int]:
-        """Apply ``ops`` to the stored ``batch``, evict over the cap if it is the run's last batch, and
-        in one transaction write the changed entries, delete the removed ones and delete the batch.
-        Returns the changes and the entry count. Raises ``LookupError`` if the batch is not stored
-        (unknown, or already applied), and ``ValueError`` listing what is wrong with ``ops`` without
-        writing anything, so the batch stays pending for a corrected call.
+    def apply(self, repo: str, batch: list[Interaction], ops: Any,
+              cursor: tuple[datetime | None, datetime] | None = None) -> tuple[Changes, int]:
+        """Apply ``ops`` to ``batch`` and, in one transaction, write the changed entries and delete
+        the removed ones. ``cursor`` (``(from, to)``) marks the run's last batch: applying it also
+        evicts over the cap and moves the cursor. Returns the changes and the entry count. Raises
+        :class:`BadOps` listing what is wrong with ``ops`` without writing anything.
 
         Evicting only after the last batch lets an entry refreshed later in the window survive, at
         the cost of the table going over the cap during a run."""
-        item = self._batch_item(repo, batch)
-        if item is None:
-            raise LookupError(f"no pending batch {batch!r} for {repo!r} (unknown, or already applied)")
-        interactions = [Interaction.from_json(d) for d in json.loads(item["interactions"]["S"])]
         table = self.load(repo)
         stored = {e.id for e in table}
-        errors = check_ops(table, interactions, ops)
+        errors = check_ops(table, batch, ops)
         if errors:
-            raise ValueError("\n".join(errors))
+            raise BadOps("\n".join(errors))
         changes = Changes()
-        apply_ops(table, interactions, ops, changes)
-        if item.get("last", {}).get("BOOL", True):
+        apply_ops(table, batch, ops, changes)
+        if cursor:
             evict(table, changes)
         # An update, not a put, so attributes another flow keeps on an entry survive.
         items: list[dict[str, Any]] = [
-            {"Update": {"TableName": self.name, "Key": {"repo": {"S": repo}, "id": {"S": e.id}},
+            {"Update": {"TableName": self.name, "Key": self._key(repo, e.id),
                         "UpdateExpression": "SET pattern = :p, evidence = :e, evidence_count = :n, last_seen = :l",
                         "ExpressionAttributeValues": {
                             ":p": {"S": e.pattern}, ":e": {"S": json.dumps(e.evidence)},
@@ -296,14 +296,15 @@ class FindingsTable:
             for e in table if e.id in changes.dirty
         ]
         # Entries created and evicted in this batch were never stored, so only stored ones are deleted.
-        items += [{"Delete": {"TableName": self.name, "Key": {"repo": {"S": repo}, "id": {"S": eid}}}}
+        items += [{"Delete": {"TableName": self.name, "Key": self._key(repo, eid)}}
                   for eid in sorted(changes.removed & stored)]
-        # The batch goes in the same transaction, so a batch is applied exactly once. A transaction
-        # holds at most 100 actions; at 3 new entries per batch, the last batch's eviction stays
-        # under that for runs of up to about 25 batches (a daily window is a few).
-        items.append({"Delete": {"TableName": self.name, "Key": {"repo": {"S": repo}, "id": {"S": BATCH_PREFIX + batch}},
-                                 "ConditionExpression": "attribute_exists(id)"}})
-        self.client.transact_write_items(TransactItems=items)
+        # The cursor moves with the last batch, so a run that stops early is redone from the same
+        # place. A transaction holds at most 100 actions; at 3 new entries per batch, the last
+        # batch's eviction stays under that for runs of up to about 25 batches (a daily window is a few).
+        if cursor:
+            items.append({"Put": self._cursor_put(repo, *cursor)})
+        if items:
+            self.client.transact_write_items(TransactItems=items)
         return changes, len(table)
 
 

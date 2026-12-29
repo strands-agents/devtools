@@ -172,11 +172,12 @@ def build_tools(
 
     # The authoring-feedback table: the top agent of the runs the authoring-feedback workflow starts.
     if spawn_depth == 0 and allowed(AUTHORING_FEEDBACK_TOOL_NAME) and config.authoring_feedback_table and is_authoring_feedback_run(ctx):
-        from strandly.ops import authoring_feedback
+        from strandly.ops import authoring_feedback, authoring_feedback_github
         from strandly.tools.authoring_feedback import make_authoring_feedback_tool
 
         table_name, region = config.authoring_feedback_table, config.aws_region
-        tools.append(make_authoring_feedback_tool(lambda: authoring_feedback.findings_table(table_name, region)))
+        scrape = authoring_feedback_github.scraper(config.github_token, config.people_table, region)
+        tools.append(make_authoring_feedback_tool(lambda: authoring_feedback.findings_table(table_name, region), scrape))
 
     # Sessions: any agent wherever the run ledger exists; a subagent's reads only (no invoker).
     if config.run_ledger_enabled and allowed("sessions"):
