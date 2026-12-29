@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = [
-    "boto3>=1.40.0",
+    "boto3>=1.44.0",
     "pydantic>=2.7.0",
     # The runtime app (BedrockAgentCoreApp: /invocations, /ping, async-task HealthyBusy).
     "bedrock-agentcore>=1.25.3",

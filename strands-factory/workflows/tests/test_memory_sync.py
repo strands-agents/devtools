@@ -35,7 +35,7 @@ class FakeAccount:
             return Paginator(lambda: [{"memories": [{"id": i} for i in self.memories]}])
         assert op == "list_memory_records"
 
-        def pages(memoryId: str, namespacePath: str) -> Any:
+        def pages(memoryId: str, namespacePath: str, PaginationConfig: dict[str, int]) -> Any:
             records = self.memories[memoryId][1]
             return [{"memoryRecordSummaries": records[i : i + 2]} for i in range(0, max(len(records), 1), 2)]
 
@@ -138,6 +138,24 @@ def test_a_target_missing_a_strategy_fails(accounts: tuple[FakeAccount, FakeAcco
     target.memories["strandly_beta_memory-CCCCCCCCCC"][0].clear()
     record = _run({"apply": True})
     assert record.status == runs.FAILED and "lacks the strategies ['facts']" in (record.error or "")
+
+
+def test_a_failed_create_skips_the_deletes() -> None:
+    class RejectsCreates(FakeAccount):
+        def batch_create_memory_records(self, memoryId: str, records: list[dict[str, Any]]) -> dict[str, Any]:
+            self.calls.append(f"create {len(records)}")
+            return {"failedRecords": [{"errorCode": 500, "errorMessage": "boom"} for _ in records]}
+
+    target = RejectsCreates({"m-1": ({}, [rec("old", "uses uv")])})
+    source = [ms.Record("s1", "/facts/team/", "uses uv 0.13", None, {}, T)]
+    p = ms.plan(source, ms.list_records(target, "m-1", {}))
+    assert ms.apply_plan(target, "m-1", p, {}) == ["create: 500 boom"]
+    assert target.calls == ["create 1"] and len(target.memories["m-1"][1]) == 1
+
+
+def test_a_record_of_a_removed_strategy_counts_as_none() -> None:
+    account = FakeAccount({"m-1": ({"facts": "facts-1"}, [rec("b", "orphan", strategy="episodes-1")])})
+    assert [r.strategy for r in ms.list_records(account, "m-1", {"facts-1": "facts"})] == [None]
 
 
 def test_writes_go_in_batches_of_100() -> None:

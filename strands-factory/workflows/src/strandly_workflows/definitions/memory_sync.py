@@ -106,7 +106,10 @@ def strategy_ids(control: Any, memory: str) -> dict[str, str]:
 def list_records(data: Any, memory: str, strategy_names: dict[str, str]) -> list[Record]:
     """Every record of the memory; ``strategy_names`` maps strategy id -> name."""
     out = []
-    for page in data.get_paginator("list_memory_records").paginate(memoryId=memory, namespacePath="/"):
+    pages = data.get_paginator("list_memory_records").paginate(
+        memoryId=memory, namespacePath="/", PaginationConfig={"PageSize": 100}
+    )
+    for page in pages:
         for r in page["memoryRecordSummaries"]:
             strategy = r.get("memoryStrategyId")
             out.append(
@@ -114,7 +117,8 @@ def list_records(data: Any, memory: str, strategy_names: dict[str, str]) -> list
                     id=r["memoryRecordId"],
                     namespace=r["namespaces"][0],
                     text=r["content"]["text"],
-                    strategy=strategy_names[strategy] if strategy else None,
+                    # An id the memory no longer has (a removed strategy) counts as none.
+                    strategy=strategy_names.get(strategy) if strategy else None,
                     metadata={
                         k: v for k, v in (r.get("metadata") or {}).items() if not k.startswith(SYSTEM_METADATA_PREFIX)
                     },
@@ -130,7 +134,8 @@ def _batches(items: list[Any]) -> Iterable[list[Any]]:
 
 
 def apply_plan(data: Any, memory: str, p: Plan, target_strategies: dict[str, str]) -> list[str]:
-    """Write the plan to the target; returns the failures."""
+    """Write the plan to the target; returns the failures. A failed create skips the deletes: a
+    changed record's old version goes only once its new one exists."""
     failures = []
     for batch in _batches(p.create):
         records = []
@@ -148,6 +153,8 @@ def apply_plan(data: Any, memory: str, p: Plan, target_strategies: dict[str, str
             records.append(entry)
         response = data.batch_create_memory_records(memoryId=memory, records=records)
         failures += [f"create: {f.get('errorCode')} {f.get('errorMessage')}" for f in response.get("failedRecords", [])]
+    if failures:
+        return failures
     for batch in _batches(p.delete):
         response = data.batch_delete_memory_records(
             memoryId=memory, records=[{"memoryRecordId": r.id, "namespace": r.namespace} for r in batch]

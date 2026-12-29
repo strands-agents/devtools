@@ -592,7 +592,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "bedrock-agentcore", specifier = ">=1.25.3" },
-    { name = "boto3", specifier = ">=1.40.0" },
+    { name = "boto3", specifier = ">=1.44.0" },
     { name = "pr-review-extractor", editable = "../pr-review-extractor" },
     { name = "pydantic", specifier = ">=2.7.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.2.0" },
