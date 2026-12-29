@@ -5,6 +5,9 @@ does the work with the ``authoring_feedback`` tool, which only runs this workflo
 reads the people's interactions on the agent's PRs since the table's cursor, batch by batch, and
 applies Strandly's judgement to the table (``strandly.ops.authoring_feedback``). A run that stops
 early leaves the cursor where it was, so the next one reads the same interactions again.
+
+The workflow's only read of the table is the cursor, before and after: a run that completed without
+moving it (no tool, a misconfigured deployment, a model that gave up) fails the workflow.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
-from strandly.ops.authoring_feedback import TRIGGER_SOURCE
+from strandly.ops import authoring_feedback as table_ops
 
 from strandly_workflows.context import WorkflowContext
 from strandly_workflows.registry import workflow
@@ -42,7 +45,7 @@ def run_strandly(ctx: WorkflowContext, session_id: str, prompt: str) -> tuple[st
     from strandly.ops import runtime_client
 
     arn, region = ctx.env(RUNTIME_ARN_ENV), ctx.env("AWS_REGION")
-    resp = runtime_client.launch_run(arn, region, session_id, prompt, trigger_source=TRIGGER_SOURCE)
+    resp = runtime_client.launch_run(arn, region, session_id, prompt, trigger_source=table_ops.TRIGGER_SOURCE)
     if resp.get("status") != "accepted" or not resp.get("taskId"):
         raise RuntimeError(f"Strandly did not accept the run on {session_id}: {resp}")
     until = ctx.deadline - timedelta(minutes=1)
@@ -59,10 +62,19 @@ def run_strandly(ctx: WorkflowContext, session_id: str, prompt: str) -> tuple[st
     return "timed out", ""
 
 
+def findings_table(ctx: WorkflowContext) -> table_ops.FindingsTable:
+    return table_ops.findings_table(ctx.env(table_ops.TABLE_ENV), ctx.env("AWS_REGION"))
+
+
 @workflow(name="authoring-feedback", params=Params, key=lambda p: p.repo_config, max_duration=MAX_DURATION)
 def authoring_feedback(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
-    status, reply = run_strandly(ctx, f"authoring-feedback-{ctx.run_id}", task(params.repo_config))
+    repo, table = params.repo_config, findings_table(ctx)
+    before = table.cursor(repo)
+    status, reply = run_strandly(ctx, f"authoring-feedback-{ctx.run_id}", task(repo))
     ctx.logger.info("Strandly's run %s: %s", status, reply[-1000:])
     if status != "completed":
         raise RuntimeError(f"Strandly's run ended {status}: {reply[-500:]}")
-    return {"status": status, "reply": reply[-1000:]}
+    after = table.cursor(repo)
+    if after == before:
+        raise RuntimeError(f"Strandly's run completed without applying every batch (the cursor is still {before}): {reply[-500:]}")
+    return {"cursor": after.isoformat() if after else None, "reply": reply[-1000:]}

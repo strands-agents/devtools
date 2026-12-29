@@ -10,9 +10,9 @@ in the DLQ.
 The execution role is the union of what the shipped workflows need, each grant scoped to one
 resource. pr-review-refresh: invoke the existing Strands Decider endpoint, write events to (and
 list records of) the PR review memory, read the config secret's GitHub token, scan the people
-directory for senior reviewers. authoring-feedback: start and poll one run on the agent runtime
-(Strandly reads GitHub and writes the findings table with its own grants; the table is defined
-here). Alarms have no actions (no paging or ticketing).
+directory for senior reviewers. authoring-feedback: start and poll one run on the agent runtime,
+and read the findings table's cursor to check the run moved it (Strandly reads GitHub and writes the
+table with its own grants; the table is defined here). Alarms have no actions (no paging or ticketing).
 """
 
 from __future__ import annotations
@@ -175,7 +175,7 @@ class WorkflowsStack(Stack):
             role, naming=naming, secret_arn=secret_arn, memory_id=pr_review_memory_id,
             decider_endpoint=pr_review_decider_endpoint, decider_region=decider_region,
         )
-        self._grant_authoring_feedback(role, agent_runtime_arn)
+        self._grant_authoring_feedback(role, findings, agent_runtime_arn)
 
         runtime = agentcore.Runtime(
             self,
@@ -208,6 +208,7 @@ class WorkflowsStack(Stack):
                 "STRANDLY_PR_REVIEW_DECIDER_ENDPOINT": pr_review_decider_endpoint,
                 "STRANDLY_PR_REVIEW_DECIDER_REGION": decider_region,
                 # authoring-feedback
+                "STRANDLY_AUTHORING_FEEDBACK_TABLE": findings.table_name,
                 "STRANDLY_RUNTIME_ARN": agent_runtime_arn,
             },
         )
@@ -354,8 +355,12 @@ class WorkflowsStack(Stack):
             )
         )
 
-    def _grant_authoring_feedback(self, role: iam.Role, agent_runtime_arn: str) -> None:
-        """Runs on the agent runtime (InvokeAgentRuntime starts, polls and cancels them)."""
+    def _grant_authoring_feedback(self, role: iam.Role, findings: dynamodb.Table, agent_runtime_arn: str) -> None:
+        """The table's cursor (read only), and runs on the agent runtime (InvokeAgentRuntime starts,
+        polls and cancels them)."""
+        role.add_to_policy(
+            iam.PolicyStatement(sid="AuthoringFeedbackCursor", actions=["dynamodb:GetItem"], resources=[findings.table_arn])
+        )
         role.add_to_policy(
             iam.PolicyStatement(
                 sid="AuthoringFeedbackAgentRuns",

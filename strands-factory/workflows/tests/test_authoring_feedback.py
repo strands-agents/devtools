@@ -1,7 +1,9 @@
 """authoring-feedback: the workflow starts one Strandly run and waits for it."""
 
 import logging
+import runpy
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,16 +15,22 @@ from strandly_workflows.executor import Invocation, PreparedRun
 from strandly_workflows.runs import MemoryRunStore
 
 FIRE = datetime(2026, 12, 29, 7, tzinfo=UTC)
+FakeDynamo = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests" / "fake_findings.py"))["FakeDynamo"]
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, result: tuple[str, str]) -> tuple[runs.RunRecord, list[Any]]:
+def _run(monkeypatch: pytest.MonkeyPatch, result: tuple[str, str], moves: bool = True) -> tuple[runs.RunRecord, list[Any]]:
+    """A run where Strandly ends with ``result``, having moved the cursor if ``moves``."""
+    table = af.table_ops.FindingsTable(FakeDynamo(), "findings")
     launches: list[Any] = []
 
     def run_strandly(ctx: Any, session_id: str, prompt: str) -> tuple[str, str]:
         launches.append((session_id, prompt))
+        if moves:
+            table.move_cursor("harness-sdk", None, FIRE)
         return result
 
     monkeypatch.setattr(af, "run_strandly", run_strandly)
+    monkeypatch.setattr(af, "findings_table", lambda ctx: table)
     store = MemoryRunStore()
     prepared = executor.prepare(Invocation("authoring-feedback", {"repo_config": "harness-sdk"}, FIRE), store, now=FIRE)
     assert isinstance(prepared, PreparedRun)
@@ -33,13 +41,18 @@ def test_a_run_is_one_strandly_run_with_the_skill(monkeypatch: pytest.MonkeyPatc
     record, launches = _run(monkeypatch, ("completed", "2 attached, 1 new"))
     assert record.status == runs.SUCCEEDED, record.error
     assert launches == [(f"authoring-feedback-{record.run_id}", "Use the authoring-feedback skill for repo config `harness-sdk`.")]
-    assert record.summary == {"status": "completed", "reply": "2 attached, 1 new"}
+    assert record.summary == {"cursor": FIRE.isoformat(), "reply": "2 attached, 1 new"}
 
 
 @pytest.mark.parametrize("status", ["failed", "cancelled", "timed out"])
 def test_a_strandly_run_that_does_not_complete_fails_the_workflow(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
     record, _ = _run(monkeypatch, (status, "boom"))
     assert record.status == runs.FAILED and status in (record.error or "")
+
+
+def test_a_completed_run_that_left_the_cursor_fails_the_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    record, _ = _run(monkeypatch, ("completed", "I don't have the authoring_feedback tool"), moves=False)
+    assert record.status == runs.FAILED and "without applying every batch" in (record.error or "")
 
 
 class FakeRuntime:
