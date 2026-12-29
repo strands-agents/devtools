@@ -5,7 +5,8 @@ The harness provides ``shell``, ``read``, ``write``, ``edit``, ``web_fetch``,
 ``subagent`` (depth 0 only), ``use_github`` (a GitHub token), ``use_slack`` (a Slack token and a
 Slack-triggered run, or the enabled home channel), ``schedule``, ``notify_team`` and ``set_session_title`` (depth 0, unscoped, when their backends are
 configured), ``sessions`` (any depth with a run ledger; send/cancel at depth 0, unscoped, with the
-schedules service), and the MCP tool providers. ``allowed_tools`` narrows the set for a scoped subagent
+schedules service), ``computer`` (a headless browser in the sandbox; subagents only), and the MCP tool
+providers. ``allowed_tools`` narrows the set for a scoped subagent
 (``constants.SUBAGENT_SCOPABLE_TOOLS``); the read-only lookups (MCP, ``web_search``) stay available.
 """
 
@@ -65,6 +66,11 @@ def build_tools(
         from strandly.tools.github import make_use_github
 
         tools.append(make_use_github(config.github))
+
+    if spawn_depth > 0 and allowed("computer"):
+        from strandly.tools.computer import make_computer_tool
+
+        tools.append(make_computer_tool(sandbox))
 
     # Slack replies keep their existing DM gate. The explicit operator switch additionally
     # allows shared home notifications; neither a token nor a destination alone enables them.
