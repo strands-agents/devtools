@@ -44,6 +44,9 @@ addresses, type secrets or skip a step.
    change the PR makes, in as few steps as tell the story, usually three to eight. After each step
    that matters, call `note` with what you check and what you see, in a sentence: the page treats
    the note as plain text. Then `close`.
+
+   The page also shows a motion clip per step, up to the next action. To show a toast, spinner or
+   transition, `wait` 2 to 4 seconds after the action that starts it, and `note` what should move.
 5. **Replay on the head.** `computer` `replay` with `source_run` set to the base run, a new run name
    such as `head-<number>`, and the head URL. If it stops with an error, the head behaves
    differently from the base at that step: say so in the summary and publish what the two runs hold.

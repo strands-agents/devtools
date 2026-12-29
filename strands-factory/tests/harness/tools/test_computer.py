@@ -30,6 +30,7 @@ class FakeSandbox:
         self.failures: dict[str, str] = {}
         self.crash_on: set[str] = set()
         self.screenshot = PNG
+        self.video_ms: Any = None
 
     async def write_file(self, path: str, content: bytes, **kwargs: Any) -> None:
         self.files[path] = content
@@ -51,7 +52,11 @@ class FakeSandbox:
                 return _Result(1, json.dumps({"ok": False, "error": self.failures[request["action"]]}))
             if "screenshot" in request:
                 self.files[request["screenshot"]] = self.screenshot
-            return _Result(0, json.dumps({"ok": True}))
+            reply: dict[str, Any] = {"ok": True}
+            if self.video_ms is not None:
+                reply["video_ms"] = self.video_ms
+                self.video_ms = self.video_ms + 1250 if type(self.video_ms) is int else self.video_ms
+            return _Result(0, json.dumps(reply))
         if "-e" in words and words[words.index("-e") + 1] in self.files:
             return _Result(1, "", "exists")
         return _Result(0)
@@ -523,3 +528,125 @@ def test_the_driver_listens_only_on_a_unix_socket_and_never_opens_a_debugging_po
     assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in source
     assert source.count(".listen(") == 1
     assert "server.listen(socketPath" in source
+
+
+def test_the_browser_draws_scrollbars_and_keeps_its_proxy_and_webrtc_flag():
+    source = computer_module._DRIVER_PATH.read_text()
+    launch = source[source.index("chromium.launch({") :].split("});")[0]
+
+    assert "ignoreDefaultArgs: ['--hide-scrollbars']" in launch
+    assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in launch
+    assert "proxy: { server: 'http://127.0.0.1:1', bypass: '127.0.0.1,localhost' }" in launch
+
+
+async def test_every_action_and_the_close_log_their_offset_in_the_video(computer, sandbox):
+    sandbox.video_ms = 400
+
+    await computer.act("launch", url=URL, run="r1")
+    await computer.act("click", x=1, y=2)
+    await computer.act("note", text="seen")
+    await computer.act("close")
+
+    assert [(entry["action"], entry["video_ms"]) for entry in _log(sandbox, "r1")] == [
+        ("launch", 400),
+        ("click", 1650),
+        ("note", None),
+        ("close", 2900),
+    ]
+
+
+@pytest.mark.parametrize("offset", [None, -5, "12", 1.5, True])
+async def test_a_missing_or_invalid_offset_is_logged_as_none(computer, sandbox, offset):
+    sandbox.video_ms = offset
+
+    await computer.act("launch", url=URL, run="r1")
+
+    entry = _log(sandbox, "r1")[0]
+    assert entry["video_ms"] is None
+    assert entry["screenshot"] == "step-01.png"
+
+
+async def test_replay_logs_the_offsets_of_its_own_video(computer, sandbox):
+    await _recorded_run(computer, sandbox)
+    sandbox.video_ms = 100
+
+    await computer.act("replay", source_run="base", run="head", url=URL)
+
+    offsets = [entry["video_ms"] for entry in _log(sandbox, "head") if entry["action"] != "note"]
+    assert offsets == sorted(offsets)
+    assert offsets[0] == 100 and None not in offsets
+
+
+class _Clock:
+    """A host clock that only moves when a replayed action runs (``took`` seconds) or the replay sleeps."""
+
+    def __init__(self, sandbox: FakeSandbox, took: float) -> None:
+        self.now, self.pauses, self._took = 0.0, [], took
+        execute = sandbox.execute
+
+        async def timed(command: str, **kwargs: Any) -> Any:
+            if " call " in command:
+                self.now += self._took
+            return await execute(command, **kwargs)
+
+        sandbox.execute = timed  # type: ignore[method-assign]
+
+    async def sleep(self, seconds: float) -> None:
+        self.pauses.append(seconds)
+        self.now += seconds
+
+
+def _paced(monkeypatch, sandbox: FakeSandbox, took: float) -> _Clock:
+    clock = _Clock(sandbox, took)
+    monkeypatch.setattr(computer_module, "_clock", lambda: clock.now)
+    monkeypatch.setattr(computer_module, "_sleep", clock.sleep)
+    return clock
+
+
+async def test_replay_starts_each_action_as_long_after_the_previous_as_the_base_did(computer, sandbox, monkeypatch):
+    sandbox.video_ms = 0
+    await _recorded_run(computer, sandbox)
+    clock = _paced(monkeypatch, sandbox, took=0.5)
+
+    await computer.act("replay", source_run="base", run="head", url=URL)
+
+    # Six gaps of 1.25 s in the base log (launch to close), minus the 0.5 s each replayed action took.
+    assert clock.pauses == [0.75] * 6
+
+
+async def test_replay_does_not_wait_when_the_action_took_longer_than_the_base_gap(computer, sandbox, monkeypatch):
+    sandbox.video_ms = 0
+    await _recorded_run(computer, sandbox)
+    clock = _paced(monkeypatch, sandbox, took=2)
+
+    await computer.act("replay", source_run="base", run="head", url=URL)
+
+    assert clock.pauses == []
+
+
+async def test_replay_waits_at_most_the_clip_limit_for_a_gap_the_model_thought_through(computer, sandbox, monkeypatch):
+    sandbox.video_ms = 0
+    await _recorded_run(computer, sandbox)
+    log = f"{VISUAL_DIR}/base/actions.jsonl"
+    entries = [json.loads(line) for line in sandbox.files[log].decode().splitlines()]
+    entries[1]["video_ms"] = 60_000
+    sandbox.files[log] = ("\n".join(map(json.dumps, entries)) + "\n").encode()
+    clock = _paced(monkeypatch, sandbox, took=0)
+
+    await computer.act("replay", source_run="base", run="head", url=URL)
+
+    assert clock.pauses[0] == computer_module.MAX_SECONDS
+
+
+async def test_replay_of_a_log_without_offsets_does_not_wait(computer, sandbox, monkeypatch):
+    await _recorded_run(computer, sandbox)
+    clock = _paced(monkeypatch, sandbox, took=0)
+
+    await computer.act("replay", source_run="base", run="head", url=URL)
+
+    assert clock.pauses == []
+
+
+def test_the_description_tells_the_model_to_wait_for_motion_after_the_action_that_starts_it():
+    assert "motion clip" in computer_module._DESCRIPTION
+    assert "`wait` 2-4 seconds after the action that starts it" in computer_module._DESCRIPTION

@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import base64
 import json
+import random
 import re
+import shlex
 from typing import Any
 
 import pytest
+from test_apng_clips import grey_png, indexed_png
 
 from strandly.core.config import Config, GitHubSettings
 from strandly.core.constants import SUBAGENT_SCOPABLE_TOOLS
 from strandly.core.context import RuntimeContext
+from strandly.tools import apng_clips
 from strandly.tools.computer import VISUAL_DIR
 from strandly.tools.pr_picture_page import (
     MAXIMUM_LISTED_FILES,
@@ -25,7 +29,9 @@ from strandly.tools.visual_evidence import (
     PAGE_BUDGET_BYTES,
     EvidenceError,
     Run,
+    _spans,
     build_evidence_page,
+    load_run,
     make_visual_evidence_tool,
     parse_log,
     publish_visual_evidence,
@@ -66,10 +72,31 @@ def _launch(url: str = "http://127.0.0.1:8000/") -> dict[str, Any]:
     return _shot(1, "launch", url=url)
 
 
+class _Done:
+    def __init__(self, exit_code: int = 0, stdout: str = "", stderr: str = "") -> None:
+        self.exit_code, self.stdout, self.stderr = exit_code, stdout, stderr
+
+
 class FakeSandbox:
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
         self.reads: list[str] = []
+        self.commands: list[str] = []
+        self.made_clips: dict[int, bytes] = {}
+        self.clip_result: _Done | None = None
+
+    async def write_file(self, path: str, content: bytes, **kwargs: Any) -> None:
+        self.files[path] = content
+
+    async def execute(self, command: str, **kwargs: Any) -> _Done:
+        """Plays ``apng_clips.py``: writes ``made_clips`` and their twins next to the log and reports their sizes."""
+        self.commands.append(command)
+        if self.clip_result:
+            return self.clip_result
+        run_dir = shlex.split(command)[2]
+        for step, clip in self.made_clips.items():
+            self.files[f"{run_dir}/clip-{step:02d}.png"] = self.files[f"{run_dir}/compare-{step:02d}.png"] = clip
+        return _Done(stdout="".join(f"{step} {len(clip)} {len(clip)}\n" for step, clip in self.made_clips.items()))
 
     async def read_file(self, path: str, **kwargs: Any) -> bytes:
         self.reads.append(path)
@@ -494,3 +521,359 @@ async def test_the_registered_tool_refuses_a_bad_run_name_before_reading() -> No
 
     assert result["status"] == "error"
     assert sandbox.reads == []
+
+
+def _grey_clip(*frames: bytes, width: int = 40, delays: list[int] | None = None) -> bytes:
+    """A grey clip like the twins ``apng_clips.py`` makes: each frame's bytes are brightness levels."""
+    return apng_clips.assemble([grey_png(frame, width) for frame in frames], delays or [125] * len(frames))
+
+
+def _clip(*frames: bytes, width: int = 40, delays: list[int] | None = None) -> bytes:
+    """A grey clip whose frames are made of the levels 0 and 1, which it shows as black and light grey."""
+    return _grey_clip(*(frame.translate(_LEVELS) for frame in frames), width=width, delays=delays)
+
+
+_LEVELS = bytes([0, 200, *range(2, 256)])
+QUIET = bytes(1000)
+BUSY = bytes(950) + bytes([1]) * 50
+NOISY = bytes(999) + b"\x01"
+
+
+def _timed(entries: list[dict[str, Any]], *offsets: int | None) -> list[dict[str, Any]]:
+    return [{**entry, "video_ms": offset} for entry, offset in zip(entries, offsets, strict=True)]
+
+
+def _clip_runs(
+    base_clips: dict[int, bytes],
+    head_clips: dict[int, bytes],
+    base_twins: dict[int, bytes] | None = None,
+    head_twins: dict[int, bytes] | None = None,
+) -> tuple[Run, Run]:
+    """Two runs with these clips; the twins that the comparison reads are the clips unless they are given."""
+    images = {1: _png("s1"), 2: _png("s2")}
+    base, head = _runs(images, images)
+    return (
+        Run(base.name, base.entries, base.images, base_clips, base_clips if base_twins is None else base_twins),
+        Run(head.name, head.entries, head.images, head_clips, head_clips if head_twins is None else head_twins),
+    )
+
+
+def test_clips_of_both_runs_are_shown_with_the_stills_kept_and_pass_the_sanitizer() -> None:
+    base_clips = {1: _clip(QUIET, QUIET), 2: _clip(QUIET, BUSY)}
+    head_clips = {1: _clip(QUIET, QUIET), 2: _clip(QUIET, QUIET)}
+    base, head = _clip_runs(base_clips, head_clips)
+
+    page = _through_build_page(build_evidence_page(base, head, "s"))
+
+    assert page.count("Base (motion)") == page.count("Head (motion)") == 2
+    assert sorted(_data_images(page)) == sorted(
+        [*base.images.values(), *head.images.values(), *base_clips.values(), *head_clips.values()]
+    )
+    assert re.findall(r'src="(data:image/png;base64,[A-Za-z0-9+/=]+)"', page)
+
+
+def test_a_step_differs_when_its_clips_differ_clearly_but_not_for_codec_noise() -> None:
+    base, head = _clip_runs(
+        {1: _clip(QUIET, QUIET), 2: _clip(QUIET, QUIET)},
+        {1: _clip(QUIET, NOISY), 2: _clip(QUIET, BUSY)},
+    )
+
+    page = build_evidence_page(base, head, "s")
+
+    assert "1 of 2 steps differ: 2." in page
+    assert "Step 1: open the app <span" in page and "same</span>" in page
+
+
+def test_a_change_a_frame_or_two_earlier_or_later_is_not_a_difference_but_a_missing_one_is() -> None:
+    q, b = QUIET, BUSY
+    base, head = _clip_runs(
+        {1: _clip(q, q, b, q, q, q, q), 2: _clip(q, q, b, q, q, q, q)},
+        {1: _clip(q, q, q, b, q, q, q), 2: _clip(q, q, q, q, q, q, q)},
+    )
+
+    page = build_evidence_page(base, head, "s")
+
+    assert "1 of 2 steps differ: 2." in page
+
+    base, head = _clip_runs({1: _clip(q, q, b, b, b, b, b, b, q)}, {1: _clip(q, q, b, q, q, q, q, q, q)})
+    assert "1 of 2 steps differ: 1." in build_evidence_page(base, head, "s")
+
+
+def _bar(columns: int) -> bytes:
+    """A 40 x 25 frame with the left ``columns`` columns in colour 1."""
+    return bytes([1] * columns + [0] * (40 - columns)) * 25
+
+
+def test_an_animation_caught_at_other_moments_is_not_a_difference() -> None:
+    base, head = _clip_runs(
+        {1: _clip(*map(_bar, (0, 0, 8, 16, 24, 32, 32, 32)), delays=[40] * 8)},
+        {1: _clip(*map(_bar, (0, 0, 4, 12, 20, 28, 32, 32)), delays=[40] * 8)},
+    )
+
+    assert "0 of 2 steps differ." in build_evidence_page(base, head, "s")
+
+
+def test_a_small_change_that_lasts_one_frame_is_a_difference() -> None:
+    quiet = bytes(200 * 100)
+    strip = bytes([0] * 196 + [1] * 4) * 4 + bytes(200 * 96)
+    base, head = _clip_runs(
+        {1: _clip(*[quiet] * 5, strip, *[quiet] * 5, width=200, delays=[40] * 11)},
+        {1: _clip(*[quiet] * 11, width=200, delays=[40] * 11)},
+    )
+
+    assert "1 of 2 steps differ: 1." in build_evidence_page(base, head, "s")
+
+
+def test_frames_are_compared_by_their_time_not_their_number() -> None:
+    q, b = QUIET, BUSY
+    base = _clip(q, b, q, delays=[1000, 125, 1500])
+
+    near, far = _clip(q, b, q, delays=[1200, 125, 1300]), _clip(q, b, q, delays=[1600, 125, 900])
+
+    assert "0 of 2 steps differ." in build_evidence_page(*_clip_runs({1: base}, {1: near}), "s")
+    assert "1 of 2 steps differ: 1." in build_evidence_page(*_clip_runs({1: base}, {1: far}), "s")
+
+
+def _shown(blue: int) -> bytes:
+    """A shown clip of one flat colour whose blue is ``blue`` (a level of the clips' 3-3-2 palette)."""
+    palette = bytes([108, 108, 85] if blue == 85 else [144, 144, 170])
+    return apng_clips.assemble([indexed_png(bytes(1000), 40, palette)] * 3, [125] * 3)
+
+
+def test_a_flat_area_that_codec_noise_moves_to_the_next_blue_level_of_the_palette_is_not_a_difference() -> None:
+    flat = bytes([128]) * 1000
+    twin = _grey_clip(flat, flat, flat)
+    nudged = _grey_clip(*[bytes([130]) * 1000] * 3)
+
+    base, head = _clip_runs({1: _shown(85)}, {1: _shown(170)}, {1: twin}, {1: nudged})
+    assert "0 of 2 steps differ." in build_evidence_page(base, head, "s")
+
+
+def test_a_flat_area_that_changes_brightness_clearly_is_a_difference() -> None:
+    flat = _grey_clip(*[bytes([128]) * 1000] * 3)
+    darker = _grey_clip(*[bytes([128 - 2 * 40]) * 1000] * 3)
+
+    assert "1 of 2 steps differ: 1." in build_evidence_page(*_clip_runs({1: flat}, {1: darker}), "s")
+
+
+def test_a_clip_cut_by_the_size_limit_is_compared_only_up_to_its_cut() -> None:
+    q, b = QUIET, BUSY
+    cut = _clip(q, q, q, delays=[100, 100, 200])
+    full = _clip(q, q, q, q, b, b, delays=[100, 100, 200, 600, 300, 300])
+    held = _clip(q, q, q, delays=[100, 100, 1500])
+
+    assert "0 of 2 steps differ." in build_evidence_page(*_clip_runs({1: cut}, {1: full}), "s")
+    assert "1 of 2 steps differ: 1." in build_evidence_page(*_clip_runs({1: held}, {1: full}), "s")
+
+
+def test_clips_of_unequal_length_are_compared_only_over_the_frames_both_have() -> None:
+    q, b = QUIET, BUSY
+    # The base run's gap included the model's thinking time, the replay's did not.
+    base, head = _clip_runs({1: _clip(*[q] * 20)}, {1: _clip(*[q] * 5)})
+    assert "0 of 2 steps differ." in build_evidence_page(base, head, "s")
+
+    base, head = _clip_runs({1: _clip(q, q, b, *[q] * 17)}, {1: _clip(q, q, q, q, q)})
+    assert "1 of 2 steps differ: 1." in build_evidence_page(base, head, "s")
+
+    base, head = _clip_runs({1: _clip(q, q, q, q, q)}, {1: _clip(q, q, b, *[q] * 17)})
+    assert "1 of 2 steps differ: 1." in build_evidence_page(base, head, "s")
+
+
+def test_clips_that_are_not_comparable_count_as_different() -> None:
+    base, head = _clip_runs({1: _clip(QUIET)}, {1: _clip(bytes(800))})
+    assert "1 of 2 steps differ: 1." in build_evidence_page(base, head, "s")
+
+    base, head = _clip_runs({1: _clip(QUIET)}, {1: _clip(QUIET)[:-30]})
+    assert "1 of 2 steps differ: 1." in build_evidence_page(base, head, "s")
+
+    # A clip that is not grey (its pixels are palette indexes, not brightness) cannot be compared.
+    base, head = _clip_runs({1: _clip(QUIET)}, {1: _shown(85)})
+    assert "1 of 2 steps differ: 1." in build_evidence_page(base, head, "s")
+
+    # Image data before the first frame header (a clip not made by apng_clips.py) is malformed, not a crash.
+    clip = _clip(QUIET)
+    control = clip.index(b"fcTL") - 4
+    shifted = clip[:control] + clip[control + 38 :] + clip[control : control + 38]
+    base, head = _clip_runs({1: _clip(QUIET)}, {1: shifted})
+    assert "1 of 2 steps differ: 1." in build_evidence_page(base, head, "s")
+
+
+def test_a_step_with_a_clip_in_one_run_only_shows_no_motion() -> None:
+    base, head = _clip_runs({1: _clip(QUIET)}, {})
+
+    page = build_evidence_page(base, head, "s")
+
+    assert "(motion)" not in page
+    assert "0 of 2 steps differ" in page
+
+
+def test_runs_without_clips_render_without_motion() -> None:
+    base, head = _clip_runs({}, {})
+
+    page = build_evidence_page(base, head, "s")
+
+    assert "(motion)" not in page and "motion clips of steps" not in page
+
+
+def _heavy(seed: int) -> bytes:
+    pixels = random.Random(seed).randbytes(1000)
+    return _clip(pixels, pixels[::-1], pixels)
+
+
+def _page_size(base: Run, head: Run, budget: int | None = None) -> int:
+    return len(build_evidence_page(base, head, "s", *([budget] if budget else [])).encode())
+
+
+def test_clips_are_the_first_to_go_and_the_page_names_them() -> None:
+    base, head = _clip_runs(
+        {step: _heavy(step) for step in (1, 2)},
+        {step: _heavy(step + 10) for step in (1, 2)},
+        {step: _clip(QUIET) for step in (1, 2)},
+        {step: _clip(BUSY) for step in (1, 2)},
+    )
+    stills_only = _page_size(*_clip_runs({}, {}))
+
+    page = build_evidence_page(base, head, "s", budget=stills_only + 3_000)
+
+    assert "Base (motion)" not in page
+    assert "Step 1:" in page and "Step 2:" in page
+    assert "motion clips of steps 1 (differs), 2 (differs)." in page
+    assert _page_size(base, head) > stills_only + 3_000
+
+
+def test_clips_of_steps_that_differ_are_kept_before_the_others() -> None:
+    same = {1: _heavy(1), 2: _heavy(2)}
+    base, head = _clip_runs(same, {1: same[1], 2: _heavy(20)}, {step: _clip(QUIET) for step in (1, 2)}, {1: _clip(QUIET), 2: _clip(BUSY)})
+    stills_only = _page_size(*_clip_runs({}, {}))
+    one_pair = (_page_size(base, head) - stills_only) // 2
+
+    page = build_evidence_page(base, head, "s", budget=stills_only + 2_500 + one_pair * 3 // 2)
+
+    assert page.count("Base (motion)") == 1
+    assert page.index("Base (motion)") > page.index("Step 2:")
+    assert "motion clips of steps 1." in page
+
+
+def test_a_step_left_out_is_not_also_listed_as_a_step_without_clips() -> None:
+    base_images = {step: _png(f"b{step}", 100_000) for step in (1, 2, 3)}
+    base, head = _runs(base_images, {step: _png(f"h{step}", 100_000) for step in (1, 2, 3)})
+    base = Run(base.name, base.entries, base.images, {3: _heavy(3)}, {3: _clip(QUIET)})
+    head = Run(head.name, head.entries, head.images, {3: _heavy(4)}, {3: _clip(BUSY)})
+
+    page = build_evidence_page(base, head, "s", budget=650_000)
+
+    assert "steps 3 (differs)." in page
+    assert "motion clips of steps" not in page
+
+
+@pytest.mark.parametrize("offset", ["12", -1, 1.5, True, [1]])
+def test_a_log_whose_video_offset_is_not_a_non_negative_integer_is_an_error(offset: Any) -> None:
+    raw = _log({**_launch(), "video_ms": offset})
+
+    with pytest.raises(EvidenceError, match="not a computer action log"):
+        parse_log(raw, "base-1")
+
+
+def test_a_log_with_video_offsets_or_without_them_is_accepted() -> None:
+    assert parse_log(_log({**_launch(), "video_ms": 0}, _shot(2)), "base-1")[1]["step"] == 2
+    assert parse_log(_log({**_launch(), "video_ms": None}), "base-1")
+
+
+def _timed_sandbox() -> FakeSandbox:
+    sandbox = FakeSandbox()
+    entries = [_launch(), _shot(2, "click", x=5, y=6), _note(3, "n"), _shot(4, "wait", seconds=3)]
+    close = {"step": 5, "action": "close", "args": {}, "screenshot": None, "note": None}
+    timed = [*_timed(entries, 400, 1650, None, 5100), {**close, "video_ms": 6000}]
+    sandbox.add_run("base-1", timed, {f"step-0{n}.png": _png(f"b{n}") for n in (1, 2, 4)})
+    return sandbox
+
+
+async def test_clips_are_made_in_the_sandbox_from_the_logged_offsets_only() -> None:
+    sandbox = _timed_sandbox()
+    sandbox.made_clips = {1: _clip(QUIET), 2: _clip(QUIET, BUSY)}
+
+    run = await load_run(sandbox, "base-1")
+
+    run_dir = f"{VISUAL_DIR}/base-1"
+    assert sandbox.files[f"{run_dir}/apng_clips.py"] == open(apng_clips.__file__, "rb").read()
+    assert len(sandbox.commands) == 1
+    assert shlex.split(sandbox.commands[0]) == [
+        "python3", f"{run_dir}/apng_clips.py", run_dir, "1:400:1650", "2:1650:6000",
+    ]
+    assert run.clips == run.twins == sandbox.made_clips
+    assert run.clip_error == ""
+
+
+def test_a_wait_has_no_clip_and_its_time_belongs_to_the_step_before() -> None:
+    wait = {"action": "wait", "args": {"seconds": 3}}
+    entries = [
+        {"step": 1, "action": "click", "screenshot": "a", "video_ms": 100},
+        {"step": 2, **wait, "screenshot": "b", "video_ms": 900},
+        {"step": 3, **wait, "screenshot": "c", "video_ms": 4000},
+        {"step": 4, "action": "screenshot", "screenshot": "d", "video_ms": 7000},
+        {"step": 5, "action": "close", "screenshot": None, "video_ms": 8000},
+    ]
+    assert _spans(entries) == [(1, 100, 7000), (4, 7000, 8000)]
+    assert _spans(entries[:3]) == []
+
+
+async def test_a_run_logged_without_offsets_makes_no_clips_and_runs_nothing() -> None:
+    sandbox = _sandbox_with_runs()
+
+    run = await load_run(sandbox, "base-1")
+
+    assert run.clips == {} and run.clip_error == ""
+    assert sandbox.commands == []
+    assert not any(path.endswith(".py") for path in sandbox.files)
+
+
+async def test_a_failed_clip_script_keeps_the_stills_and_the_page_says_why() -> None:
+    sandbox = _timed_sandbox()
+    sandbox.clip_result = _Done(1, "", "ffmpeg: not found")
+
+    run = await load_run(sandbox, "base-1")
+
+    assert run.clips == {} and "ffmpeg: not found" in run.clip_error
+    assert len(run.images) == 3
+    head = Run("head-1", run.entries, run.images)
+    assert "No motion clips for run base-1: ffmpeg: not found" in build_evidence_page(run, head, "s")
+
+
+async def test_a_clip_the_script_reports_too_big_or_for_another_step_is_not_read() -> None:
+    sandbox = _timed_sandbox()
+    sandbox.made_clips = {2: _clip(QUIET), 9: _clip(QUIET)}
+    sandbox.clip_result = _Done(0, f"2 {apng_clips.MAX_CLIP_BYTES + 1} 100\n9 100 100\n")
+    sandbox.files[f"{VISUAL_DIR}/base-1/clip-02.png"] = b"x" * 10
+    sandbox.files[f"{VISUAL_DIR}/base-1/clip-09.png"] = b"x" * 10
+
+    run = await load_run(sandbox, "base-1")
+
+    assert run.clips == run.twins == {}
+    assert not any(path.endswith(("clip-02.png", "clip-09.png")) for path in sandbox.reads)
+
+
+async def test_a_clip_that_is_bigger_than_the_script_said_is_dropped() -> None:
+    sandbox = _timed_sandbox()
+    sandbox.made_clips = {2: _clip(QUIET), 4: _clip(BUSY)}
+    sandbox.clip_result = _Done(0, "2 100 100\n4 100 100\n")
+    run_dir = f"{VISUAL_DIR}/base-1"
+    sandbox.files[f"{run_dir}/clip-02.png"] = sandbox.files[f"{run_dir}/compare-02.png"] = _clip(QUIET)
+    sandbox.files[f"{run_dir}/clip-04.png"] = b"x" * (apng_clips.MAX_CLIP_BYTES + 1)
+    sandbox.files[f"{run_dir}/compare-04.png"] = _clip(BUSY)
+
+    run = await load_run(sandbox, "base-1")
+
+    assert list(run.clips) == list(run.twins) == [2]
+
+
+@pytest.mark.parametrize("line", ["nonsense", "1", "1 2", "1 2 3 4", "a b c", "-1 5 5", "1 2 2.5"])
+async def test_an_unexpected_line_from_the_clip_script_is_an_error_not_an_exception(line: str) -> None:
+    sandbox = _timed_sandbox()
+    sandbox.clip_result = _Done(0, f"2 100 100\n{line}\n")
+    sandbox.files[f"{VISUAL_DIR}/base-1/clip-02.png"] = sandbox.files[f"{VISUAL_DIR}/base-1/compare-02.png"] = _clip(QUIET)
+
+    run = await load_run(sandbox, "base-1")
+
+    assert run.clips == run.twins == {}
+    assert run.clip_error == "the clip script printed an unexpected line"
+    assert len(run.images) == 3

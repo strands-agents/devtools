@@ -30,6 +30,7 @@ the head, and publishes the evidence page itself. You start it and report what i
 
 ## Limits
 
-The page shows screenshots, not video: GitHub Artifacts cannot play it. A step is marked as
-differing when its two screenshots are not identical, so a clock or an animation marks a step too.
+The page shows still screenshots and short motion clips (animated PNG, since GitHub Artifacts cannot
+play video). A step is marked as differing when its two screenshots are not identical or its two motion
+clips differ, so a clock or an animation marks a step too.
 The apps run only on 127.0.0.1 inside the sandbox, and nothing in the page is loaded from outside.

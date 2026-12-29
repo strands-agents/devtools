@@ -12,6 +12,14 @@ const VIEWPORT = { width: 1280, height: 800 };
 const SETTLE_MS = 500;
 const JPEG_QUALITY = 70;
 const NAVIGATION_TIMEOUT_MS = 30000;
+// The video's clock starts with its first frame, which the browser only produces when the screen changes, so
+// the video starts some time after the page. So that the clip script can tell how much, the driver
+// flashes the blank page black for FLASH_MS, FLASH_AFTER_MS after it starts its own clock, and writes when the
+// flash ended (in milliseconds on that clock) to FLASH_FILE.
+const FLASH_AFTER_MS = 800;
+const FLASH_MS = 300;
+const FLASH_SETTLE_MS = 400;
+const FLASH_FILE = 'video-flash.json';
 const IDLE_MS = 15 * 60 * 1000;
 const SOCKET = 'driver.sock';
 
@@ -32,6 +40,7 @@ async function serve(sockDir, runDir) {
   // WebSockets fail too, not only the requests the route below sees. WebRTC would bypass the proxy
   // with UDP, so it may not send any that is not proxied.
   const browser = await chromium.launch({
+    ignoreDefaultArgs: ['--hide-scrollbars'],
     args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
     proxy: { server: 'http://127.0.0.1:1', bypass: '127.0.0.1,localhost' },
   });
@@ -46,6 +55,22 @@ async function serve(sockDir, runDir) {
   });
   const page = await context.newPage();
   context.on('page', (popup) => popup.close());
+  const startedAt = Date.now();
+  const videoMs = () => Date.now() - startedAt;
+  const paint = (colour) =>
+    page.evaluate(
+      (background) => {
+        document.documentElement.style.background = background;
+        return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      },
+      colour,
+    );
+  await page.waitForTimeout(FLASH_AFTER_MS);
+  await paint('#000');
+  await page.waitForTimeout(FLASH_MS);
+  await paint('#fff');
+  fs.writeFileSync(path.join(runDir, FLASH_FILE), JSON.stringify({ flash_end_ms: videoMs() }));
+  await page.waitForTimeout(FLASH_SETTLE_MS);
   const video = page.video();
   let closing = false;
 
@@ -72,19 +97,23 @@ async function serve(sockDir, runDir) {
   async function handle(request) {
     if (request.action === 'close') {
       closing = true;
+      const closedAt = videoMs();
       await context.close();
       await video.saveAs(path.join(runDir, 'video.webm'));
       await video.delete();
       await browser.close();
-      return { ok: true, closing: true };
+      return { ok: true, closing: true, video_ms: closedAt };
     }
     if (!Object.hasOwn(steps, request.action)) throw new Error(`unknown action: ${request.action}`);
+    // When the action starts, in milliseconds on the driver's clock: the evidence page cuts each step's clip
+    // from here to the next step's offset, so a clip shows the action's effect.
+    const startedMs = videoMs();
     await steps[request.action](request);
     await page.waitForTimeout(SETTLE_MS);
     await page.screenshot({ path: request.screenshot });
     // A smaller copy of the screenshot for the evidence page, which has a 2 MB limit.
     await page.screenshot({ path: request.screenshot.replace(/\.png$/, '.jpg'), type: 'jpeg', quality: JPEG_QUALITY });
-    return { ok: true };
+    return { ok: true, video_ms: startedMs };
   }
 
   let queue = Promise.resolve();
