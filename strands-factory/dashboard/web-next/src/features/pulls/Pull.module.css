@@ -151,6 +151,7 @@
   bottom: 0;
   z-index: 60;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-height: var(--pull-action-h);
@@ -171,6 +172,15 @@
 }
 .actionBar > * {
   min-height: 40px;
+}
+/* "Merge unavailable: …" — a full-width line above the buttons; the page reserves its height. */
+.actionBar > .actionHint {
+  flex-basis: 100%;
+  min-height: 0;
+  line-height: 1.3;
+}
+.pageWithHint {
+  padding-bottom: calc(var(--pull-action-h) + 24px + var(--mantine-spacing-md));
 }
 
 /* --- Files ------------------------------------------------------------------------------------- */

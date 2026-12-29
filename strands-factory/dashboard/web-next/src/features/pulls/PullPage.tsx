@@ -9,12 +9,14 @@ import {
   ActionIcon,
   Badge,
   Button,
+  Checkbox,
   Drawer,
   Group,
   Paper,
   SegmentedControl,
   Stack,
   Text,
+  TextInput,
   Textarea,
   Tooltip,
 } from "@mantine/core";
@@ -32,14 +34,18 @@ import { itemToSessionId } from "../../lib/sessionId";
 import { Markdown } from "../../components/Markdown";
 import { ErrorBlock, LoadingBlock } from "../../components/StateBlock";
 import {
+  deleteHeadBranch,
   fetchEarlierPages,
   fetchPullDetail,
   hasEarlier,
+  mergeBlocker,
+  mergePull,
   mergeRefreshedConversation,
   notLoadedCount,
   submitReview,
   withConversation,
   withEarlierConversation,
+  type MergeMethod,
   type PullDetail,
   type ReviewEvent,
   type TimelineItem,
@@ -393,6 +399,105 @@ function ReviewDrawer({
   );
 }
 
+// --- Merge drawer ---------------------------------------------------------------------------------
+
+export interface MergeChoice {
+  method: MergeMethod;
+  title: string;
+  deleteBranch: boolean;
+}
+
+function MergeDrawer({
+  opened,
+  onClose,
+  onSubmit,
+  pr,
+}: {
+  opened: boolean;
+  onClose: () => void;
+  onSubmit: (choice: MergeChoice) => Promise<void>;
+  pr: PullDetail | null;
+}) {
+  const narrow = useMediaQuery("(max-width: 48em)", true, { getInitialValueInEffect: false });
+  const [method, setMethod] = useState<MergeMethod>("squash");
+  const [title, setTitle] = useState("");
+  const [deleteBranch, setDeleteBranch] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const canDeleteBranch = !!pr && !pr.isCrossRepository;
+  // Each open starts from the defaults for THIS PR (squash, GitHub's squash title, delete branch).
+  useEffect(() => {
+    if (!opened || !pr) return;
+    setMethod("squash");
+    setTitle(`${pr.title} (#${pr.number})`);
+    setDeleteBranch(!pr.isCrossRepository);
+    // Keyed on identity, not `pr`: a quiet reload while the drawer is open must not wipe edits.
+  }, [opened, pr?.repo, pr?.number]);
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await onSubmit({ method, title, deleteBranch: canDeleteBranch && deleteBranch });
+      onClose();
+    } catch {
+      /* the page already showed GitHub's error; keep the drawer open to retry */
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Drawer
+      opened={opened}
+      onClose={onClose}
+      position={narrow ? "bottom" : "right"}
+      size={narrow ? "auto" : "md"}
+      title="Merge pull request"
+      radius={narrow ? "lg" : 0}
+      withCloseButton
+      styles={{ content: narrow ? { paddingBottom: "var(--safe-bottom)" } : undefined }}
+    >
+      {pr ? (
+        <Stack gap="sm">
+          <Text size="sm" c="dimmed">
+            <span className={classes.ref}>{pr.headRefName}</span> into <span className={classes.ref}>{pr.baseRefName}</span>
+          </Text>
+          <SegmentedControl
+            fullWidth
+            value={method}
+            onChange={(v) => setMethod(v as MergeMethod)}
+            data={[
+              { value: "squash", label: "Squash" },
+              { value: "merge", label: "Merge commit" },
+              { value: "rebase", label: "Rebase" },
+            ]}
+            styles={{ label: { minHeight: 36, display: "flex", alignItems: "center", justifyContent: "center" } }}
+          />
+          {method !== "rebase" ? (
+            <TextInput
+              label="Commit title"
+              value={title}
+              onChange={(e) => setTitle(e.currentTarget.value)}
+              placeholder="Leave empty for GitHub's default"
+              size="sm"
+            />
+          ) : (
+            <Text size="xs" c="dimmed">
+              Rebase replays each commit onto {pr.baseRefName}; there is no merge commit to title.
+            </Text>
+          )}
+          <Checkbox
+            label={canDeleteBranch ? `Delete ${pr.headRefName} after merge` : "Branch is in a fork — not deleted"}
+            checked={canDeleteBranch && deleteBranch}
+            disabled={!canDeleteBranch}
+            onChange={(e) => setDeleteBranch(e.currentTarget.checked)}
+          />
+          <Button h={44} color="violet" loading={busy} onClick={submit}>
+            {method === "squash" ? "Squash and merge" : method === "rebase" ? "Rebase and merge" : "Create merge commit"}
+          </Button>
+        </Stack>
+      ) : null}
+    </Drawer>
+  );
+}
+
 // --- Page -----------------------------------------------------------------------------------------
 
 export function PullPage() {
@@ -415,6 +520,7 @@ export function PullPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   // Files stays mounted once visited: no refetch + collapse/wrap/composer state survives tab switches.
   const [filesVisited, setFilesVisited] = useState(tab === "files");
@@ -426,6 +532,7 @@ export function PullPage() {
   useEffect(() => {
     setLoaded((prev) => (prev && prev.repo === repo && prev.number === number ? prev : null));
     setReviewOpen(false);
+    setMergeOpen(false);
     setLoadingEarlier(false);
     setError(null);
   }, [repo, number]);
@@ -524,6 +631,36 @@ export function PullPage() {
     [client, pr, reload],
   );
 
+  // Merge under the user's token, pinned to the head SHA on screen: a push since then makes GitHub
+  // refuse (409) instead of merging commits nobody looked at. Branch deletion is best-effort.
+  const blocker = pr ? mergeBlocker(pr) : null;
+  const onMerge = useCallback(
+    async ({ method, title, deleteBranch }: MergeChoice) => {
+      if (!client || !pr || !pr.headOid || mergeBlocker(pr)) return;
+      const key = `${pr.repo}#${pr.number}`;
+      try {
+        await mergePull(client, pr.repo, pr.number, { method, sha: pr.headOid, title });
+      } catch (e) {
+        notifications.show({ color: "red", title: "Merge failed", message: e instanceof Error ? e.message : String(e) });
+        throw e;
+      }
+      notifications.show({ color: "violet", message: `Merged ${key}` });
+      if (deleteBranch) {
+        try {
+          await deleteHeadBranch(client, pr.repo, pr.headRefName);
+          notifications.show({ color: "gray", message: `Deleted branch ${pr.headRefName}` });
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          // 422 "Reference does not exist": the repo's auto-delete-on-merge already removed it.
+          if (!msg.startsWith("GitHub 422"))
+            notifications.show({ color: "yellow", message: `Merged, but couldn't delete ${pr.headRefName}: ${msg}` });
+        }
+      }
+      if (routeRef.current === key) reload();
+    },
+    [client, pr, reload],
+  );
+
   const header = (
     <div className={classes.sticky}>
       <ActionIcon variant="subtle" color="gray" size={40} aria-label="Back" onClick={goBack}>
@@ -568,7 +705,7 @@ export function PullPage() {
   }
 
   return (
-    <div className={`${classes.root} ${classes.page}`}>
+    <div className={`${classes.root} ${classes.page} ${pr && pr.state !== "merged" && pr.state !== "closed" && blocker ? classes.pageWithHint : ""}`}>
       {header}
       <Stack gap="sm" mt="sm">
         {loading && !pr ? <LoadingBlock label="Loading pull request…" /> : null}
@@ -640,8 +777,24 @@ export function PullPage() {
 
       {pr && pr.state !== "merged" && pr.state !== "closed" ? (
         <div className={classes.actionBar}>
-          <Button fullWidth h={44} radius="xl" disabled={!canWrite} onClick={() => setReviewOpen(true)}>
+          {blocker ? (
+            <Text className={classes.actionHint} size="xs" c="dimmed">
+              Merge unavailable: {blocker}
+            </Text>
+          ) : null}
+          <Button h={44} radius="xl" style={{ flex: 1 }} disabled={!canWrite} onClick={() => setReviewOpen(true)}>
             Review
+          </Button>
+          <Button
+            h={44}
+            radius="xl"
+            color="violet"
+            variant={blocker ? "light" : "filled"}
+            disabled={!canWrite || !!blocker}
+            title={blocker ?? "Merge this pull request"}
+            onClick={() => setMergeOpen(true)}
+          >
+            Merge
           </Button>
           <Button variant="light" color="gray" h={44} radius="xl" onClick={() => setTab(tab === "files" ? "conversation" : "files")}>
             {tab === "files" ? "Conversation" : "Files"}
@@ -650,6 +803,7 @@ export function PullPage() {
       ) : null}
 
       <ReviewDrawer opened={reviewOpen} onClose={() => setReviewOpen(false)} onSubmit={onReview} />
+      <MergeDrawer opened={mergeOpen} onClose={() => setMergeOpen(false)} onSubmit={onMerge} pr={pr} />
     </div>
   );
 }

@@ -81,7 +81,7 @@ Feature modules own their GitHub queries (`features/<area>/data.ts` on `client.g
   older-page seam (`prependPage`). A call with no stored result shows a dimmed dash, not a spinner.
 - **Newest first, deduped by item.** Every list sorts by `updatedAt` desc; a GitHub item appears
   once with its reasons as chips.
-- **Writes are the user's own words/decisions** (comment, review, assign, label, close) under the
+- **Writes are the user's own words/decisions** (comment, review, merge, assign, label, close) under the
   user's token. The portal never posts AI content with the user's token.
 - **Voice messages are attachments.** The composer's record button attaches the recording
   (≤ 5 min) like any file, and a message may carry only attachments. The agent hears it if its
@@ -156,7 +156,7 @@ and a full page reload / PWA cold start fetches again.
 | What is cached | every GraphQL **query** and REST **GET** through the client, keyed by document + variables (key-order-stable) or by path + `accept` header — Today's feed, Issues/PRs first pages and cursor pages, issue/PR detail, earlier-comment pages, PR file pages. A read whose answer depends on state the request doesn't name adds it to the key via `vary` — PR file pages are keyed by the head commit, so a diff fetched under an older head is never shown under a newer one |
 | TTL / size | **`GITHUB_READ_TTL_MS` = 10 min**; at most 100 entries (oldest evicted first). Concurrent reads of one key share one request; errors are never cached |
 | Bypass (`fresh: true`) | the **Refresh** button on Today, Issues, PRs, an issue and a PR; Today's 2-minute poll and tab-return refetch. After a fresh first page, that list's "Load more" pages are fetched fresh too (a cached page 2 under a just-refreshed page 1 would skip rows). Fresh results replace the cached copy |
-| Invalidation | **every write through the client clears the whole cache** (comment, review, line comment, assign, label, close/reopen) — the quiet refetch after a write therefore always hits the network, and the lists reflect what you just did. Whole-cache on purpose: one label change touches the issue, every Issues search it appears in and the Today feed, and mapping writes to affected keys is exactly the bookkeeping that goes stale; writes are rare human actions, so the cost is one refetch per page visited afterwards |
+| Invalidation | **every write through the client clears the whole cache** (comment, review, line comment, merge, branch delete, assign, label, close/reopen) — the quiet refetch after a write therefore always hits the network, and the lists reflect what you just did. Whole-cache on purpose: one label change touches the issue, every Issues search it appears in and the Today feed, and mapping writes to affected keys is exactly the bookkeeping that goes stale; writes are rare human actions, so the cost is one refetch per page visited afterwards |
 | What the UI says | Today's "Updated x ago" is the time of the real fetch, not of the cache hit |
 | Not cached | `viewer` (token validation, once per client), the dashboard API (`/api/*` — sessions, chat, work products) — those are live by design |
 
@@ -237,8 +237,8 @@ The token is used for exactly three things:
    and what `portal-<login>-…` session ids carry.
 2. **Reads** — the org-scoped searches behind Today / Issues / PRs, issue and PR detail, and the PR
    files (works for private repos, 5000/hr authenticated).
-3. **Your own writes** — comments and reviews you typed yourself, assign, add/remove labels,
-   close/reopen (your words and decisions, under your identity).
+3. **Your own writes** — comments and reviews you typed yourself, merging a PR (and deleting its
+   head branch), assign, add/remove labels, close/reopen (your words and decisions, under your identity).
 
 The token is **never** used to post AI-generated content; the agent posts through its own
 credentials, and chatting with it (`/api/chat`) carries no GitHub token at all.
@@ -260,7 +260,9 @@ credentials, and chatting with it (`/api/chat`) carries no GitHub token at all.
 ### Recommended scopes + XSS caveat
 
 Use a **fine-grained PAT** scoped to the orgs in Settings → Scope, with the narrowest access that
-lets you review: Pull requests (read + write), Issues (read + write), Metadata (read). `localStorage`
+lets you review: Pull requests (read + write), Issues (read + write), Metadata (read). Add
+Contents (read + write) only if you want to **Merge** from the PR page — GitHub requires it to merge
+and to delete the head branch; without it Merge fails with GitHub's 403 and nothing else changes. `localStorage`
 is readable by any script on the origin, so a successful XSS could leak the token — keep scopes
 minimal and org-limited, and **Clear token** when done on a shared machine.
 

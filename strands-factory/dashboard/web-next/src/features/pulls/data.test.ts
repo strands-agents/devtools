@@ -6,7 +6,11 @@ import {
   buildTimeline,
   checkStatus,
   ciState,
+  deleteHeadBranch,
   effectiveFilter,
+  headRefPath,
+  mergeBlocker,
+  mergePull,
   fetchPullFiles,
   filesPath,
   filterClause,
@@ -260,12 +264,92 @@ describe("mapPullDetail", () => {
       headOid: "abc",
       ciState: "pending",
       ciRaw: "PENDING",
+      mergeStateStatus: null,
+      isCrossRepository: false,
     });
     expect(d.timeline).toHaveLength(1);
     expect(d.checks).toEqual([{ name: "t", status: "pending", url: null }]);
   });
+  it("carries mergeStateStatus and isCrossRepository when GitHub reports them", () => {
+    const pr = { ...data.repository!.pullRequest!, mergeStateStatus: "CLEAN" as const, isCrossRepository: true };
+    const d = mapPullDetail({ repository: { pullRequest: pr } }, "o/r", 1);
+    expect(d.mergeStateStatus).toBe("CLEAN");
+    expect(d.isCrossRepository).toBe(true);
+  });
+  it("asks GitHub for the merge gate fields", () => {
+    expect(PULL_DETAIL_QUERY).toMatch(/\bmergeStateStatus\b/);
+    expect(PULL_DETAIL_QUERY).toMatch(/\bisCrossRepository\b/);
+  });
   it("throws when the PR is missing", () => {
     expect(() => mapPullDetail({ repository: { pullRequest: null } }, "o/r", 9)).toThrow(/not found/);
+  });
+});
+
+describe("mergeBlocker", () => {
+  const ok: Parameters<typeof mergeBlocker>[0] = {
+    state: "open",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    reviewDecision: "APPROVED",
+    ciState: "success",
+    headOid: "abc",
+  };
+  it("allows an open, approved, clean PR with green checks", () => {
+    expect(mergeBlocker(ok)).toBeNull();
+    expect(mergeBlocker({ ...ok, mergeStateStatus: "HAS_HOOKS" })).toBeNull();
+    expect(mergeBlocker({ ...ok, ciState: null })).toBeNull(); // no checks configured
+  });
+  it.each([
+    [{ state: "merged" as const }, /merged/i],
+    [{ state: "closed" as const }, /closed/i],
+    [{ state: "draft" as const, isDraft: true }, /draft/i],
+    [{ mergeStateStatus: "DRAFT" as const }, /draft/i],
+    [{ mergeable: "CONFLICTING" as const }, /conflicts/i],
+    [{ mergeStateStatus: "DIRTY" as const }, /conflicts/i],
+    [{ reviewDecision: "REVIEW_REQUIRED" as const }, /approving review/i],
+    [{ reviewDecision: null }, /approving review/i],
+    [{ reviewDecision: "CHANGES_REQUESTED" as const }, /changes were requested/i],
+    [{ ciState: "failure" as const }, /failing/i],
+    [{ ciState: "pending" as const }, /still running/i],
+    [{ mergeStateStatus: "UNSTABLE" as const }, /failing/i],
+    [{ mergeStateStatus: "BEHIND" as const }, /behind/i],
+    [{ mergeStateStatus: "BLOCKED" as const }, /branch protection/i],
+    [{ mergeStateStatus: "UNKNOWN" as const }, /still checking/i],
+    [{ mergeStateStatus: null }, /still checking/i],
+    [{ mergeable: "UNKNOWN" as const }, /still checking/i],
+    [{ headOid: null }, /still checking/i],
+  ])("blocks %o", (patch, reason) => {
+    expect(mergeBlocker({ ...ok, ...patch })).toMatch(reason);
+  });
+});
+
+describe("mergePull", () => {
+  it("PUTs the merge with the method and the head SHA the user saw", async () => {
+    const rest = vi.fn().mockResolvedValue({ merged: true });
+    await mergePull({ rest } as unknown as GitHubClient, "o/r", 7, { method: "squash", sha: "abc", title: "  T (#7) " });
+    expect(rest).toHaveBeenCalledWith("PUT", "/repos/o/r/pulls/7/merge", { merge_method: "squash", sha: "abc", commit_title: "T (#7)" });
+  });
+  it("omits an empty title (GitHub's default) and any title for rebase", async () => {
+    const rest = vi.fn().mockResolvedValue({});
+    const client = { rest } as unknown as GitHubClient;
+    await mergePull(client, "o/r", 7, { method: "merge", sha: "abc", title: "  " });
+    await mergePull(client, "o/r", 7, { method: "rebase", sha: "def", title: "ignored" });
+    expect(rest.mock.calls[0][2]).toEqual({ merge_method: "merge", sha: "abc" });
+    expect(rest.mock.calls[1][2]).toEqual({ merge_method: "rebase", sha: "def" });
+  });
+  it("propagates GitHub's error (e.g. 405 branch protection)", async () => {
+    const rest = vi.fn().mockRejectedValue(new Error("GitHub 405: Pull Request is not mergeable"));
+    await expect(mergePull({ rest } as unknown as GitHubClient, "o/r", 7, { method: "squash", sha: "abc" })).rejects.toThrow(/405/);
+  });
+});
+
+describe("deleteHeadBranch", () => {
+  it("DELETEs refs/heads/<branch>, keeping slashes and encoding each segment", async () => {
+    expect(headRefPath("o/r", "feat/a b#1")).toBe("/repos/o/r/git/refs/heads/feat/a%20b%231");
+    const rest = vi.fn().mockResolvedValue(undefined);
+    await deleteHeadBranch({ rest } as unknown as GitHubClient, "o/r", "strandly/issue-4");
+    expect(rest).toHaveBeenCalledWith("DELETE", "/repos/o/r/git/refs/heads/strandly/issue-4");
   });
 });
 

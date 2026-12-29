@@ -98,6 +98,7 @@ export interface Actor {
 export type Label = GhLabel;
 
 export type ReviewDecision = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+export type MergeStateStatus = "BEHIND" | "BLOCKED" | "CLEAN" | "DIRTY" | "DRAFT" | "HAS_HOOKS" | "UNKNOWN" | "UNSTABLE" | null;
 /** GitHub's StatusState, reduced to what a dot can show. */
 export type CiState = "success" | "failure" | "pending" | null;
 
@@ -225,7 +226,8 @@ export const PULL_DETAIL_QUERY = /* GraphQL */ `
   query PullDetail($owner: String!, $name: String!, $number: Int!, $last: Int!) {
     repository(owner: $owner, name: $name) {
       pullRequest(number: $number) {
-        title body state isDraft merged mergeable reviewDecision url createdAt updatedAt
+        title body state isDraft merged mergeable mergeStateStatus reviewDecision url createdAt updatedAt
+        isCrossRepository
         author { login avatarUrl }
         headRefName baseRefName additions deletions changedFiles
         labels(first: 20) { nodes { name color } }
@@ -378,7 +380,11 @@ export interface PullDetail {
   isDraft: boolean;
   merged: boolean;
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  /** GitHub's merge-box verdict (branch protection + checks + conflicts); null if not reported. */
+  mergeStateStatus: MergeStateStatus;
   reviewDecision: ReviewDecision;
+  /** Head branch lives in a fork — its branch isn't ours to delete. */
+  isCrossRepository: boolean;
   url: string;
   createdAt: string;
   updatedAt: string;
@@ -545,7 +551,9 @@ export interface PullDetailData {
       isDraft: boolean;
       merged: boolean;
       mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+      mergeStateStatus?: MergeStateStatus;
       reviewDecision: ReviewDecision;
+      isCrossRepository?: boolean;
       url: string;
       createdAt: string;
       updatedAt: string;
@@ -639,7 +647,9 @@ export function mapPullDetail(data: PullDetailData, repo: string, number: number
     isDraft: !!pr.isDraft,
     merged: !!pr.merged,
     mergeable: pr.mergeable ?? "UNKNOWN",
+    mergeStateStatus: pr.mergeStateStatus ?? null,
     reviewDecision: pr.reviewDecision ?? null,
+    isCrossRepository: !!pr.isCrossRepository,
     url: pr.url,
     createdAt: pr.createdAt,
     updatedAt: pr.updatedAt,
@@ -770,6 +780,64 @@ export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
 
 export function submitReview(client: GitHubClient, repo: string, number: number, event: ReviewEvent, body: string): Promise<unknown> {
   return client.rest("POST", `/repos/${repo}/pulls/${number}/reviews`, { event, body });
+}
+
+export type MergeMethod = "squash" | "merge" | "rebase";
+
+/**
+ * Why the portal won't offer Merge for this PR, or null when it may. Stricter than GitHub on
+ * purpose: an approving review is required even where branch protection doesn't ask for one, and
+ * checks must be green (not merely "not required"). GitHub still has the last word on the PUT.
+ */
+export function mergeBlocker(
+  pr: Pick<PullDetail, "state" | "isDraft" | "mergeable" | "mergeStateStatus" | "reviewDecision" | "ciState" | "headOid">,
+): string | null {
+  if (pr.state === "merged") return "Already merged";
+  if (pr.state === "closed") return "PR is closed";
+  if (pr.isDraft || pr.state === "draft" || pr.mergeStateStatus === "DRAFT") return "Draft PRs can't be merged";
+  if (pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY") return "Resolve merge conflicts first";
+  if (pr.reviewDecision === "CHANGES_REQUESTED") return "Changes were requested";
+  if (pr.reviewDecision !== "APPROVED") return "Needs an approving review";
+  if (pr.ciState === "failure") return "Checks are failing";
+  if (pr.ciState === "pending") return "Checks are still running";
+  if (pr.mergeable !== "MERGEABLE" || !pr.headOid) return "GitHub is still checking mergeability — refresh";
+  switch (pr.mergeStateStatus) {
+    case "CLEAN":
+    case "HAS_HOOKS":
+      return null;
+    case "UNSTABLE":
+      return "Checks are failing";
+    case "BEHIND":
+      return "Branch is behind its base — update it first";
+    case "BLOCKED":
+      return "Blocked by branch protection";
+    default:
+      return "GitHub is still checking mergeability — refresh";
+  }
+}
+
+export interface MergeInput {
+  method: MergeMethod;
+  /** The head commit the user looked at — GitHub refuses (409) if the branch moved since. */
+  sha: string;
+  /** Optional commit title (squash / merge commit only; rebase has none). */
+  title?: string;
+}
+
+export function mergePull(client: GitHubClient, repo: string, number: number, m: MergeInput): Promise<unknown> {
+  const body: Record<string, string> = { merge_method: m.method, sha: m.sha };
+  const title = m.title?.trim();
+  if (title && m.method !== "rebase") body.commit_title = title;
+  return client.rest("PUT", `/repos/${repo}/pulls/${number}/merge`, body);
+}
+
+/** `refs/heads/<branch>` path; each segment encoded, the slashes of `feat/x` kept. */
+export function headRefPath(repo: string, branch: string): string {
+  return `/repos/${repo}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+export function deleteHeadBranch(client: GitHubClient, repo: string, branch: string): Promise<unknown> {
+  return client.rest("DELETE", headRefPath(repo, branch));
 }
 
 export interface LineCommentInput {
