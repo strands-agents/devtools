@@ -18,6 +18,8 @@ dist/
 
 # Package lock
 package-lock.json
+# Pinned: installed in a job that can assume the runner deploy role
+!cdk-ci-runners/package-lock.json
 
 # OS files
 .DS_Store

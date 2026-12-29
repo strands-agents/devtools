@@ -23,7 +23,7 @@ Run the `aws-github-runner-deploy` workflow (`workflow_dispatch`, no inputs). It
 Local equivalent:
 
 ```sh
-npm install
+npm ci --ignore-scripts
 CDK_DEFAULT_ACCOUNT=<account-id> npx cdk deploy --all \
   -c connectionArn=arn:aws:codeconnections:<region>:<account>:connection/<id>
 ```
