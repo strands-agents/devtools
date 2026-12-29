@@ -58,6 +58,18 @@ def test_it_lists_modules_with_what_changed_and_one_module_s_records() -> None:
     )
 
 
+def test_it_shows_list_metadata_and_records_with_no_module() -> None:
+    memory = FakeMemory()
+    memory.records["preferences"] = [summary("c", "[PREFER] Y", "", "2026-12-21T00:00:00Z", "preferences")]
+    memory.records["preferences"][0]["metadata"]["sdk_language"] = {"stringListValue": ["python", "typescript"]}
+    tool = make_review_memory_tool("mem", memory)
+    assert call(tool, action="list", repo="o/r") == "(none): 1\nmodels: 2"
+    assert call(tool, action="list", repo="o/r", module="(none)") == (
+        "c [preferences] enforcement=block sdk_language=python,typescript updated=2026-12-21\n    [PREFER] Y"
+    )
+    assert call(tool, action="list") == "Give the repository as owner/name."
+
+
 def test_it_deletes_a_record() -> None:
     memory = FakeMemory()
     assert call(make_review_memory_tool("mem", memory), action="delete", record_id="b") == "Deleted b."
@@ -84,3 +96,11 @@ def test_only_a_run_the_memory_cleanup_workflow_started_gets_it(trigger: str | N
     assert "review_memory" in names({"triggerSource": "workflow:memory-cleanup"})
     assert "review_memory" not in names({"triggerSource": trigger} if trigger else None)
     assert "review_memory" not in names({"triggerSource": "workflow:memory-cleanup"}, values={"AWS_REGION": "us-west-2"})
+
+
+def test_a_later_turn_on_a_cleanup_session_does_not_reuse_its_agent() -> None:
+    from strandly.serve.cache import agent_cache_key
+
+    cleanup = RuntimeContext(session_id="memory-cleanup-1", event={"triggerSource": "workflow:memory-cleanup"})
+    other = RuntimeContext(session_id="memory-cleanup-1", event={"triggerSource": "message:gh-o-r-pr-1"})
+    assert agent_cache_key(cleanup) != agent_cache_key(other) == "memory-cleanup-1"

@@ -112,7 +112,7 @@ def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Templat
     assert len(schedules) == len(SCHEDULES)
     by_name = {sched["Properties"]["Name"]: sched["Properties"] for sched in schedules.values()}
     assert by_name["memory-cleanup-harness-sdk"]["ScheduleExpression"] == "cron(0 8 * * ? *)"
-    assert next(e for e in SCHEDULES if e.workflow == "memory-cleanup").params == {"repo_config": "harness-sdk", "apply": True}
+    assert next(e for e in SCHEDULES if e.workflow == "memory-cleanup").params == {"repo_config": "harness-sdk"}
     props = by_name["pr-review-refresh-harness-sdk"]
     assert props["Name"] == "pr-review-refresh-harness-sdk" and props["State"] == "ENABLED"
     assert props["ScheduleExpression"] == "cron(0 6 * * ? *)" and props["ScheduleExpressionTimezone"] == "UTC"

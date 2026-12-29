@@ -57,21 +57,20 @@ def _run(store: MemoryRunStore, at: datetime, **params: Any) -> runs.RunRecord:
 
 def test_a_run_starts_strandly_as_the_workflow_and_records_its_report(runtime: Any) -> None:
     fake = runtime([{"status": "running"}, {"status": "completed", "result": "Deleted 3 records."}])
-    record = _run(MemoryRunStore(), FIRE, apply=True)
+    record = _run(MemoryRunStore(), FIRE)
     assert record.status == runs.SUCCEEDED, record.error
     assert record.summary["report"] == "Deleted 3 records."
     (_, session, prompt, kw), *polls = fake.calls
     assert kw == {"trigger_source": "workflow:memory-cleanup"}
     assert prompt == ("Use the memory-cleanup skill on strands-agents/harness-sdk's PR review memory. "
-                      "Review every module. Delete at most 100 records.")
+                      "Review every module.")
     assert [c[:3] for c in polls] == [("poll", session, "t1")] * 2
 
 
-def test_later_runs_review_only_what_changed_and_a_dry_run_deletes_nothing() -> None:
+def test_later_runs_review_only_what_changed() -> None:
     p = mc.Params(repo_config="harness-sdk")
     assert mc.prompt(p, datetime(2026, 12, 23, 8, tzinfo=UTC)).endswith(
-        "Review the modules with a record updated since 2026-12-23. "
-        "This is a dry run: delete nothing, and report what you would delete."
+        "Review the modules with a record updated since 2026-12-23."
     )
 
 
@@ -85,5 +84,18 @@ def test_a_strandly_run_that_fails_fails_the_workflow(runtime: Any, status: str)
 def test_a_strandly_run_still_going_at_the_deadline_is_stopped(runtime: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = runtime([])
     monkeypatch.setattr(mc, "datetime", type("Late", (), {"now": staticmethod(lambda tz=None: datetime.max.replace(tzinfo=UTC))}))
+    record = _run(MemoryRunStore(), FIRE)
+    assert record.status == runs.FAILED and fake.calls[-1][0] == "cancel"
+
+
+def test_a_polling_error_stops_the_strandly_run(runtime: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = runtime([])
+
+    def boom(*_: Any) -> dict[str, Any]:
+        raise ConnectionError("down")
+
+    from strandly.ops import runtime_client
+
+    monkeypatch.setattr(runtime_client, "poll_run", boom)
     record = _run(MemoryRunStore(), FIRE)
     assert record.status == runs.FAILED and fake.calls[-1][0] == "cancel"

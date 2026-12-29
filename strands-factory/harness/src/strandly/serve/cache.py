@@ -136,6 +136,11 @@ def agent_cache_key(ctx: RuntimeContext) -> str | None:
     # A turn on another model or effort rebuilds from the stored session, like another identity.
     if ctx.model is not None:
         parts.append(f"model-{ctx.model}@{ctx.effort or 'auto'}")
+    # A memory-cleanup run's agent has the review_memory tool: no other turn on its session gets it.
+    from strandly.tools.review_memory import is_cleanup_run
+
+    if is_cleanup_run(ctx):
+        parts.append("memory-cleanup")
     return "#".join(parts)
 
 

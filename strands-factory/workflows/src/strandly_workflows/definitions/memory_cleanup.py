@@ -13,7 +13,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from strandly_workflows.context import WorkflowContext
 from strandly_workflows.registry import Window, workflow
@@ -32,10 +32,6 @@ class Params(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     repo_config: RepoConfig
-    #: Delete. Off: Strandly reports what it would delete.
-    apply: bool = False
-    #: The most records one run deletes.
-    max_deletes: int = Field(100, ge=0)
 
 
 def prompt(params: Params, since: datetime) -> str:
@@ -44,12 +40,7 @@ def prompt(params: Params, since: datetime) -> str:
         scope = "Review every module."
     else:
         scope = f"Review the modules with a record updated since {since.date().isoformat()}."
-    mode = (
-        f"Delete at most {params.max_deletes} records."
-        if params.apply
-        else "This is a dry run: delete nothing, and report what you would delete."
-    )
-    return f"Use the memory-cleanup skill on {repo}'s PR review memory. {scope} {mode}"
+    return f"Use the memory-cleanup skill on {repo}'s PR review memory. {scope}"
 
 
 @workflow(
@@ -73,7 +64,11 @@ def memory_cleanup(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     ctx.logger.info("started Strandly run %s", session)
     while datetime.now(UTC) < ctx.deadline - timedelta(minutes=5):
         time.sleep(POLL_SECONDS)
-        polled = runtime_client.poll_run(arn, region, session, launched["taskId"])
+        try:
+            polled = runtime_client.poll_run(arn, region, session, launched["taskId"])
+        except Exception:
+            runtime_client.cancel_run(arn, region, session)
+            raise
         if polled["status"] == "completed":
             return {"session": session, "report": polled.get("result", "")}
         if polled["status"] in ("failed", "cancelled"):

@@ -6,7 +6,7 @@ Only in a run the memory-cleanup workflow started (``triggerSource`` ``workflow:
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any
+from typing import Any, Literal
 
 from strands import tool
 
@@ -22,12 +22,14 @@ def is_cleanup_run(ctx: RuntimeContext) -> bool:
     return (ctx.event or {}).get(TRIGGER_SOURCE_KEY) == TRIGGER_SOURCE
 
 
+def _value(v: dict[str, Any]) -> str:
+    if "stringListValue" in v:
+        return ",".join(v["stringListValue"])
+    return str(v.get("stringValue", v.get("numberValue", v.get("dateTimeValue", ""))))
+
+
 def _meta(record: dict[str, Any]) -> dict[str, str]:
-    return {
-        k: str(v.get("stringValue", v.get("numberValue", v.get("dateTimeValue", ""))))
-        for k, v in (record.get("metadata") or {}).items()
-        if isinstance(v, dict)
-    }
+    return {k: _value(v) for k, v in (record.get("metadata") or {}).items() if isinstance(v, dict)}
 
 
 def _updated(record: dict[str, Any]) -> str:
@@ -56,7 +58,7 @@ def make_review_memory_tool(memory_id: str, client: Any) -> Any:
 
     @tool(name=REVIEW_MEMORY_TOOL_NAME)
     def review_memory(
-        action: str, repo: str = "", module: str | None = None, since: str = "", record_id: str = ""
+        action: Literal["list", "delete"], repo: str = "", module: str | None = None, since: str = "", record_id: str = ""
     ) -> str:
         """List the PR review memory's records for a repository, or delete one.
 
@@ -72,12 +74,14 @@ def make_review_memory_tool(memory_id: str, client: Any) -> Any:
         if action == "delete":
             client.delete_memory_record(memoryId=memory_id, memoryRecordId=record_id)
             return f"Deleted {record_id}."
+        if not repo:
+            return "Give the repository as owner/name."
         groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for r in records(repo):
-            groups[_meta(r).get("module", "")].append(r)
+            groups[_meta(r).get("module") or "(none)"].append(r)
         if module is None:
             return "\n".join(
-                f"{name or '(none)'}: {len(rs)}"
+                f"{name}: {len(rs)}"
                 + (f", {sum(_updated(r) >= since for r in rs)} updated since {since}" if since else "")
                 for name, rs in sorted(groups.items())
             )
