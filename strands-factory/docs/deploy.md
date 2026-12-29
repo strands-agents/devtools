@@ -269,7 +269,7 @@ Set these in the profile's `context` or pass them with `-c key=value`.
 | `schedules_max_active` | `100` | Active scheduled jobs the team may hold across every surface. The stacks pass it on as `STRANDLY_SCHEDULES_MAX_ACTIVE` |
 | `schedule_expression` | `rate(5 minutes)` | How often the mention poller runs |
 | `sandbox_bedrock_grants` | `true` | Lets sandbox code call Bedrock, for end-to-end tests of agents |
-| `sandbox_invoke_endpoints` | unset | Comma-separated exact ARNs of SageMaker endpoints in this account that the sandbox may invoke (`sagemaker:InvokeEndpoint` only, no streaming), such as the Strands Decider endpoint `arn:aws:sagemaker:us-east-1:<this account>:endpoint/pr-review-decider-v2` |
+| `sandbox_decider_invoke` | `false` | Lets sandbox code invoke the Strands Decider endpoint named by `pr_review_decider_endpoint` (and `pr_review_decider_region`), for experiments with decision models. `sagemaker:InvokeEndpoint` on that endpoint only |
 | `slack_home_channel_enabled` | `false` | The Slack home channel: notifications, alarms, and tagged conversations in one channel. See [Configure integrations](#configure-integrations) |
 | `alarm_email` | unset | Subscribes an email address to alarms |
 | `actions_enabled` | `true` | Creates the GitHub Actions ingress (`/api/actions/invoke`) on the Dashboard API, once the runtime exists |

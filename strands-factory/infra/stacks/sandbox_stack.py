@@ -57,8 +57,8 @@ SANDBOX_ASSET_EXCLUDE = ["*", *(f"!{name}" for name in SANDBOX_ASSET_INCLUDES)]
 SAGEMAKER_TEST_INSTANCE_TYPES = ("ml.g5.xlarge", "ml.g5.2xlarge", "ml.g6.xlarge", "ml.g6.2xlarge")
 #: AWS Deep Learning Containers registry for every non-opt-in commercial region.
 DLC_REGISTRY_ACCOUNT = "763104351884"
-#: An exact SageMaker endpoint ARN, as IAM matches it (no wildcards, lowercase name).
-_ENDPOINT_ARN = re.compile(r"arn:aws:sagemaker:[a-z0-9-]+:\d{12}:endpoint/[a-z0-9](-*[a-z0-9]){0,62}")
+#: A SageMaker endpoint name: no IAM wildcard can hide in it.
+_ENDPOINT_NAME = re.compile(r"[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}")
 
 #: The sandbox runtime's description, carried over from the imperative deployer it replaces.
 SANDBOX_DESCRIPTION = (
@@ -133,7 +133,8 @@ class SandboxStack(Stack):
         bedrock_test_grants: bool = True,
         sagemaker_test_grants: bool = False,
         assumable_role_arns: tuple[str, ...] = (),
-        invokable_endpoint_arns: tuple[str, ...] = (),
+        decider_endpoint: str = "",
+        decider_region: str | None = None,
         provider_federation: dict[str, dict[str, str]] | None = None,
         workspace_gib: int = WORKSPACE_GIB,
         **kwargs: object,
@@ -154,8 +155,9 @@ class SandboxStack(Stack):
                 GPU endpoints bill hourly.
             assumable_role_arns: Cross-account roles the sandbox may ``sts:AssumeRole`` into
                 (see :meth:`_add_assume_role_grants`). Empty by default; exact role ARNs are operator-selected.
-            invokable_endpoint_arns: Existing SageMaker endpoints the sandbox may invoke, and nothing
-                else on them (see :meth:`_add_endpoint_invoke_grants`). Empty by default.
+            decider_endpoint / decider_region: An existing Strands Decider SageMaker endpoint in this
+                account the sandbox may invoke, and nothing else on it (see
+                :meth:`_add_decider_invoke_grant`). Unset by default; default region: this stack's.
             provider_federation: Public Anthropic/OpenAI/Google federation identifiers. Disabled by
                 default (equivalent to an empty dict); Anthropic/OpenAI get only audience/TTL-scoped
                 STS identity-token issuance, Google gets no grant. Account enablement and provider
@@ -285,7 +287,8 @@ class SandboxStack(Stack):
             self._retain_on_replace(runtime)
         self.ttl_group, self.ttl_role = self._session_ttl(naming, capacity_provider)
         self._add_assume_role_grants(role, assumable_role_arns)
-        self._add_endpoint_invoke_grants(role, invokable_endpoint_arns)
+        if decider_endpoint:
+            self._add_decider_invoke_grant(role, decider_endpoint, decider_region or self.region)
         if federation.keys() & PROVIDER_AUDIENCES.keys():
             self._add_provider_federation_grant(role, federation)
         if bedrock_test_grants:
@@ -402,23 +405,21 @@ class SandboxStack(Stack):
             )
         )
 
-    def _add_endpoint_invoke_grants(self, role: iam.Role, endpoint_arns: tuple[str, ...]) -> None:
-        """``sagemaker:InvokeEndpoint`` on an explicit list of existing endpoints — nothing else.
+    def _add_decider_invoke_grant(self, role: iam.Role, endpoint: str, region: str) -> None:
+        """``sagemaker:InvokeEndpoint`` on the existing Strands Decider endpoint — nothing else.
 
-        For experiments against a shared model endpoint (such as the Strands Decider endpoint the
-        workflows use) without the endpoint lifecycle grants: no describe, create, update or delete.
+        The same endpoint and ARN the Workflows stack's pr-review-refresh grant uses, so the agent can
+        run decision-model experiments without the endpoint lifecycle grants (no describe, create or
+        delete).
         """
-        if not endpoint_arns:
-            return
-        for arn in endpoint_arns:
-            # Lowercase only: SageMaker lowercases endpoint names in ARNs, so any other ARN never matches.
-            if not _ENDPOINT_ARN.fullmatch(arn):
-                raise ValueError(f"invokable_endpoint_arns must be exact SageMaker endpoint ARNs, got {arn!r}")
+        if not _ENDPOINT_NAME.fullmatch(endpoint):
+            raise ValueError(f"decider_endpoint must be a SageMaker endpoint name, got {endpoint!r}")
         role.add_to_policy(
             iam.PolicyStatement(
-                sid="InvokeSharedEndpoints",
+                sid="InvokeDecider",
                 actions=["sagemaker:InvokeEndpoint"],
-                resources=list(endpoint_arns),
+                # SageMaker lowercases endpoint names in ARNs.
+                resources=[f"arn:{self.partition}:sagemaker:{region}:{self.account}:endpoint/{endpoint.lower()}"],
             )
         )
 

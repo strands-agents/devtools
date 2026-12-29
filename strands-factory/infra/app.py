@@ -93,8 +93,13 @@ def sandbox_assume_roles() -> tuple[str, ...]:
     return tuple(item for item in (ctx_list("sandbox_assume_roles") or ()) if item != "none")
 
 
-def sandbox_invoke_endpoints() -> tuple[str, ...]:
-    return tuple(item for item in (ctx_list("sandbox_invoke_endpoints") or ()) if item != "none")
+def sandbox_decider_endpoint() -> str:
+    """The Workflows stack's Strands Decider endpoint, when the sandbox may invoke it too."""
+    if not ctx_bool("sandbox_decider_invoke", False):
+        return ""
+    if not ctx("pr_review_decider_endpoint"):
+        raise SystemExit("sandbox_decider_invoke needs pr_review_decider_endpoint (the endpoint it may invoke).")
+    return ctx("pr_review_decider_endpoint") or ""
 
 
 def runtime_invokers() -> tuple[str, ...]:
@@ -307,8 +312,9 @@ SandboxStack(
     ),
     # Exact cross-account role grants, selected explicitly by the deployment profile.
     assumable_role_arns=sandbox_assume_roles(),
-    # Exact SageMaker endpoint ARNs the sandbox may invoke (e.g. the shared Strands Decider endpoint).
-    invokable_endpoint_arns=sandbox_invoke_endpoints(),
+    # Invoke-only on the Workflows stack's Strands Decider endpoint, behind its own opt-in flag.
+    decider_endpoint=sandbox_decider_endpoint(),
+    decider_region=ctx("pr_review_decider_region"),
     # Explicit JSON context overrides the deployment env, including {} to disable. Public IDs only;
     # provider setup and AWS outbound federation enablement are one-time manual prerequisites.
     provider_federation=load_provider_federation(
