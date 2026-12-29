@@ -2,8 +2,9 @@
 
 CDK stacks for CodeBuild-hosted GitHub Actions runners backing `strands-agents` org CI. Jobs with
 `runs-on: codebuild-strands-agents-<os>-${{ github.run_id }}-${{ github.run_attempt }}` are dispatched to these
-projects via an org webhook; CodeBuild runs one job and tears down. Linux jobs that also need the non-root `runner`
-user add `buildspec-override:true` to the label.
+projects via an org webhook. Linux and Windows run each job in a fresh container. macOS hosts are reused across jobs:
+CodeBuild only cleans the working directory, and jobs run with passwordless sudo, so one job can leave state behind for
+the next. Linux jobs that also need the non-root `runner` user add `buildspec-override:true` to the label.
 
 ## Stacks
 
@@ -34,4 +35,8 @@ CDK_DEFAULT_ACCOUNT=<account-id> npx cdk deploy --all \
 3. `StrandsCIRunnersDeploy` IAM role: GitHub OIDC trust for `strands-agents/devtools`, permissions to `cdk deploy`
    (CloudFormation, S3 assets, IAM, CodeBuild, Logs, CodeConnections read).
 4. Repo secrets on `strands-agents/devtools`: `STRANDS_ORG_RUNNER_ACCOUNT_ID`, `STRANDS_ORG_RUNNER_CONNECTION_ARN`.
-5. Every listed **public** repo: Settings → Actions → "Require approval for all outside collaborators" on fork PRs.
+5. Every listed **public** repo: Settings → Actions → "Approval for running fork pull request workflows from
+   contributors" → **Require approval for all external contributors**. This is the gate for the reused macOS hosts:
+   PRs from org members run directly, everyone else's wait for a maintainer to approve. Before approving, read changes to
+   workflows, scripts, and lockfiles: approved code runs as root on a shared Mac. `pull_request_target` workflows skip
+   this approval, so never route them to these runners.
