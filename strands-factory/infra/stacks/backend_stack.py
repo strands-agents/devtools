@@ -38,6 +38,8 @@ from .common import (
     MEMORY_SUMMARIES_NAMESPACE_TEMPLATE,
     MEMORY_SUMMARIES_STRATEGY,
     Naming,
+    memory_arn,
+    pr_review_memory_arn,
     transcribe_settings,
 )
 from .runtime_common import bounded_log_group
@@ -109,9 +111,15 @@ class BackendStack(Stack):
         ci_bedrock_role: bool = False,
         with_pr_review_memory: bool = False,
         transcribe_languages: list[str] | None = None,
+        sync_source_account: str | None = None,
+        sync_source_env: str | None = None,
         **kwargs: object,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
+        if bool(sync_source_account) != bool(sync_source_env):
+            raise ValueError("a sync source needs both sync_source_account and sync_source_env")
+        if sync_source_env and not with_pr_review_memory:
+            raise ValueError("memory-sync copies both memories: a sync target needs with_pr_review_memory")
 
         embedding_arn = f"arn:aws:bedrock:{self.region}::foundation-model/{KB_EMBEDDING_MODEL}"
 
@@ -209,6 +217,44 @@ class BackendStack(Stack):
         CfnOutput(self, "SecretName", value=naming.secret)
         CfnOutput(self, "MemoryId", value=memory.attr_memory_id)
         CfnOutput(self, "CodeInterpreterId", value=active_code_interpreter.attr_code_interpreter_id)
+        if sync_source_account and sync_source_env:
+            self._sync_role(naming, sync_source_account, sync_source_env)
+
+    def _sync_role(self, naming: Naming, source_account: str, source_env: str) -> None:
+        """The role ``source_env``'s workflows copy its state into this deployment through, e.g.
+        ``strandly-beta-prod-sync``. Only the source's workflows role may assume it. Today it serves
+        memory-sync (``workflows/.../definitions/memory_sync.py``); grant each new sync here."""
+        if source_env == naming.env:
+            raise ValueError("a sync's source and target must be different deployments")
+        source = Naming(name=naming.name, env=source_env)
+        role = iam.Role(
+            self,
+            "SyncRole",
+            role_name=naming.sync_role(source_env),
+            assumed_by=iam.ArnPrincipal(
+                f"arn:{self.partition}:iam::{source_account}:role/{source.workflows_exec_role}"
+            ),
+            description=f"{source.hyphen}'s workflows copy its state into {naming.hyphen}.",
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(sid="MemorySyncFindMemories", actions=["bedrock-agentcore:ListMemories"], resources=["*"])
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="MemorySyncMirror",
+                actions=[
+                    "bedrock-agentcore:GetMemory",
+                    "bedrock-agentcore:ListMemoryRecords",
+                    "bedrock-agentcore:BatchCreateMemoryRecords",
+                    "bedrock-agentcore:BatchDeleteMemoryRecords",
+                ],
+                resources=[
+                    memory_arn(self.region, self.account, naming),
+                    pr_review_memory_arn(self.region, self.account, naming),
+                ],
+            )
+        )
+        CfnOutput(self, "SyncRoleArn", value=role.role_arn)
 
     def _merge_secret_payload(self, secret_arn: str, payload: dict[str, str]) -> None:
         """Merge ``payload`` into the live secret — CREATE/UPDATE/DELETE all merge, never replace.

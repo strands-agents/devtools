@@ -175,13 +175,14 @@ def test_memory_sync_needs_both_target_inputs(tmp_path: Path) -> None:
 
 
 def test_the_sync_role_trusts_only_the_source_workflows_role() -> None:
-    from stacks.sync_target_stack import SyncTargetStack
+    from stacks.backend_stack import BackendStack
 
     beta = Naming(name="example-agent", env="beta")
-    t = Template.from_stack(SyncTargetStack(
-        cdk.App(), "Writer", naming=beta, source_account="111111111111", source_env="prod",
+    t = Template.from_stack(BackendStack(
+        cdk.App(), "Backend", naming=beta, with_pr_review_memory=True,
+        sync_source_account="111111111111", sync_source_env="prod",
         env=cdk.Environment(account="222222222222", region="us-west-2")))
-    (role,) = t.find_resources("AWS::IAM::Role").values()
+    (role,) = [r for k, r in t.find_resources("AWS::IAM::Role").items() if k.startswith("SyncRole")]
     assert role["Properties"]["RoleName"] == "example-agent-beta-prod-sync"
     (trust,) = role["Properties"]["AssumeRolePolicyDocument"]["Statement"]
     assert _flat(trust["Principal"]["AWS"]).endswith(":iam::111111111111:role/example-agent-prod-workflows-runtime")

@@ -343,7 +343,7 @@ class Naming:
 
     def sync_role(self, source_env: str) -> str:
         """The role ``source_env``'s workflows assume to copy its state into this deployment
-        (``SyncTargetStack``), e.g. ``strandly-beta-prod-sync``."""
+        (``BackendStack``), e.g. ``strandly-beta-prod-sync``."""
         return f"{self.hyphen}-{source_env}-sync"
 
     @property

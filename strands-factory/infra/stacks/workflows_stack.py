@@ -114,7 +114,7 @@ class WorkflowsStack(Stack):
             schedules: The schedules to create (default :data:`workflow_schedules.SCHEDULES`).
             schedules_enabled: ``False`` creates every schedule DISABLED.
             sync_target_account / sync_target_env: The deployment memory-sync copies this one's
-                memories to, through its ``SyncTargetStack`` role. Unset: no memory-sync schedule
+                memories to, through its sync role (``BackendStack``). Unset: no memory-sync schedule
                 or grants.
 
         Raises:

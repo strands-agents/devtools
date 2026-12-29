@@ -31,7 +31,6 @@ from stacks.runtime_iam_stack import RuntimeIamStack
 from stacks.sandbox_stack import SandboxStack
 from stacks.scheduler_stack import SchedulerStack
 from stacks.slack_stack import SlackStack
-from stacks.sync_target_stack import SyncTargetStack
 from stacks.workflows_stack import WorkflowsStack
 
 from strandly.core.config import SLACK_HOME_CHANNEL_ENABLED, home_channel_enabled
@@ -143,6 +142,9 @@ backend = BackendStack(
     # Languages of audio attachments Amazon Transcribe transcribes (comma-separated codes); unset
     # identifies the language.
     transcribe_languages=ctx_list("transcribe_languages"),
+    # The role another deployment's workflows copy its state into this one through (memory-sync).
+    sync_source_account=ctx("sync_source_account"),
+    sync_source_env=ctx("sync_source_env"),
     env=env,
 )
 
@@ -392,19 +394,6 @@ if ctx_bool("workflows_enabled", False):
         schedules_enabled=ctx_bool("workflow_schedules_enabled", True),
         sync_target_account=ctx("sync_target_account"),
         sync_target_env=ctx("sync_target_env"),
-        env=env,
-    )
-
-# The role a source deployment's workflows copy its state into this deployment through (deployed
-# in the target; see infra/stacks/sync_target_stack.py), e.g. Strandly-ProdSync-beta.
-_sync_source_env = ctx("sync_source_env") or ""
-if ctx("sync_source_account"):
-    SyncTargetStack(
-        app,
-        naming.stack(f"{_sync_source_env.capitalize()}Sync"),
-        naming=naming,
-        source_account=ctx("sync_source_account") or "",
-        source_env=_sync_source_env,
         env=env,
     )
 
