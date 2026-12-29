@@ -49,8 +49,9 @@ on the interactions, or reply to anyone; the one thing you may change is this sk
    Pass `ops=[]` when nothing in the batch is a correction: every batch must be applied, or the
    next run reads the same interactions again. The tool enforces the cap and evicts the least
    recently supported entries itself. If it reports a problem with your operations, nothing was
-   applied: fix them and call apply again. Then go back to step 1 until `next` says every batch is
-   applied.
+   applied: fix them and call apply again. If it says the table could not be read or written, call
+   the same action again once; if that fails too, stop and report it. Then go back to step 1 until
+   `next` says every batch is applied.
 5. **Improve this skill** when a batch showed it falling short: a kind of interaction it doesn't
    say how to judge, a rule that pointed you the wrong way, or a step that didn't match what the
    tool did. Interactions marked "already recorded" are a window being redone after a run that
@@ -61,5 +62,6 @@ on the interactions, or reply to anyone; the one thing you may change is this sk
    has an open PR, add your case to it as a commit (or skip it if the PR already covers it) instead
    of opening another; if the branch is left over from a PR that was closed, start it again from
    main. A run that went smoothly needs no PR.
-6. **Finish** with one line: the counts the tool reported across the batches, plus the skill PR if you raised or
+6. **Finish** with one line: the counts the tool reported, summed over the batches, and the entry
+   count after the last one, plus the skill PR if you raised or
    updated one. Nothing else.

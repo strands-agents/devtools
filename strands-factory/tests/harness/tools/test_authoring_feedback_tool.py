@@ -77,7 +77,7 @@ def test_a_run_applies_every_batch_and_moves_the_cursor_with_the_last(store: af.
     (e,) = store.load("harness-sdk")
     assert f"- {e.id}: omits tests" in _text(_call(tool, action="next"))
     out = _call(tool, action="apply", ops=[{"op": "attach", "entry": e.id, "evidence": ["i1"]}])
-    assert "1 attached" in _text(out) and "Finish" in _text(out)
+    assert "1 attached" in _text(out) and "Go on to step 5" in _text(out)
     ((_, _, end),) = scrape.calls  # one scrape for the run
     assert store.cursor("harness-sdk") == end
     assert "All 2 batch(es) are applied" in _text(_call(tool, action="next"))
@@ -111,7 +111,44 @@ def test_a_bad_apply_leaves_the_batch_pending_and_says_what_to_fix(store: af.Fin
     assert out["status"] == "error" and "still pending" in _text(out) and "no entry 'typo'" in _text(out)
     assert _call(tool, action="apply")["status"] == "error"  # no ops at all
     assert store.cursor("harness-sdk") is None
-    assert "Finish" in _text(_call(tool, action="apply", ops=[]))  # the corrected call
+    assert "Go on to step 5" in _text(_call(tool, action="apply", ops=[]))  # the corrected call
+
+
+@pytest.mark.usefixtures("one_per_batch")
+def test_apply_needs_next_to_have_shown_the_batch(store: af.FindingsTable) -> None:
+    tool = make_authoring_feedback_tool(lambda: store, Scrape([interaction(1), interaction(2)]))
+    _call(tool, action="next")
+    _call(tool, action="apply", ops=[{"op": "new", "pattern": "omits tests", "evidence": ["i1"]}])
+    again = _call(tool, action="apply", ops=[{"op": "new", "pattern": "omits tests again", "evidence": ["i1"]}])
+    assert again["status"] == "error" and "call next first" in _text(again)
+    assert [e.pattern for e in store.load("harness-sdk")] == ["omits tests"] and store.cursor("harness-sdk") is None
+
+
+def test_a_failed_write_says_to_retry_and_the_retry_applies(store: af.FindingsTable, monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = make_authoring_feedback_tool(lambda: store, Scrape([interaction(1)]))
+    _call(tool, action="next")
+    real = store.client.transact_write_items
+    calls = []
+
+    def flaky(**kw: Any) -> None:
+        calls.append(kw)
+        if len(calls) == 1:
+            raise RuntimeError("throttled")
+        real(**kw)
+
+    monkeypatch.setattr(store.client, "transact_write_items", flaky)
+    out = _call(tool, action="apply", ops=[])
+    assert out["status"] == "error" and "Call the same action again" in _text(out)
+    assert "Go on to step 5" in _text(_call(tool, action="apply", ops=[]))
+
+
+def test_a_last_apply_that_lost_the_cursor_to_another_run_ends_cleanly(store: af.FindingsTable) -> None:
+    tool = make_authoring_feedback_tool(lambda: store, Scrape([interaction(1)]))
+    _call(tool, action="next")
+    store.move_cursor("harness-sdk", None, AT)  # another run got there first
+    out = _call(tool, action="apply", ops=[])
+    assert out["status"] == "success" and "Another run already moved the cursor" in _text(out)
+    assert store.cursor("harness-sdk") == AT and "All 1 batch(es) are applied" in _text(_call(tool, action="next"))
 
 
 @pytest.mark.parametrize("event", [None, {"triggerSource": "portal:chat"}, {}])
