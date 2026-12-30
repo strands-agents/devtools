@@ -39,6 +39,7 @@ from .common import (
     MEMORY_SUMMARIES_STRATEGY,
     Naming,
     transcribe_settings,
+    workflow_role_name,
 )
 from .runtime_common import bounded_log_group
 
@@ -108,6 +109,7 @@ class BackendStack(Stack):
         with_kb: bool = False,
         ci_bedrock_role: bool = False,
         with_pr_review_memory: bool = False,
+        with_authoring_feedback: bool = False,
         transcribe_languages: list[str] | None = None,
         **kwargs: object,
     ) -> None:
@@ -180,6 +182,16 @@ class BackendStack(Stack):
         if with_pr_review_memory:
             # The agent's `search_memory` reads it (RuntimeIam grants the retrieve).
             payload["STRANDLY_PR_REVIEW_MEMORY_ID"] = self._pr_review_memory(naming)
+            # A memory-cleanup run's write credentials (RuntimeIam creates the role).
+            payload["STRANDLY_MEMORY_CLEANUP_ROLE_ARN"] = (
+                f"arn:aws:iam::{self.account}:role/{workflow_role_name(naming, 'memory-cleanup')}"
+            )
+
+        if with_authoring_feedback:
+            # The authoring-feedback and skill-refine runs' table writes (RuntimeIam creates the role).
+            payload["STRANDLY_AUTHORING_FEEDBACK_ROLE_ARN"] = (
+                f"arn:aws:iam::{self.account}:role/{workflow_role_name(naming, 'authoring-feedback')}"
+            )
 
         if with_kb:
             # Retired: kept only so its data survives until the migration is verified. Its ids are

@@ -27,6 +27,7 @@ import shlex
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -865,6 +866,8 @@ class RuntimeSandbox(PosixShellSandbox):
         # The running turn's cancel signal (``bind_cancel_signal``); a command abandons its wait
         # once the signal it started under is set.
         self._cancel_signal: threading.Event | None = None
+        # The running turn's extra command env (``bind_turn_env``), e.g. a workflow run's credentials.
+        self._turn_env: Callable[[], dict[str, str]] | None = None
         # A sessionless invoke's throwaway session (no key, no explicit id): no later run reuses it,
         # so it gets one fixed TTL past the longest possible run instead of a sliding one.
         self._ephemeral = session_id is None and not session_key
@@ -2384,6 +2387,8 @@ class RuntimeSandbox(PosixShellSandbox):
         """
         budget = _clamp_timeout(timeout)
         guarded = self._setup_epoch > 0
+        if self._turn_env is not None:
+            env = {**await asyncio.to_thread(self._turn_env), **(env or {})}
         wrapped = self._wrap(command, cwd=cwd, env=env, guard=guarded)
         self._check_command_size(wrapped)
         # Before the wake, not only inside ``_retrying``: a failed wake leaves ``_ready`` false, and
@@ -2487,6 +2492,10 @@ class RuntimeSandbox(PosixShellSandbox):
             await asyncio.to_thread(self._note_storage_result, bool(marker))
 
         yield ExecutionResult(exit_code=exit_code, stdout="".join(stdout_parts), stderr=stderr)
+
+    def bind_turn_env(self, env: Callable[[], dict[str, str]] | None) -> None:
+        """Commands started from now on also export ``env()``; ``None`` unbinds."""
+        self._turn_env = env
 
     def bind_cancel_signal(self, signal: threading.Event | None) -> None:
         """Commands started from now on stop waiting once ``signal`` is set; ``None`` unbinds.

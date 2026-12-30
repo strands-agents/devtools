@@ -3,8 +3,8 @@
 Each run starts one Strandly run with the ``authoring-feedback`` skill and waits for it. The task
 names the table, the window to read (from the table's cursor to now) and the team, from the people
 directory. Strandly reads the team's interactions on the agent's PRs in that window with
-``use_github``, and writes its judgement to the table with boto3 from the shell (the sandbox role
-may edit the table); the skill holds the rules. It moves the cursor last, so a run that stops early
+``use_github``, and writes its judgement to the table with boto3 from the shell (only this
+workflow's runs get the table's writer role there); the skill holds the rules. It moves the cursor last, so a run that stops early
 leaves it where it was and the next one reads the same interactions again.
 
 The workflow's check on that run is the cursor, before and after: a run that completed without
@@ -27,7 +27,7 @@ from strandly.ops import authoring_feedback as table_ops
 from strandly_workflows.context import WorkflowContext
 from strandly_workflows.registry import workflow
 
-RUNTIME_ARN_ENV = "STRANDLY_RUNTIME_ARN"
+RUNTIME_ARN_ENV = "STRANDLY_AGENT_RUNTIME_ARN"
 POLL_SECONDS = 30
 #: Both runs: authoring-feedback's (a daily window, about 20 minutes in the replay) and skill-refine's.
 MAX_DURATION = timedelta(hours=6)

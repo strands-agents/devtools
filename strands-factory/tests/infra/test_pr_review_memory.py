@@ -125,6 +125,7 @@ def test_the_config_secret_carries_its_id(backend):
     ]
     assert '\\"STRANDLY_PR_REVIEW_MEMORY_ID\\": \\"' in payload
     assert json.dumps({"Fn::GetAtt": [memory_logical_id, "MemoryId"]}) in payload
+    assert f"arn:aws:iam::111111111111:role/{_NAMING.hyphen}-memory-cleanup" in payload
 
 
 def test_no_id_in_the_secret_without_it():
@@ -137,9 +138,11 @@ def _runtime_statements(**kwargs: Any) -> list[dict[str, Any]]:
     stack = RuntimeIamStack(
         cdk.App(), "RuntimeIam", naming=_NAMING, exec_role_names=["agent-role"], env=_ENV, **kwargs
     )
+    # The agent role's own policies, not the memory-cleanup role's.
     return [
         st
         for policy in Template.from_stack(stack).find_resources("AWS::IAM::Policy").values()
+        if "agent-role" in policy["Properties"].get("Roles", [])
         for st in policy["Properties"]["PolicyDocument"]["Statement"]
     ]
 
@@ -163,6 +166,65 @@ def test_no_runtime_grant_without_it():
     assert not [st for st in _runtime_statements() if st.get("Sid") == "PrReviewMemoryRead"]
 
 
-def test_the_app_grants_the_runtime_with_the_same_flag():
+def test_the_app_grants_the_runtime_and_the_sandbox_with_the_same_flag():
     source = (Path(__file__).resolve().parents[2] / "infra" / "app.py").read_text()
-    assert source.count('with_pr_review_memory=ctx_bool("with_pr_review_memory", False)') == 2
+    assert source.count('with_pr_review_memory=ctx_bool("with_pr_review_memory", False)') == 3
+
+
+def _sandbox_memory_statements(**kwargs: Any) -> list[dict[str, Any]]:
+    from stacks.sandbox_stack import SandboxStack
+
+    stack = SandboxStack(cdk.App(), "Sandbox", naming=_NAMING, env=_ENV,
+                         asset_directory=str(Path(__file__).resolve().parents[2] / "sandbox"), **kwargs)
+    policies = Template.from_stack(stack).find_resources("AWS::IAM::Policy")
+    return [st for p in policies.values() for st in p["Properties"]["PolicyDocument"]["Statement"]
+            if _NAMING.pr_review_memory in json.dumps(st["Resource"])]
+
+
+_READS = {f"bedrock-agentcore:{a}" for a in ("ListMemoryRecords", "GetMemoryRecord", "RetrieveMemoryRecords")}
+_WRITES = {f"bedrock-agentcore:{a}" for a in ("BatchCreateMemoryRecords", "BatchUpdateMemoryRecords",
+                                              "BatchDeleteMemoryRecords", "DeleteMemoryRecord")}
+_RESOURCE = f"arn:aws:bedrock-agentcore:us-west-2:111111111111:memory/{_NAMING.pr_review_memory}-*"
+
+
+def test_every_session_s_sandbox_may_only_read_its_records():
+    (statement,) = _sandbox_memory_statements(with_pr_review_memory=True)
+    assert statement["Resource"] == _RESOURCE and set(statement["Action"]) == _READS
+    assert not _sandbox_memory_statements()
+
+
+def test_only_the_agent_may_assume_the_cleanup_role_which_alone_writes_its_records():
+    from stacks.runtime_iam_stack import RuntimeIamStack
+
+    stack = RuntimeIamStack(cdk.App(), "RuntimeIam", naming=_NAMING, exec_role_names=["agent-role"], env=_ENV,
+                            with_pr_review_memory=True)
+    t = Template.from_stack(stack)
+    (role,) = [r for r in t.find_resources("AWS::IAM::Role").values()
+               if r["Properties"]["RoleName"] == f"{_NAMING.hyphen}-memory-cleanup"]
+    (trust,) = role["Properties"]["AssumeRolePolicyDocument"]["Statement"]
+    assert trust["Principal"] == {"AWS": "arn:aws:iam::111111111111:role/agent-role"}
+    assert role["Properties"]["MaxSessionDuration"] == 3600
+    statements = {st.get("Sid"): st for p in t.find_resources("AWS::IAM::Policy").values()
+                  for st in p["Properties"]["PolicyDocument"]["Statement"]}
+    assert set(statements["PrReviewMemoryCleanup"]["Action"]) == _READS | _WRITES
+    assert statements["PrReviewMemoryCleanup"]["Resource"] == _RESOURCE
+    assert statements["AssumeMemoryCleanup"]["Action"] == "sts:AssumeRole"
+    assert not [st for st in _runtime_statements(with_pr_review_memory=True)
+                if set(st["Action"] if isinstance(st["Action"], list) else [st["Action"]]) & _WRITES
+                and st.get("Sid") != "PrReviewMemoryCleanup"]
+
+
+def test_the_sandbox_may_invoke_the_decider_endpoint_only():
+    from stacks.sandbox_stack import SandboxStack
+
+    def invokes(**kwargs: Any) -> list[dict[str, Any]]:
+        stack = SandboxStack(cdk.App(), "Sandbox", naming=_NAMING, env=_ENV,
+                             asset_directory=str(Path(__file__).resolve().parents[2] / "sandbox"), **kwargs)
+        policies = Template.from_stack(stack).find_resources("AWS::IAM::Policy")
+        return [st for p in policies.values() for st in p["Properties"]["PolicyDocument"]["Statement"]
+                if st.get("Sid") == "InvokeDecider"]
+
+    (statement,) = invokes(decider_endpoint="PR-Review-Decider", decider_region="us-east-1")
+    assert statement["Action"] == "sagemaker:InvokeEndpoint"
+    assert statement["Resource"] == "arn:aws:sagemaker:us-east-1:111111111111:endpoint/pr-review-decider"
+    assert not invokes()

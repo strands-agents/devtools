@@ -57,3 +57,13 @@ def test_marking_an_entry_that_is_gone_says_so() -> None:
     store = _store()
     assert store.mark(REPO, "gone", {"outcome": "proposed"}) is False
     assert store.load(REPO) == []
+
+
+def test_both_runs_get_the_writer_role_and_nothing_else_does() -> None:
+    """The sandbox only reads the table; these two triggers' turns get the writer role's credentials."""
+    from strandly.core.workflow_credentials import WORKFLOW_ROLES
+    from strandly.ops import skill_refine
+
+    key = "STRANDLY_AUTHORING_FEEDBACK_ROLE_ARN"
+    assert WORKFLOW_ROLES[af.TRIGGER_SOURCE] == WORKFLOW_ROLES[skill_refine.TRIGGER_SOURCE] == key
+    assert [t for t, k in WORKFLOW_ROLES.items() if k == key] == [af.TRIGGER_SOURCE, skill_refine.TRIGGER_SOURCE]

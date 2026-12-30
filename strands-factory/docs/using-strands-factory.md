@@ -22,6 +22,7 @@ You ask in plain language. The agent picks a packaged skill when one fits the re
 | `integration-review` | Review an integrations catalog submission |
 | `release-notes` | Draft release notes with a validated example per feature |
 | `brief` | Summarize recent activity across your repositories |
+| `memory-cleanup` | Merge duplicate rules and delete losing ones in a repository's PR review memory, from the shell |
 | `diagrams`, `e2e-test`, `test-simplify`, `github` | Draw diagrams, run end-to-end tests, simplify a test suite, and use GitHub |
 
 The agent searches the web with `web_search` (Amazon Bedrock AgentCore Web Search on Bedrock models, the provider's own search on OpenAI, Anthropic, and Gemini models) and reads pages with `web_fetch`. Search results carry no publication date, so name the period you mean ("this week", "November 2026") when recency matters.

@@ -23,6 +23,7 @@ from strandly.core.config import Config
 from strandly.core.context import RUN_CONTEXT_STATE_KEY, RuntimeContext
 from strandly.core.events import HarnessEvent, translate
 from strandly.core.uploads import ATTACHMENTS_KEY
+from strandly.core.workflow_credentials import workflow_env
 from strandly.plugins.audio import transcribing_status
 from strandly.plugins.caller_context import CALLER_CONTEXT_STATE_KEY
 from strandly.plugins.goal import (
@@ -170,6 +171,11 @@ async def run_turn(
             bind = None
         if bind is not None:
             bind(cancel_signal)
+        # Only this turn's commands get a workflow run's credentials, not a later turn's.
+        sandbox: Any = getattr(agent, "sandbox", None)
+        turn_env = workflow_env(config, ctx) if hasattr(sandbox, "bind_turn_env") else None
+        if turn_env is not None:
+            sandbox.bind_turn_env(turn_env)
         try:
             async for ev in translate(
                 agent.stream_async(
@@ -183,6 +189,8 @@ async def run_turn(
         finally:
             if bind is not None:
                 bind(None)
+            if turn_env is not None:
+                sandbox.bind_turn_env(None)
             # Still under the session lock, so no other turn is running: the cancel reaches only
             # the background tasks.
             await _stop_background_work(agent, cancel_signal, cancel_background_tasks)

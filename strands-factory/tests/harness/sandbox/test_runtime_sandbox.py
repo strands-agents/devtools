@@ -250,6 +250,14 @@ async def test_cwd_and_env_are_applied_and_the_caller_wins(sandbox):
     assert pager == "mine", "the caller's env must override the sandbox's pager pin"
 
 
+async def test_a_bound_turn_env_is_exported_until_unbound(sandbox):
+    """A workflow run's credentials reach its turn's commands, and no command after the turn."""
+    sandbox.bind_turn_env(lambda: {"AWS_SESSION_TOKEN": "tok"})
+    assert (await sandbox.execute('printf "%s" "$AWS_SESSION_TOKEN"')).stdout == "tok"
+    sandbox.bind_turn_env(None)
+    assert (await sandbox.execute('printf "%s" "${AWS_SESSION_TOKEN:-none}"')).stdout == "none"
+
+
 async def test_pager_is_pinned_by_default(sandbox):
     """The image has no pager, so a bare `git log` would hang/fail without this."""
     result = await sandbox.execute('printf "%s" "$GIT_PAGER"')

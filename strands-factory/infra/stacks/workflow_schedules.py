@@ -22,8 +22,9 @@ class WorkflowSchedule:
     expression: str = "cron(0 6 * * ? *)"
 
 
-#: Both are windowed, so each run covers [last success, fire time). pr-review-refresh runs at 06:00
-#: UTC, authoring-feedback at 07:00.
+#: All are windowed, so each run covers [last success, fire time). pr-review-refresh ingests at 06:00
+#: UTC; authoring-feedback runs at 07:00; memory-cleanup runs two hours after the ingest, once the
+#: memory has consolidated the new records. Its first run reviews the whole store.
 SCHEDULES: tuple[WorkflowSchedule, ...] = (
     WorkflowSchedule(
         workflow="pr-review-refresh",
@@ -36,5 +37,11 @@ SCHEDULES: tuple[WorkflowSchedule, ...] = (
         params={"repo_config": "harness-sdk"},
         key="harness-sdk",
         expression="cron(0 7 * * ? *)",
+    ),
+    WorkflowSchedule(
+        workflow="memory-cleanup",
+        params={"repo_config": "harness-sdk"},
+        key="harness-sdk",
+        expression="cron(0 8 * * ? *)",
     ),
 )
