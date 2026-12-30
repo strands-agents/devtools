@@ -2,17 +2,18 @@
 import json
 from unittest.mock import MagicMock
 
-import github_tools
 import pytest
+
+import github_tools
 
 from .. import write_executor
 
 REPO = "owner/repo"
-REVIEWER = write_executor.Run(mode="reviewer", issue_id=7, branch="fix", default_branch="main", repo=REPO)
+REVIEWER = write_executor.Run(issue_id=7, mode="reviewer", branch="fix", default_branch="main", repo=REPO)
 IMPLEMENTER = write_executor.Run(
-    mode="implementer", issue_id=7, branch="agent-tasks/7", default_branch="main", repo=REPO
+    issue_id=7, mode="implementer", branch="agent-tasks/7", default_branch="main", repo=REPO
 )
-NO_MODE = write_executor.Run(mode="", issue_id=7, branch="fix", default_branch="main", repo=REPO)
+NO_MODE = write_executor.Run(issue_id=7, mode="", branch="fix", default_branch="main", repo=REPO)
 
 
 @pytest.fixture

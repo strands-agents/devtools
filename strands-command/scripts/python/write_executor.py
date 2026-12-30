@@ -61,8 +61,8 @@ _MODE_FUNCTIONS = {
 class Run:
     """The trusted facts of the run whose operations are replayed."""
 
-    mode: str
     issue_id: int
+    mode: str
     branch: str
     default_branch: str
     repo: str
@@ -190,25 +190,36 @@ def main():
         "--issue-id",
         type=int,
         required=True,
-        help="Issue or PR the run was started on; every operation must target it"
+        help="Issue or PR the run was started on"
     )
-    parser.add_argument("--mode", required=True, help="Agent mode of the run (reviewer, implementer, etc.)")
-    parser.add_argument("--branch", required=True, help="Branch the run worked on")
-    parser.add_argument("--default-branch", required=True, help="Repository default branch")
+    parser.add_argument(
+        "--mode",
+        required=True,
+        help="Agent mode of the run (reviewer, implementer, etc.)"
+    )
+    parser.add_argument(
+        "--branch",
+        required=True,
+        help="Branch the run worked on"
+    )
+    parser.add_argument(
+        "--default-branch",
+        required=True,
+        help="Default branch of the repository"
+    )
     
     args = parser.parse_args()
     artifact_path = Path(args.artifact_file)
     run = Run(
-        mode=args.mode,
         issue_id=args.issue_id,
+        mode=args.mode,
         branch=args.branch,
         default_branch=args.default_branch,
         repo=os.environ["GITHUB_REPOSITORY"],
     )
     
     logger.info(f"Write executor started with artifact file: {artifact_path}")
-    logger.info(f"Default issue ID set to: {args.issue_id}")
-    logger.info(f"Mode: {run.mode}")
+    logger.info(f"Replaying operations for {run}")
     
     # Check if file exists
     if not artifact_path.exists():
