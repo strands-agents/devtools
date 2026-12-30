@@ -22,6 +22,8 @@ MEMORY_CLEANUP_TRIGGER = "workflow:memory-cleanup"
 #: A workflow's trigger source -> the config key holding its writer role's ARN (RuntimeIamStack).
 WORKFLOW_ROLES = {
     MEMORY_CLEANUP_TRIGGER: "STRANDLY_MEMORY_CLEANUP_ROLE_ARN",
+    "workflow:authoring-feedback": "STRANDLY_AUTHORING_FEEDBACK_ROLE_ARN",
+    "workflow:skill-refine": "STRANDLY_AUTHORING_FEEDBACK_ROLE_ARN",
 }
 _RENEW_BEFORE = timedelta(minutes=10)
 

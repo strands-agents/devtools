@@ -71,6 +71,7 @@ def test_runtime_is_its_own_with_the_workflow_environment(template: Template) ->
     assert env["STRANDLY_WORKFLOWS_METRICS_NAMESPACE"] == "Example-agent-prod/Workflows"
     assert props["LifecycleConfiguration"]["MaxLifetime"] == 28_800
     assert env["STRANDLY_AGENT_RUNTIME_ARN"] == STRANDLY
+    assert env["STRANDLY_AUTHORING_FEEDBACK_TABLE"]
 
 
 def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None:
@@ -86,6 +87,9 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
     assert _flat(mine["PrReviewMemoryWrite"]["Resource"]).endswith(f":memory/{MEMORY}")
     assert mine["PeopleDirectoryRead"]["Action"] == "dynamodb:Scan"
     assert mine["WorkflowMetrics"]["Condition"] == {"StringEquals": {"cloudwatch:namespace": "Example-agent-prod/Workflows"}}
+    assert mine["AuthoringFeedbackCursor"]["Action"] == "dynamodb:GetItem"  # Strandly writes the table
+    assert mine["SkillRefineEntries"]["Action"] == ["dynamodb:Query", "dynamodb:UpdateItem"]
+    assert "bedrock:InvokeModel" not in json.dumps([st["Action"] for st in sts.values()])
     # memory-cleanup starts and polls a Strandly run, on Strandly's runtime only.
     strandly = mine["MemoryCleanupStrandly"]
     assert strandly["Action"] == "bedrock-agentcore:InvokeAgentRuntime"
@@ -95,17 +99,21 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
         assert forbidden not in every_action
 
 
-def test_run_table_is_kept_forever(template: Template) -> None:
+@pytest.mark.parametrize("name, keys", [
+    ("example-agent-prod-workflow-runs", ("pk", "sk")),
+    ("example-agent-prod-authoring-feedback", ("repo", "id")),
+])
+def test_tables_are_kept_forever(template: Template, name: str, keys: tuple[str, str]) -> None:
     template.has_resource("AWS::DynamoDB::Table", {
         "DeletionPolicy": "Retain",
         "Properties": Match.object_like({
-            "TableName": "example-agent-prod-workflow-runs",
-            "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
+            "TableName": name,
+            "KeySchema": [{"AttributeName": keys[0], "KeyType": "HASH"}, {"AttributeName": keys[1], "KeyType": "RANGE"}],
             "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": True},
         }),
     })
-    (table,) = template.find_resources("AWS::DynamoDB::Table").values()
-    assert "TimeToLiveSpecification" not in table["Properties"]
+    for table in template.find_resources("AWS::DynamoDB::Table").values():
+        assert "TimeToLiveSpecification" not in table["Properties"]
 
 
 def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Template) -> None:
@@ -114,6 +122,7 @@ def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Templat
     by_name = {sched["Properties"]["Name"]: sched["Properties"] for sched in schedules.values()}
     assert by_name["memory-cleanup-harness-sdk"]["ScheduleExpression"] == "cron(0 8 * * ? *)"
     assert next(e for e in SCHEDULES if e.workflow == "memory-cleanup").params == {"repo_config": "harness-sdk"}
+    assert by_name["authoring-feedback-harness-sdk"]["ScheduleExpression"] == "cron(0 7 * * ? *)"
     props = by_name["pr-review-refresh-harness-sdk"]
     assert props["Name"] == "pr-review-refresh-harness-sdk" and props["State"] == "ENABLED"
     assert props["ScheduleExpression"] == "cron(0 6 * * ? *)" and props["ScheduleExpressionTimezone"] == "UTC"
@@ -147,6 +156,7 @@ def test_alarms_exist_but_notify_nobody(template: Template) -> None:
     alarms = template.find_resources("AWS::CloudWatch::Alarm")
     names = {a["Properties"]["AlarmName"] for a in alarms.values()}
     assert names == {"example-agent-prod-workflow-pr-review-refresh-failed",
+                     "example-agent-prod-workflow-authoring-feedback-failed",
                      "example-agent-prod-workflow-memory-cleanup-failed", "example-agent-prod-workflows-undelivered"}
     for alarm in alarms.values():
         assert alarm["Properties"]["ActionsEnabled"] is False
@@ -176,7 +186,8 @@ def test_add_workflow_gives_a_workflow_from_outside_the_same_schedule_alarm_gran
     _outside(stack)
     t = Template.from_stack(stack)
     schedules = {s["Properties"]["Name"]: s["Properties"] for s in t.find_resources("AWS::Scheduler::Schedule").values()}
-    assert set(schedules) == {"pr-review-refresh-harness-sdk", "memory-cleanup-harness-sdk", "outside-sync-default"}
+    assert set(schedules) == {"pr-review-refresh-harness-sdk", "authoring-feedback-harness-sdk", "memory-cleanup-harness-sdk",
+                              "outside-sync-default"}
     added, shipped = schedules["outside-sync-default"], schedules["pr-review-refresh-harness-sdk"]
     assert added["ScheduleExpression"] == "cron(0 9 ? * MON *)" and added["State"] == "ENABLED"
     for key in ("GroupName", "ScheduleExpressionTimezone", "FlexibleTimeWindow"):
@@ -219,9 +230,9 @@ def test_add_workflow_never_replaces_the_runtime_environment(tmp_path: Path, key
         _stack(tmp_path).add_workflow(WorkflowSchedule(workflow="outside-sync"), environment={key: "x"})
 
 
-@pytest.mark.parametrize("missing", ["secret_arn", "pr_review_memory_id", "pr_review_decider_endpoint"])
+@pytest.mark.parametrize("missing", ["secret_arn", "pr_review_memory_id", "pr_review_decider_endpoint", "agent_runtime_arn"])
 def test_required_inputs(tmp_path: Path, missing: str) -> None:
-    with pytest.raises(ValueError, match=missing):
+    with pytest.raises(ValueError, match=missing.removeprefix("agent_")):
         _stack(tmp_path, **{missing: ""})
 
 

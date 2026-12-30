@@ -11,7 +11,11 @@ The execution role is the union of what the shipped workflows need, each grant s
 resource. pr-review-refresh: invoke the existing Strands Decider endpoint, write events to (and
 list records of) the PR review memory, read the config secret's GitHub token, scan the people
 directory for senior reviewers. memory-cleanup: start and poll a Strandly run on the agent
-runtime. Alarms have no actions (no paging or ticketing).
+runtime. authoring-feedback: start and poll its runs on the agent runtime, read the findings table's
+cursor to check the run moved it, and, for its skill-refine step, query the table's entries to check
+that step's run recorded a decision and stamp a decision when its PR closes (Strandly reads GitHub
+and writes the table with its runs' own credentials; the table is defined here). Alarms have no
+actions (no paging or ticketing).
 
 A workflow defined outside ``strandly_workflows`` runs here too: :meth:`WorkflowsStack.add_workflow`
 gives it a schedule, a failure alarm, grants on the shared role and runtime environment, and names
@@ -115,7 +119,7 @@ class WorkflowsStack(Stack):
             pr_review_decider_endpoint / pr_review_decider_region: The existing Strands Decider
                 SageMaker endpoint (default region: this stack's).
             agent_runtime_arn: Strandly's runtime (AgentRuntime ``AgentRuntimeArn``): memory-cleanup
-                runs its memory-cleanup skill there.
+                and authoring-feedback run their skills there.
             schedules: The schedules to create (default :data:`workflow_schedules.SCHEDULES`).
             schedules_enabled: ``False`` creates every schedule DISABLED.
 
@@ -148,6 +152,19 @@ class WorkflowsStack(Stack):
             ),
         )
 
+        findings = dynamodb.Table(
+            self,
+            "AuthoringFeedbackTable",
+            table_name=naming.authoring_feedback_table,
+            partition_key=dynamodb.Attribute(name="repo", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="id", type=dynamodb.AttributeType.STRING),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            removal_policy=RemovalPolicy.RETAIN,  # the findings outlive the stack
+            point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(
+                point_in_time_recovery_enabled=True
+            ),
+        )
+
         role = iam.Role(
             self,
             "ExecRole",
@@ -168,7 +185,8 @@ class WorkflowsStack(Stack):
             role, naming=naming, secret_arn=secret_arn, memory_id=pr_review_memory_id,
             decider_endpoint=pr_review_decider_endpoint, decider_region=decider_region,
         )
-        # memory-cleanup starts and polls one Strandly run.
+        self._grant_authoring_feedback(role, findings)
+        # memory-cleanup and authoring-feedback start and poll Strandly runs.
         role.add_to_policy(
             iam.PolicyStatement(
                 sid="MemoryCleanupStrandly",
@@ -187,7 +205,9 @@ class WorkflowsStack(Stack):
             "STRANDLY_PR_REVIEW_MEMORY_ID": pr_review_memory_id,
             "STRANDLY_PR_REVIEW_DECIDER_ENDPOINT": pr_review_decider_endpoint,
             "STRANDLY_PR_REVIEW_DECIDER_REGION": decider_region,
-            "STRANDLY_AGENT_RUNTIME_ARN": agent_runtime_arn,  # memory-cleanup
+            "STRANDLY_AGENT_RUNTIME_ARN": agent_runtime_arn,  # memory-cleanup, authoring-feedback
+            # authoring-feedback
+            "STRANDLY_AUTHORING_FEEDBACK_TABLE": findings.table_name,
         }
         runtime = agentcore.Runtime(
             self,
@@ -266,6 +286,7 @@ class WorkflowsStack(Stack):
 
         CfnOutput(self, "WorkflowsRuntimeArn", value=runtime.agent_runtime_arn)
         CfnOutput(self, "WorkflowRunsTableName", value=runs.table_name)
+        CfnOutput(self, "AuthoringFeedbackTableName", value=findings.table_name)
         CfnOutput(self, "WorkflowsDeadLetterQueueUrl", value=dlq.queue_url)
 
     def add_workflow(
@@ -400,4 +421,18 @@ class WorkflowsStack(Stack):
                 actions=["dynamodb:Scan"],  # team = enabled rows with a GitHub login; seniors = rows flagged senior_plus
                 resources=[dynamodb_table_arn(naming.people_table, region=region, account=account)],
             )
+        )
+
+    def _grant_authoring_feedback(self, role: iam.Role, findings: dynamodb.Table) -> None:
+        """The table's cursor and entries: read, and the skill-refine step's PR stamp. Its runs on the
+        agent runtime use the shared ``MemoryCleanupStrandly`` grant."""
+        role.add_to_policy(
+            iam.PolicyStatement(sid="AuthoringFeedbackCursor", actions=["dynamodb:GetItem"], resources=[findings.table_arn])
+        )
+        # The skill-refine step reads the entries before and after its run, and stamps a decision with
+        # when its PR closed (``mark``: an UpdateItem of ``proposal`` only). Strandly writes with its
+        # runs' own credentials.
+        role.add_to_policy(
+            iam.PolicyStatement(sid="SkillRefineEntries", actions=["dynamodb:Query", "dynamodb:UpdateItem"],
+                                resources=[findings.table_arn])
         )

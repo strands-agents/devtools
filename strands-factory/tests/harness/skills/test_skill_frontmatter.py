@@ -19,7 +19,7 @@ from strands.vended_plugins.skills import Skill
 from strandly.skills.loader import builtin_skills_dir
 
 # Every tool name the harness can hand a skill (tools/build_tools + plugin-delivered).
-_KNOWN_TOOLS = {"shell", "read", "write", "edit", "use_github", "subagent", "skills"}
+_KNOWN_TOOLS = {"shell", "read", "write", "edit", "use_github", "subagent", "skills", "programmatic_tool_caller"}
 
 _MAX_DESCRIPTION = 1024  # spec: description field hard limit
 # House budget, well under the spec limit: EVERY skill's description is resident in EVERY prompt on

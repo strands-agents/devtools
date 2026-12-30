@@ -27,6 +27,7 @@ from .common import (
     SANDBOX_MAX_LIFETIME_SECONDS,
     SANDBOX_MOUNT_PATH,
     Naming,
+    dynamodb_table_arn,
     pr_review_memory_arn,
 )
 from .provider_federation import (
@@ -131,6 +132,7 @@ class SandboxStack(Stack):
         bedrock_test_grants: bool = True,
         sagemaker_test_grants: bool = False,
         assumable_role_arns: tuple[str, ...] = (),
+        with_authoring_feedback: bool = False,
         with_pr_review_memory: bool = False,
         decider_endpoint: str | None = None,
         decider_region: str | None = None,
@@ -154,6 +156,9 @@ class SandboxStack(Stack):
                 GPU endpoints bill hourly.
             assumable_role_arns: Cross-account roles the sandbox may ``sts:AssumeRole`` into
                 (see :meth:`_add_assume_role_grants`). Empty by default; exact role ARNs are operator-selected.
+            with_authoring_feedback: Read the authoring-feedback table's items (the
+                authoring-feedback and skill-refine skills read it from the shell). Writes come only
+                with those runs' own credentials (RuntimeIamStack).
             with_pr_review_memory: Read the PR review memory's records (the memory-cleanup skill
                 lists them from the shell). Every session's shell gets it; writes come only with a
                 memory-cleanup run's own credentials (RuntimeIamStack).
@@ -295,6 +300,17 @@ class SandboxStack(Stack):
             self._add_bedrock_test_grants(role, naming)
         if sagemaker_test_grants:
             self._add_sagemaker_test_grants(role, naming)
+        if with_authoring_feedback:
+            # Item reads only: every session's shell gets this, so writes come only with an
+            # authoring-feedback or skill-refine run's own credentials (RuntimeIamStack).
+            role.add_to_policy(
+                iam.PolicyStatement(
+                    sid="AuthoringFeedbackTableRead",
+                    actions=["dynamodb:Query", "dynamodb:GetItem"],
+                    resources=[dynamodb_table_arn(naming.authoring_feedback_table, region=self.region,
+                                                  account=self.account)],
+                )
+            )
         if with_pr_review_memory:
             role.add_to_policy(
                 iam.PolicyStatement(

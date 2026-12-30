@@ -23,6 +23,7 @@ from .common import (
     RUN_LEDGER_GSI,
     SESSION_TITLE_KEY_PREFIX,
     Naming,
+    dynamodb_table_arn,
     memory_arn,
     pr_review_memory_arn,
     sandbox_ttl_statements,
@@ -49,6 +50,7 @@ class RuntimeIamStack(Stack):
         config_secret_arn: str | None = None,
         session_bucket: str | None = None,
         with_pr_review_memory: bool = False,
+        with_authoring_feedback: bool = False,
         **kwargs: object,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -217,6 +219,20 @@ class RuntimeIamStack(Stack):
                     sid="PrReviewMemoryCleanup",
                     actions=[*PR_REVIEW_MEMORY_READ_ACTIONS, *PR_REVIEW_MEMORY_WRITE_ACTIONS],
                     resources=[pr_review_memory_arn(self.region, self.account, naming)],
+                ),
+            )
+
+        if with_authoring_feedback:
+            # The authoring-feedback and skill-refine runs' table writes (every shell only reads it).
+            self.workflow_writer_role(
+                naming,
+                roles,
+                "authoring-feedback",
+                iam.PolicyStatement(
+                    sid="AuthoringFeedbackTableWrite",
+                    actions=[f"dynamodb:{a}" for a in ("Query", "GetItem", "PutItem", "UpdateItem", "DeleteItem")],
+                    resources=[dynamodb_table_arn(naming.authoring_feedback_table, region=self.region,
+                                                  account=self.account)],
                 ),
             )
 

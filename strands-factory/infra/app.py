@@ -139,6 +139,8 @@ backend = BackendStack(
     ci_bedrock_role=ctx_bool("ci_bedrock_role", False),
     # The PR review memory pr-review-extractor fills (every repository, one namespace each).
     with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
+    # The authoring-feedback runs' writer role ARN (the Workflows stack owns the table).
+    with_authoring_feedback=ctx_bool("workflows_enabled", False),
     # Languages of audio attachments Amazon Transcribe transcribes (comma-separated codes); unset
     # identifies the language.
     transcribe_languages=ctx_list("transcribe_languages"),
@@ -270,6 +272,8 @@ if exec_role_names:
         session_bucket=naming.session_bucket(data.account),
         # The PR review memory's retrieve, which the agent reads through `search_memory`.
         with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
+        # The authoring-feedback runs' writer role (the Workflows stack owns the table).
+        with_authoring_feedback=ctx_bool("workflows_enabled", False),
         env=env,
     )
 
@@ -303,6 +307,9 @@ SandboxStack(
     ),
     # Exact cross-account role grants, selected explicitly by the deployment profile.
     assumable_role_arns=sandbox_assume_roles(),
+    # The authoring-feedback skills read their table from the shell (writes need their runs' own role, RuntimeIam); the Workflows stack
+    # owns the table, so the grant comes with it.
+    with_authoring_feedback=ctx_bool("workflows_enabled", False),
     # The memory-cleanup skill reads and edits the PR review memory's records from the shell.
     with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
     # ...and asks the Strands Decider from the shell.
