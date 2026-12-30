@@ -8,7 +8,9 @@ Usually it can: `shell` in the sandbox with the AWS CLI, boto3 or the Strands SD
 
 - **Grant permissions, not tools.** If a skill needs an AWS API, give the sandbox role that
   permission, scoped to the resource (`infra/stacks/sandbox_stack.py`), and have the skill call the
-  API from the shell. Don't wrap the API in a tool.
+  API from the shell. Don't wrap the API in a tool. The sandbox has one role, so every session's
+  shell gets the grant, including PR reviews that run untrusted code: grant writes only where
+  that's acceptable.
 - **Put the know-how in the skill.** How to call the API, in what order, and with what checks goes
   in the skill's text, not in tool code.
 - **One generic operation over many narrow ones.** If a tool is still needed, give it the whole

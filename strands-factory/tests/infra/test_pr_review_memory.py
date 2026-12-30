@@ -189,3 +189,19 @@ def test_the_sandbox_may_read_and_edit_its_records_for_memory_cleanup():
                                            "BatchDeleteMemoryRecords", "DeleteMemoryRecord")
     }
     assert not _sandbox_memory_statements()
+
+
+def test_the_sandbox_may_invoke_the_decider_endpoint_only():
+    from stacks.sandbox_stack import SandboxStack
+
+    def invokes(**kwargs: Any) -> list[dict[str, Any]]:
+        stack = SandboxStack(cdk.App(), "Sandbox", naming=_NAMING, env=_ENV,
+                             asset_directory=str(Path(__file__).resolve().parents[2] / "sandbox"), **kwargs)
+        policies = Template.from_stack(stack).find_resources("AWS::IAM::Policy")
+        return [st for p in policies.values() for st in p["Properties"]["PolicyDocument"]["Statement"]
+                if st.get("Sid") == "InvokeDecider"]
+
+    (statement,) = invokes(decider_endpoint="PR-Review-Decider", decider_region="us-east-1")
+    assert statement["Action"] == "sagemaker:InvokeEndpoint"
+    assert statement["Resource"] == "arn:aws:sagemaker:us-east-1:111111111111:endpoint/pr-review-decider"
+    assert not invokes()

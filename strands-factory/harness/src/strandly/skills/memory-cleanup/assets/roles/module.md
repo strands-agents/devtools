@@ -17,7 +17,8 @@ records are one JSON object per line in the file you are given.
   one read misses about half.
 
 Confirm your duplicates with the Decider before you report them: ask it about all your candidate
-pairs at once, and report a pair only if it answers yes.
+pairs at once, and report a pair only if it answers yes. If it errors, say so in your answer: an
+error is not a no.
 
 ```bash
 uv run --with 'strands-agents>=1.68' python - <<'EOF'
@@ -28,8 +29,12 @@ pairs = [("<R1 text>", "<R2 text>"), ...]
 Q = {"q": {"question": "Do R1 and R2 tell a reviewer to do the same thing?",
            "choices": "boolean", "uncertainty": {"min_confidence": 0.8}}}
 async def main():
-    results = await asyncio.gather(*(model.ask(f"R1: {a}\nR2: {b}", Q) for a, b in pairs))
+    results = await asyncio.gather(*(model.ask(f"R1: {a}\nR2: {b}", Q) for a, b in pairs),
+                                   return_exceptions=True)
     for i, r in enumerate(results):
+        if isinstance(r, Exception):
+            print(i, "error:", r)
+            continue
         a = r.answers["q"]
         print(i, "unsure" if isinstance(a, Uncertain) else "yes" if a else "no")
 asyncio.run(main())

@@ -131,6 +131,8 @@ class SandboxStack(Stack):
         sagemaker_test_grants: bool = False,
         assumable_role_arns: tuple[str, ...] = (),
         with_pr_review_memory: bool = False,
+        decider_endpoint: str | None = None,
+        decider_region: str | None = None,
         provider_federation: dict[str, dict[str, str]] | None = None,
         workspace_gib: int = WORKSPACE_GIB,
         **kwargs: object,
@@ -152,7 +154,10 @@ class SandboxStack(Stack):
             assumable_role_arns: Cross-account roles the sandbox may ``sts:AssumeRole`` into
                 (see :meth:`_add_assume_role_grants`). Empty by default; exact role ARNs are operator-selected.
             with_pr_review_memory: Read and write the PR review memory's records (the
-                memory-cleanup skill edits them from the shell).
+                memory-cleanup skill edits them from the shell). Every session's shell gets it.
+            decider_endpoint: The Strands Decider endpoint the sandbox may invoke (the
+                memory-cleanup skill asks it from the shell), in ``decider_region`` (default: this
+                stack's region).
             provider_federation: Public Anthropic/OpenAI/Google federation identifiers. Disabled by
                 default (equivalent to an empty dict); Anthropic/OpenAI get only audience/TTL-scoped
                 STS identity-token issuance, Google gets no grant. Account enablement and provider
@@ -305,6 +310,17 @@ class SandboxStack(Stack):
                         )
                     ],
                     resources=[pr_review_memory_arn(self.region, self.account, naming)],
+                )
+            )
+        if decider_endpoint:
+            role.add_to_policy(
+                iam.PolicyStatement(
+                    sid="InvokeDecider",
+                    actions=["sagemaker:InvokeEndpoint"],
+                    resources=[
+                        f"arn:{self.partition}:sagemaker:{decider_region or self.region}:{self.account}"
+                        f":endpoint/{decider_endpoint.lower()}"
+                    ],
                 )
             )
 
