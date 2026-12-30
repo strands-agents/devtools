@@ -20,7 +20,9 @@ People decide the conflicts the code doesn't settle, in `strands-factory/memory-
 in `strands-agents/devtools` (for repository `<owner>/<name>`), through one open PR from
 `strandly-the-agent/devtools` branch `strandly/memory-decisions-<name>`.
 
-0. **Apply people's answers.** In the file on `main` (if any), delete `records[1]` for `keep_r1` and
+0. **Apply people's answers.** Read the file on `main` (`use_github` REST
+   `GET /repos/strands-agents/devtools/contents/<PATH>?ref=main`, `rest_accept: application/vnd.github.raw`;
+   a 404 means no file). Delete `records[1]` for `keep_r1` and
    `records[0]` for `keep_r2` (writer profile, as in step 4; a record already gone is fine). Leave
    `keep_both`. Don't report a pair already in the file again.
 1. **Dump the records.** In the shell, write each module's records to
@@ -79,14 +81,14 @@ in `strands-agents/devtools` (for repository `<owner>/<name>`), through one open
    2. In the shell, clone `https://github.com/strandly-the-agent/devtools` and fetch
       `https://github.com/strands-agents/devtools` `main`. With an open PR, check out `BRANCH`;
       without one, `git checkout -B BRANCH FETCH_HEAD`. Append each new conflict to `PATH` as an
-      entry. For a new PR, also add today to each unanswered entry's `asked`: that puts its
+      entry, skipping any whose `records` (as a set) are already in the checked-out `PATH`. For a new PR, also add today to each unanswered entry's `asked`: that puts its
       `decision:` line in the PR's diff, where review comments can go. Check that the file parses
       (`yaml.safe_load`), commit, and `git push --force origin BRANCH`.
 
       ```yaml
       # Memory conflicts for people to decide (memory-cleanup). Commit one suggestion on each `decision:` line, then merge.
       entries:
-      - id: <R1 id>--<R2 id>
+      - id: <lower record id>--<higher record id>
         module: <module>
         conflict: <why both can't be followed>
         case: <where they collide>
@@ -102,10 +104,10 @@ in `strands-agents/devtools` (for repository `<owner>/<name>`), through one open
       memory conflicts for people to decide (<name>)", head: "strandly-the-agent:BRANCH", base:
       "main", body}`. The body says how to answer (commit the keep R1, keep R2 or keep both
       suggestion under each `decision:` line, then merge) and lists the unanswered entries (id,
-      module, conflict).
+      module, conflict). With an open PR, update that list: `PATCH /repos/strands-agents/devtools/pulls/<n>` `{body}`.
    4. List the PR's comments (`GET /repos/strands-agents/devtools/pulls/<n>/comments?per_page=100`,
       every page). Each unanswered entry without a comment containing `<!-- memory-conflict <id> -->`
-      gets four, on the line of its `decision:` in the pushed file (`grep -n`): one quoting the conflict, the case
+      gets four, on its `decision:` line in the pushed file (the first line matching `^  decision:` after `- id: <id>`): one quoting the conflict, the case
       and both rules and ending with that marker, then one per answer (a comment holds only one
       committable suggestion):
 
