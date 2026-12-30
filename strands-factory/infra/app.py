@@ -263,8 +263,6 @@ if exec_role_names:
         sandbox_runtime_arn=ctx("sandbox_runtime_arn"),
         run_ledger_table=ctx("run_ledger_table") or naming.run_ledger_table,
         work_product_table=ctx("work_product_table") or naming.work_product_table,
-        authoring_feedback_table=naming.authoring_feedback_table,
-        people_table=naming.people_table,
         config_secret_arn=ctx("secret_arn"),
         # The session store (DataStack's sessions bucket) by its deterministic name — read/write
         # on its three prefixes + the session CMK. Account from the shared env (a token in an
@@ -305,6 +303,9 @@ SandboxStack(
     ),
     # Exact cross-account role grants, selected explicitly by the deployment profile.
     assumable_role_arns=sandbox_assume_roles(),
+    # The authoring-feedback skills read and write their table from the shell; the Workflows stack
+    # owns the table, so the grant comes with it.
+    with_authoring_feedback=ctx_bool("workflows_enabled", False),
     # Explicit JSON context overrides the deployment env, including {} to disable. Public IDs only;
     # provider setup and AWS outbound federation enablement are one-time manual prerequisites.
     provider_federation=load_provider_federation(

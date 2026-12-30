@@ -26,6 +26,7 @@ from .common import (
     SANDBOX_MAX_LIFETIME_SECONDS,
     SANDBOX_MOUNT_PATH,
     Naming,
+    dynamodb_table_arn,
 )
 from .provider_federation import (
     PROVIDER_AUDIENCES,
@@ -129,6 +130,7 @@ class SandboxStack(Stack):
         bedrock_test_grants: bool = True,
         sagemaker_test_grants: bool = False,
         assumable_role_arns: tuple[str, ...] = (),
+        with_authoring_feedback: bool = False,
         provider_federation: dict[str, dict[str, str]] | None = None,
         workspace_gib: int = WORKSPACE_GIB,
         **kwargs: object,
@@ -149,6 +151,8 @@ class SandboxStack(Stack):
                 GPU endpoints bill hourly.
             assumable_role_arns: Cross-account roles the sandbox may ``sts:AssumeRole`` into
                 (see :meth:`_add_assume_role_grants`). Empty by default; exact role ARNs are operator-selected.
+            with_authoring_feedback: Read and write the authoring-feedback table (the
+                authoring-feedback and skill-refine skills update it from the shell).
             provider_federation: Public Anthropic/OpenAI/Google federation identifiers. Disabled by
                 default (equivalent to an empty dict); Anthropic/OpenAI get only audience/TTL-scoped
                 STS identity-token issuance, Google gets no grant. Account enablement and provider
@@ -284,6 +288,17 @@ class SandboxStack(Stack):
             self._add_bedrock_test_grants(role, naming)
         if sagemaker_test_grants:
             self._add_sagemaker_test_grants(role, naming)
+        if with_authoring_feedback:
+            # Item reads and writes only (a TransactWriteItems is authorized as its Put, Update and
+            # Delete): no Scan, no table or stream management.
+            role.add_to_policy(
+                iam.PolicyStatement(
+                    sid="AuthoringFeedbackTable",
+                    actions=[f"dynamodb:{a}" for a in ("Query", "GetItem", "PutItem", "UpdateItem", "DeleteItem")],
+                    resources=[dynamodb_table_arn(naming.authoring_feedback_table, region=self.region,
+                                                  account=self.account)],
+                )
+            )
 
         self.role = role
         self.runtime = runtime

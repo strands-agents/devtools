@@ -16,22 +16,29 @@ from strandly_workflows.executor import Invocation, PreparedRun
 from strandly_workflows.runs import MemoryRunStore
 
 FIRE = datetime(2026, 12, 29, 7, tzinfo=UTC)
-FakeDynamo = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests" / "fake_findings.py"))["FakeDynamo"]
+FAKES = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests" / "fake_findings.py"))
+FakeDynamo, put_cursor = FAKES["FakeDynamo"], FAKES["put_cursor"]
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, result: tuple[str, str], moves: bool = True) -> tuple[runs.RunRecord, list[Any]]:
-    """A run where Strandly ends with ``result``, having moved the cursor if ``moves``."""
+def _run(monkeypatch: pytest.MonkeyPatch, result: tuple[str, str], moves: bool = True, team: list[str] | None = None,
+         cursor: str | None = None) -> tuple[runs.RunRecord, list[Any]]:
+    """A run where Strandly ends with ``result``, having moved the cursor (from ``cursor``) if ``moves``."""
     table = af.table_ops.FindingsTable(FakeDynamo(), "findings")
+    if cursor:
+        put_cursor(table.client, "harness-sdk", cursor)
     launches: list[Any] = []
 
     def run_strandly(ctx: Any, session_id: str, prompt: str) -> tuple[str, str]:
         launches.append((session_id, prompt))
         if moves:
-            table.move_cursor("harness-sdk", None, FIRE)
+            put_cursor(table.client, "harness-sdk", FIRE.isoformat())
         return result
 
+    monkeypatch.setenv(af.table_ops.TABLE_ENV, "findings")
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
     monkeypatch.setattr(af, "run_strandly", run_strandly)
     monkeypatch.setattr(af, "findings_table", lambda ctx: table)
+    monkeypatch.setattr(af, "team", lambda ctx: ["alice", "bob"] if team is None else team)
     # The skill-refine step has its own tests (test_skill_refine.py).
     monkeypatch.setattr(skill_refine, "refine", lambda ctx, repo: {"skipped": "no entry needs a decision"})
     store = MemoryRunStore()
@@ -43,7 +50,15 @@ def _run(monkeypatch: pytest.MonkeyPatch, result: tuple[str, str], moves: bool =
 def test_a_run_is_one_strandly_run_with_the_skill(monkeypatch: pytest.MonkeyPatch) -> None:
     record, launches = _run(monkeypatch, ("completed", "2 attached, 1 new"))
     assert record.status == runs.SUCCEEDED, record.error
-    assert launches == [(f"authoring-feedback-{record.run_id}", "Use the authoring-feedback skill for repo config `harness-sdk`.")]
+    ((session, prompt),) = launches
+    assert session == f"authoring-feedback-{record.run_id}"
+    assert prompt.startswith("Use the authoring-feedback skill for repo config `harness-sdk`.")
+    for line in ("- table: `findings` in `us-west-2`, partition key repo = `harness-sdk`",
+                 "- GitHub repo: `strands-agents/harness-sdk`, the agent's login: `strandly-the-agent`",
+                 "- window: from `2026-11-28T00:00:00+00:00` to `",
+                 "- the cursor's current `until`: none (the table has no cursor row yet)",
+                 "- the team's GitHub logins: alice, bob"):
+        assert line in prompt
     assert record.summary == {"cursor": FIRE.isoformat(), "reply": "2 attached, 1 new",
                               "skill_refine": {"skipped": "no entry needs a decision"}}
 
@@ -54,9 +69,20 @@ def test_a_strandly_run_that_does_not_complete_fails_the_workflow(monkeypatch: p
     assert record.status == runs.FAILED and status in (record.error or "")
 
 
+def test_the_window_starts_at_the_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, ((_, prompt),) = _run(monkeypatch, ("completed", ""), cursor="2026-12-28T07:00:00Z")
+    assert "- window: from `2026-12-28T07:00:00+00:00` to `" in prompt
+    assert "- the cursor's current `until`: `2026-12-28T07:00:00Z`" in prompt
+
+
 def test_a_completed_run_that_left_the_cursor_fails_the_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
-    record, _ = _run(monkeypatch, ("completed", "I don't have the authoring_feedback tool"), moves=False)
-    assert record.status == runs.FAILED and "without applying every batch" in (record.error or "")
+    record, _ = _run(monkeypatch, ("completed", "nothing to do"), moves=False)
+    assert record.status == runs.FAILED and "without moving the cursor" in (record.error or "")
+
+
+def test_an_empty_team_starts_no_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    record, launches = _run(monkeypatch, ("completed", ""), team=[])
+    assert record.status == runs.FAILED and "people table" in (record.error or "") and not launches
 
 
 class FakeRuntime:

@@ -28,10 +28,6 @@ SLACK_THREAD_KEY = "slackThreadTs"
 # ``message:<sender session>``), set by every ingress. Read by the ledger and by the ``schedule``
 # tool's authorization (``tools/schedule.py``).
 TRIGGER_SOURCE_KEY = "triggerSource"
-#: The trigger source of the runs the authoring-feedback workflow starts (``strandly.ops.authoring_feedback``).
-AUTHORING_FEEDBACK_TRIGGER = "workflow:authoring-feedback"
-#: The trigger source of the authoring-feedback workflow's skill-refine runs (``strandly.ops.skill_refine``).
-SKILL_REFINE_TRIGGER = "workflow:skill-refine"
 # The immutable Cognito subject and issuer verified by the dashboard API.
 PORTAL_USER_KEY = "portalUser"
 PORTAL_ISSUER_KEY = "portalIssuer"
@@ -298,13 +294,3 @@ class RuntimeContext:
         context must never become an implicit capability switch."""
         return invocation_context_of(self.event)
 
-
-
-def is_authoring_feedback_run(ctx: RuntimeContext) -> bool:
-    """A run the authoring-feedback workflow started (the only runs that get ``authoring_feedback``)."""
-    return isinstance(ctx.event, dict) and ctx.event.get(TRIGGER_SOURCE_KEY) == AUTHORING_FEEDBACK_TRIGGER
-
-
-def is_skill_refine_run(ctx: RuntimeContext) -> bool:
-    """A skill-refine run the authoring-feedback workflow started (the only runs that get ``skill_refine``)."""
-    return isinstance(ctx.event, dict) and ctx.event.get(TRIGGER_SOURCE_KEY) == SKILL_REFINE_TRIGGER

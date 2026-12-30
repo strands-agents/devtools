@@ -72,3 +72,17 @@ class FakeDynamo:
                     item[name] = u["ExpressionAttributeValues"][value]
             else:
                 self.items.pop(self._key(t["Delete"]["Key"]), None)
+
+
+def put_cursor(client: FakeDynamo, repo: str, until: str) -> None:
+    """The cursor row as Strandly writes it from the shell."""
+    client.put_item(TableName="findings", Item={"repo": {"S": repo}, "id": {"S": "cursor"}, "until": {"S": until}})
+
+
+def put_entry(client: FakeDynamo, repo: str, eid: str, evidence: list[dict[str, Any]]) -> None:
+    """An entry row as Strandly writes it from the shell."""
+    import json
+
+    client.put_item(TableName="findings", Item={
+        "repo": {"S": repo}, "id": {"S": eid}, "pattern": {"S": f"pattern {eid}"}, "evidence": {"S": json.dumps(evidence)},
+        "evidence_count": {"N": str(len(evidence))}, "last_seen": {"S": max(e["at"] for e in evidence)}})

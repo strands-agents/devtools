@@ -1,5 +1,5 @@
-"""The skill-refine step: after authoring-feedback updates the table, a second Strandly run, with its
-own trigger, when an entry needs a decision and no skill-refine PR is open."""
+"""The skill-refine step: after authoring-feedback updates the table, a second Strandly run when an
+entry needs a decision and no skill-refine PR is open."""
 
 import json
 import runpy
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from strandly.ops.authoring_feedback import FindingsTable, Interaction
+from strandly.ops.authoring_feedback import FindingsTable
 
 from strandly_workflows import executor, runs
 from strandly_workflows.definitions import authoring_feedback as af
@@ -19,24 +19,27 @@ from strandly_workflows.runs import MemoryRunStore
 
 FIRE = datetime(2026, 12, 29, 7, tzinfo=UTC)
 PR = "https://github.com/strands-agents/devtools/pull/180"
-FakeDynamo = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests" / "fake_findings.py"))["FakeDynamo"]
+FAKES = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests" / "fake_findings.py"))
+FakeDynamo, put_cursor, put_entry = FAKES["FakeDynamo"], FAKES["put_cursor"], FAKES["put_entry"]
 
 
 def _table(entries: int, size: int = 5) -> FindingsTable:
-    """A table with ``entries`` undecided entries (at most 3: one batch's new-entry cap) of ``size``
-    evidence each, over as many PRs and two people: at the bar by default."""
+    """A table with ``entries`` undecided entries of ``size`` evidence each, over as many PRs and two
+    people: at the bar by default."""
     table = FindingsTable(FakeDynamo(), "findings")
-    if entries:
-        batch = [Interaction(url=f"https://x/{n}", pr=n, pr_title="t", kind="comment", author=("alice", "bob")[n % 2],
-                             at=FIRE, text="fix") for n in range(1, entries * size + 1)]
-        table.apply("harness-sdk", batch, [{"op": "new", "pattern": f"p{e}",
-                                            "evidence": [f"i{k}" for k in range(e * size + 1, (e + 1) * size + 1)]}
-                                           for e in range(entries)])
+    for e in range(entries):
+        put_entry(table.client, "harness-sdk", f"e{e}", [
+            {"url": f"https://x/{e}/{n}", "key": f"https://x/{e}/{n}", "pr": n, "author": ("alice", "bob")[n % 2],
+             "kind": "comment", "at": FIRE.isoformat()} for n in range(size)])
     return table
 
 
+def _decision(outcome: str = "proposed", pr: str | None = PR) -> dict[str, Any]:
+    return {"outcome": outcome, "note": "port step 5", "pr": pr, "at": FIRE.isoformat(), "evidence_at_mark": 5}
+
+
 def _run(monkeypatch: pytest.MonkeyPatch, table: FindingsTable, refine_result: tuple[str, str] = ("completed", "1 proposed"),
-         decide: bool = True, open_pr: str | None = None, github_down: bool = False) -> tuple[runs.RunRecord, list[Any]]:
+         decide: bool | dict[str, Any] = True, open_pr: str | None = None, github_down: bool = False) -> tuple[runs.RunRecord, list[Any]]:
     """The whole workflow: the authoring-feedback run moves the cursor; the skill-refine run, if it
     starts, ends with ``refine_result``, having marked the first entry if ``decide``."""
     launches: list[Any] = []
@@ -44,13 +47,16 @@ def _run(monkeypatch: pytest.MonkeyPatch, table: FindingsTable, refine_result: t
     def run_strandly(ctx: Any, session_id: str, prompt: str, trigger_source: str = af.table_ops.TRIGGER_SOURCE) -> tuple[str, str]:
         launches.append((session_id.split("-")[0], prompt, trigger_source))
         if trigger_source == af.table_ops.TRIGGER_SOURCE:
-            table.move_cursor("harness-sdk", None, FIRE)
+            put_cursor(table.client, "harness-sdk", FIRE.isoformat())
             return "completed", "0 attached"
         if decide:
             (first, *_) = sr.rules.pending(table.load("harness-sdk"))
-            table.mark("harness-sdk", first.id, sr.rules.proposal(first, "proposed", "port step 5", PR))
+            table.mark("harness-sdk", first.id, decide if isinstance(decide, dict) else _decision())
         return refine_result
 
+    monkeypatch.setenv(af.table_ops.TABLE_ENV, "findings")
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    monkeypatch.setattr(af, "team", lambda ctx: ["alice", "bob"])
     monkeypatch.setattr(af, "run_strandly", run_strandly)
     monkeypatch.setattr(af, "findings_table", lambda ctx: table)
     def open_refine_pr() -> str | None:
@@ -65,13 +71,15 @@ def _run(monkeypatch: pytest.MonkeyPatch, table: FindingsTable, refine_result: t
     return executor.execute(prepared, store), launches
 
 
-def test_after_the_table_a_second_run_with_the_skill_and_its_own_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_after_the_table_a_second_run_lists_the_entries(monkeypatch: pytest.MonkeyPatch) -> None:
     record, launches = _run(monkeypatch, _table(2))
     assert record.status == runs.SUCCEEDED, record.error
-    assert launches == [
-        ("authoring", "Use the authoring-feedback skill for repo config `harness-sdk`.", "workflow:authoring-feedback"),
-        ("skill", "Use the skill-refine skill for repo config `harness-sdk`.", "workflow:skill-refine"),
-    ]
+    assert [(name, trigger) for name, _, trigger in launches] == [
+        ("authoring", "workflow:authoring-feedback"), ("skill", "workflow:skill-refine")]
+    prompt = launches[1][1]
+    assert prompt.startswith("Use the skill-refine skill for repo config `harness-sdk`.")
+    assert "- table: `findings` in `us-west-2`, partition key repo = `harness-sdk`" in prompt
+    assert "- e0: pattern e0 (5 evidence, 5 PRs, 2 people" in prompt and "- e1: pattern e1" in prompt
     assert record.summary["skill_refine"] == {"pending": 2, "decided": 1, "reply": "1 proposed"}
 
 
@@ -95,9 +103,11 @@ def test_a_refine_run_that_does_not_complete_fails_the_workflow_after_the_table(
     assert f"The table was updated (the cursor is at {FIRE.isoformat()})" in (record.error or "")
 
 
-def test_a_refine_run_that_decided_nothing_fails_the_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
-    record, _ = _run(monkeypatch, _table(1), refine_result=("completed", "I don't have the skill_refine tool"), decide=False)
-    assert record.status == runs.FAILED and "without deciding any of the 1 entries" in (record.error or "")
+@pytest.mark.parametrize("decide", [False, {"outcome": "proposed", "note": "n", "pr": None, "at": "2026-12-29"}],
+                         ids=["nothing", "malformed"])
+def test_a_refine_run_without_a_well_formed_decision_fails_the_workflow(monkeypatch: pytest.MonkeyPatch, decide: Any) -> None:
+    record, _ = _run(monkeypatch, _table(1), refine_result=("completed", "done"), decide=decide)
+    assert record.status == runs.FAILED and "without a well-formed decision on any of the 1 entries" in (record.error or "")
 
 
 def test_an_unreadable_github_fails_the_step_without_a_second_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -155,8 +165,8 @@ def test_someone_elses_skill_refine_branch_does_not_hold_the_step(monkeypatch: p
 def test_stamp_closed_records_when_a_proposed_pr_merged_and_reads_each_pr_once(monkeypatch: pytest.MonkeyPatch) -> None:
     table = _table(2)
     first, second = table.load("harness-sdk")
-    table.mark("harness-sdk", first.id, sr.rules.proposal(first, "proposed", "n", PR))
-    table.mark("harness-sdk", second.id, sr.rules.proposal(second, "needs-person", "n", None))
+    table.mark("harness-sdk", first.id, _decision())
+    table.mark("harness-sdk", second.id, _decision("needs-person", None))
     ctx = SimpleNamespace()
     monkeypatch.setattr(af, "findings_table", lambda c: table)
     urls = _github(monkeypatch, [{"state": "closed", "merged_at": "2027-01-20T00:00:00Z", "closed_at": "2027-01-20T00:00:00Z"}])
@@ -169,7 +179,7 @@ def test_stamp_closed_records_when_a_proposed_pr_merged_and_reads_each_pr_once(m
 def test_stamp_closed_leaves_an_open_pr(monkeypatch: pytest.MonkeyPatch) -> None:
     table = _table(1)
     (first,) = table.load("harness-sdk")
-    table.mark("harness-sdk", first.id, sr.rules.proposal(first, "proposed", "n", PR))
+    table.mark("harness-sdk", first.id, _decision())
     monkeypatch.setattr(af, "findings_table", lambda c: table)
     _github(monkeypatch, [{"state": "open", "merged_at": None, "closed_at": None}])
     assert sr.stamp_closed(SimpleNamespace(), "harness-sdk") == 0

@@ -1,13 +1,12 @@
 """skill-refine: trace the authoring-feedback table's top entries to the skill text behind them.
 
 A Strandly run the authoring-feedback workflow starts once the table is updated (its skill-refine
-step) reads the table's eligible entries with the ``skill_refine`` tool, works out which of its own
-instructions cause each pattern, proposes the edits in one PR, and records what it decided on each
-entry as the entry's ``proposal`` (:meth:`strandly.ops.authoring_feedback.FindingsTable.mark`). A
-proposal is ``{"outcome", "note", "pr", "at", "evidence_at_mark"}``, plus ``closed_at`` and
-``merged`` once the workflow has seen its PR close.
+step) gets the entries that need a decision in its task, works out which of its own instructions
+cause each pattern, proposes the edits in one PR, and records what it decided on each entry as the
+entry's ``proposal``, with boto3 from the shell. A proposal is ``{"outcome", "note", "pr", "at",
+"evidence_at_mark"}``, plus ``closed_at`` and ``merged`` once the workflow has seen its PR close.
 
-The bar is high on purpose, and these rules hold it in code rather than in the prompt:
+The workflow picks the entries, by these rules:
 
 - An entry is **eligible** only with :data:`MIN_EVIDENCE` pieces of evidence across
   :data:`MIN_PRS` PRs from :data:`MIN_PEOPLE` people: a pattern, not one reviewer's preference.
@@ -15,8 +14,8 @@ The bar is high on purpose, and these rules hold it in code rather than in the p
   more than :data:`GRACE` after the decision took effect: when its PR merged or closed, or when it
   was recorded for a decision without a PR. Corrections inside the grace period are on PRs the agent
   wrote before an edit could have taken effect, so they don't count against it.
-- A run records at most :data:`MAX_PROPOSED_PER_RUN` ``proposed`` decisions (the tool counts), and
-  the workflow's step starts no run while one of the agent's PRs from a :data:`BRANCH` branch is open.
+- The step starts no run while one of the agent's PRs from a :data:`BRANCH` branch is open, and the
+  skill has a run propose at most :data:`MAX_PROPOSED_PER_RUN` entries.
 """
 
 from __future__ import annotations
@@ -27,8 +26,7 @@ from typing import Any
 
 from strandly.ops.authoring_feedback import Entry
 
-#: The trigger source of the runs the workflow starts; only they get the tool.
-#: Kept equal to ``strandly.core.context.SKILL_REFINE_TRIGGER`` (a test checks).
+#: The trigger source of the runs the workflow starts.
 TRIGGER_SOURCE = "workflow:skill-refine"
 #: skill-refine PRs are on strands-agents/devtools, each from its own ``skill-refine/<date>`` branch,
 #: so a branch left by a closed PR never stands in the way of the next one.
@@ -45,7 +43,7 @@ MIN_PEOPLE = 2
 GRACE = timedelta(days=21)
 MIN_RECUR = 3
 MAX_PROPOSED_PER_RUN = 2
-#: How many entries ``entries`` shows at most: every one that needs a decision, then decided ones for
+#: How many entries the task shows at most: every one that needs a decision, then decided ones for
 #: context. The table holds at most 25.
 SHOWN = 10
 #: Newest evidence links shown per entry.
@@ -100,23 +98,16 @@ def shown(entries: list[Entry], n: int = SHOWN) -> list[Entry]:
     return due + rest[: max(0, n - len(due))]
 
 
-def proposal(entry: Entry, outcome: str, note: str, pr: str | None, now: datetime | None = None) -> dict[str, Any]:
-    """The decision to store, or :class:`ValueError` saying what is wrong with it."""
-    if not eligible(entry):
-        raise ValueError(f"entry {entry.id} is below the bar ({MIN_EVIDENCE} evidence, {MIN_PRS} PRs, "
-                         f"{MIN_PEOPLE} people); leave it")
-    if outcome not in OUTCOMES:
-        raise ValueError(f"outcome must be one of {list(OUTCOMES)}")
-    if not note.strip():
-        raise ValueError("a decision needs a note: the cause you found, or why it isn't a skill problem")
-    if outcome == "proposed":
-        if not pr or not PR_URL.fullmatch(pr):
-            raise ValueError("a proposed decision needs pr: the https://github.com/strands-agents/devtools/pull/N it is in")
-    elif pr:
-        raise ValueError(f"only a proposed decision has a pr; {outcome} has none")
-    return {"outcome": outcome, "note": note.strip(), "pr": pr,
-            "at": (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(),
-            "evidence_at_mark": len(entry.evidence)}
+def valid(proposal: Any) -> bool:
+    """Whether a decision Strandly recorded has the shape the skill asks for."""
+    if not isinstance(proposal, dict) or proposal.get("outcome") not in OUTCOMES:
+        return False
+    if not str(proposal.get("note") or "").strip() or not isinstance(proposal.get("at"), str):
+        return False
+    pr = proposal.get("pr")
+    if proposal["outcome"] == "proposed":
+        return isinstance(pr, str) and PR_URL.fullmatch(pr) is not None
+    return not pr
 
 
 def describe(entry: Entry) -> str:

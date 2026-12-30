@@ -5,7 +5,7 @@ description: >
   skill text behind each one, propose the edits to your skills in one PR, and record each decision.
   TRIGGER only when the authoring-feedback workflow's skill-refine task asks for it. SKIP
   everything else, including recording corrections (authoring-feedback) and fixing a PR's code.
-allowed-tools: skill_refine use_github shell read write edit
+allowed-tools: use_github shell read write edit
 ---
 
 # Skill refine
@@ -19,12 +19,12 @@ the PRs in the evidence, and you don't post on them.
 The bar for an edit is high. Every edit changes how you write all future code, and a maintainer has
 to review it, so a run that opens no PR is a good run when nothing clears the bar.
 
-1. **Read.** `skill_refine(action="entries", repo=...)` with the repo config named in the task. It
-   lists every eligible entry (enough evidence, PRs and people to be a pattern) that needs a
-   decision, then decided ones for context, each with its newest evidence links and the last
-   decision on it. Work through the ones that need a decision, most evidence first. The tool lets a
-   run propose at most 2 entries, so choose the 2 before you edit anything, even if one edit would
-   fix more; the rest wait for a later run. Entries you decide need no edit don't count toward that.
+1. **Read.** The task names the table, its region and the repo config, and lists every eligible
+   entry (enough evidence, PRs and people to be a pattern) that needs a decision, then decided ones
+   for context, each with its newest evidence links and the last decision on it. Work through the
+   ones that need a decision, most evidence first. A run proposes at most 2 entries, so choose the 2
+   before you edit anything, even if one edit would fix more; the rest wait for a later run. Entries
+   you decide need no edit don't count toward that.
 2. **Read the evidence.** For each entry, open 2-3 of its evidence links with `use_github`: the
    comment, review or commit, and its PR's title, branch and description. Work out which skill
    wrote the PR (a `port/…` branch is `port`; the description's shape tells the rest) and at which
@@ -47,7 +47,7 @@ to review it, so a run that opens no PR is a good run when nothing clears the ba
    show that way is `needs-person`, with what you found.
 
    An entry decided before that is back has kept happening well after that decision took effect
-   (`entries` says whether its PR merged or closed, and when). If its PR merged, that edit didn't hold: don't strengthen the same wording, treat it as already said. If
+   (the task says whether its PR merged or closed, and when). If its PR merged, that edit didn't hold: don't strengthen the same wording, treat it as already said. If
    it closed unmerged, read the maintainer's reason first; propose again only if the new evidence
    answers it.
 4. **Edit.**
@@ -66,11 +66,16 @@ to review it, so a run that opens no PR is a good run when nothing clears the ba
    per entry: the pattern, 2-3 evidence links, the cause (the file and the
    quoted text), the edit and its case. Say that these edits change how you write code and that a
    maintainer decides.
-6. **Mark** every entry you decided, after the PR exists:
-   `skill_refine(action="mark", repo=..., entry=..., outcome=..., note=..., pr=...)` with
-   - `proposed` and `pr`, for an edit or check in the PR;
-   - `needs-person`, when the skills already say it and no check is a clear fix;
-   - `not-a-skill-problem`, with the reason (and, for the target repo's docs, the file).
+6. **Mark** every entry you decided, and only the entries the task lists, after the PR exists. With
+   boto3 in the shell (`uv run --with boto3 python`, client `dynamodb`), `update_item` on key
+   `{"repo": <repo config>, "id": <entry id>}` with `SET proposal = :p` and
+   `ConditionExpression="attribute_exists(id)"` (a failed condition means the entry was merged or
+   evicted since: leave it). Touch no other attribute. `:p` is a JSON string of
+   `{"outcome", "note", "pr", "at": <now, ISO 8601 UTC>, "evidence_at_mark": <its evidence count>}`:
+   - `proposed` and `pr` (`https://github.com/strands-agents/devtools/pull/N`), for an edit or check
+     in the PR;
+   - `needs-person`, when the skills already say it and no check is a clear fix; `pr` is null;
+   - `not-a-skill-problem`, with the reason (and, for the target repo's docs, the file); `pr` is null.
 
    The note names the cause in one or two sentences. An entry you didn't get to stays unmarked.
 7. **Finish** with one line: the count of each outcome and the PR, if any. Nothing else.

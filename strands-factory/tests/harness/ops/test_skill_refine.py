@@ -1,5 +1,5 @@
 """skill-refine's rules: the bar an entry must clear, when it needs a decision (and the grace period
-after one), what a decision holds, and that the table keeps it through the authoring-feedback runs."""
+after one), and what a well-formed decision holds."""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from fake_findings import FakeDynamo
-from strandly.core.context import SKILL_REFINE_TRIGGER
 from strandly.ops import authoring_feedback as af
 from strandly.ops import skill_refine as sr
 
@@ -26,10 +24,6 @@ def entry(eid: str, at: list[datetime], proposal: dict | None = None, prs: int =
 
 def decided(when: datetime) -> dict:
     return {"outcome": "proposed", "note": "n", "pr": PR, "at": when.isoformat(), "evidence_at_mark": 5}
-
-
-def test_the_trigger_source_matches_the_harness_gate() -> None:
-    assert sr.TRIGGER_SOURCE == SKILL_REFINE_TRIGGER
 
 
 @pytest.mark.parametrize("evidence, prs, people, ok", [
@@ -68,29 +62,23 @@ def test_decided_entries_never_hide_a_newly_eligible_one() -> None:
     assert listed[0].id == "new" and len(listed) == sr.SHOWN
 
 
-@pytest.mark.parametrize("outcome, note, pr, error", [
-    ("fixed", "n", None, "outcome must be one of"),
-    ("proposed", " ", PR, "needs a note"),
-    ("proposed", "n", None, "needs pr"),
-    ("proposed", "n", "https://github.com/someone/devtools/pull/1", "needs pr"),
-    ("proposed", "n", PR + "\n", "needs pr"),
-    ("proposed", "n", "https://github.com/strands-agents/devtools/pull/0", "needs pr"),
-    ("needs-person", "n", PR, "only a proposed decision has a pr"),
+@pytest.mark.parametrize("change", [
+    {"outcome": "fixed"},
+    {"note": " "},
+    {"pr": None},
+    {"pr": "https://github.com/someone/devtools/pull/1"},
+    {"pr": PR + "\n"},
+    {"pr": "https://github.com/strands-agents/devtools/pull/0"},
+    {"outcome": "needs-person"},
+    {"at": None},
 ])
-def test_a_bad_decision_says_what_is_wrong(outcome: str, note: str, pr: str | None, error: str) -> None:
-    with pytest.raises(ValueError, match=error):
-        sr.proposal(entry("a", [OLD] * 5), outcome, note, pr)
+def test_a_malformed_decision_is_not_counted(change: dict) -> None:
+    assert sr.valid(decided(NOW)) and not sr.valid({**decided(NOW), **change})
 
 
-def test_an_entry_below_the_bar_takes_no_decision() -> None:
-    with pytest.raises(ValueError, match="below the bar"):
-        sr.proposal(entry("a", [OLD] * 2), "proposed", "n", PR)
-
-
-def test_a_decision_records_the_time_and_the_evidence_it_saw() -> None:
-    p = sr.proposal(entry("a", [OLD] * 6), "not-a-skill-problem", " one reviewer's taste ", None, now=NOW)
-    assert p == {"outcome": "not-a-skill-problem", "note": "one reviewer's taste", "pr": None,
-                 "at": NOW.isoformat(), "evidence_at_mark": 6}
+def test_a_decision_without_a_pr_is_well_formed() -> None:
+    assert sr.valid({**decided(NOW), "outcome": "not-a-skill-problem", "pr": None})
+    assert not sr.valid(None) and not sr.valid("proposed")
 
 
 def test_describe_shows_the_decision_and_whether_it_held() -> None:
@@ -99,29 +87,6 @@ def test_describe_shows_the_decision_and_whether_it_held() -> None:
     assert f"proposed in {PR}" in text and "3 evidence more than 21 days after it took effect (decide again" in text
     assert text.count("evidence: https://x/c/") == sr.EVIDENCE_SHOWN
     assert "no decision yet" in sr.describe(entry("a", [OLD] * 5))
-
-
-def _store_with_an_entry() -> tuple[af.FindingsTable, str]:
-    store = af.FindingsTable(FakeDynamo(), "findings")
-    batch = [af.Interaction(url="https://x/1", pr=1, pr_title="t", kind="comment", author="alice", at=NOW, text="fix")]
-    store.apply("harness-sdk", batch, [{"op": "new", "pattern": "p", "evidence": ["i1"]}])
-    return store, store.load("harness-sdk")[0].id
-
-
-def test_a_mark_survives_the_next_authoring_feedback_apply() -> None:
-    store, eid = _store_with_an_entry()
-    assert store.mark("harness-sdk", eid, decided(NOW))
-    later = [af.Interaction(url="https://x/2", pr=2, pr_title="t", kind="comment", author="bob",
-                            at=NOW + timedelta(days=1), text="again")]
-    store.apply("harness-sdk", later, [{"op": "attach", "entry": eid, "evidence": ["i1"]}])
-    (loaded,) = store.load("harness-sdk")
-    assert loaded.proposal == decided(NOW) and len(loaded.evidence) == 2
-
-
-def test_marking_an_entry_that_is_gone_says_so() -> None:
-    store, _ = _store_with_an_entry()
-    assert store.mark("harness-sdk", "gone", decided(NOW)) is False
-    assert len(store.load("harness-sdk")) == 1
 
 
 def test_the_grace_period_counts_from_the_merge_once_the_pr_has_closed() -> None:
@@ -139,24 +104,6 @@ def test_the_grace_period_counts_from_the_merge_once_the_pr_has_closed() -> None
                                      ("skill-refined", False), ("feat/skill-refine", False)])
 def test_refine_branches(ref: str, ok: bool) -> None:
     assert sr.is_refine_branch(ref) is ok
-
-
-@pytest.mark.parametrize("dst_decided", [False, True])
-def test_a_merge_keeps_the_decision(dst_decided: bool) -> None:
-    """Review finding: merging a decided entry into an undecided one dropped the decision."""
-    store = af.FindingsTable(FakeDynamo(), "findings")
-    batch = [af.Interaction(url=f"https://x/{n}", pr=n, pr_title="t", kind="comment", author="alice", at=NOW, text="fix")
-             for n in (1, 2)]
-    store.apply("harness-sdk", batch, [{"op": "new", "pattern": "small", "evidence": ["i1"]},
-                                       {"op": "new", "pattern": "big", "evidence": ["i2"]}])
-    ids = {e.pattern: e.id for e in store.load("harness-sdk")}
-    store.mark("harness-sdk", ids["small"], decided(NOW))
-    if dst_decided:
-        store.mark("harness-sdk", ids["big"], {**decided(NOW), "note": "kept"})
-    store.apply("harness-sdk", [], [{"op": "merge", "from": ids["small"], "into": ids["big"]}])
-    (merged,) = store.load("harness-sdk")
-    assert merged.id == ids["big"] and merged.proposal is not None
-    assert merged.proposal["note"] == ("kept" if dst_decided else "n")
 
 
 def test_a_z_timestamp_parses_on_every_supported_python() -> None:
