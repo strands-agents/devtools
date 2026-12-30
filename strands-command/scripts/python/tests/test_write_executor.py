@@ -9,11 +9,15 @@ import github_tools
 from .. import write_executor
 
 REPO = "owner/repo"
-REVIEWER = write_executor.Run(issue_id=7, mode="reviewer", branch="fix", default_branch="main", repo=REPO)
-IMPLEMENTER = write_executor.Run(
-    issue_id=7, mode="implementer", branch="agent-tasks/7", default_branch="main", repo=REPO
+REVIEWER = write_executor.Run(
+    issue_id=7, mode="reviewer", branch="fix", default_branch="main", repo=REPO, targets=frozenset({7})
 )
-NO_MODE = write_executor.Run(issue_id=7, mode="", branch="fix", default_branch="main", repo=REPO)
+IMPLEMENTER = write_executor.Run(
+    issue_id=7, mode="implementer", branch="agent-tasks/7", default_branch="main", repo=REPO, targets=frozenset({7, 12})
+)
+NO_MODE = write_executor.Run(
+    issue_id=7, mode="", branch="fix", default_branch="main", repo=REPO, targets=frozenset({7})
+)
 
 
 @pytest.fixture
@@ -44,6 +48,20 @@ def test_sends_the_runs_own_writes(tmp_path, requests_sent):
     assert requests_sent == [("POST", "issues/7/comments"), ("POST", "pulls/7/comments/99/replies")]
 
 
+def test_implementer_writes_to_its_branchs_pull_request(tmp_path, requests_sent):
+    replay(tmp_path, IMPLEMENTER, "update_pull_request", pr_number=12, body="Updated")
+
+    assert requests_sent == [("PATCH", "pulls/12")]
+
+
+def test_implementer_targets_add_its_branchs_pull_request_and_task_issue(monkeypatch):
+    monkeypatch.setattr(write_executor, "_github_request", lambda method, endpoint, repo, params: [{"number": 12}])
+
+    assert write_executor._run_targets(5, "implementer", "agent-tasks/5", REPO) == {5, 12}
+    assert write_executor._run_targets(12, "implementer", "agent-tasks/5", REPO) == {12, 5}
+    assert write_executor._run_targets(7, "reviewer", "agent-tasks/5", REPO) == {7}
+
+
 def test_pull_request_fallback_comments_on_the_runs_issue(tmp_path, requests_sent):
     replay(
         tmp_path,
@@ -65,11 +83,12 @@ def test_pull_request_fallback_comments_on_the_runs_issue(tmp_path, requests_sen
         (NO_MODE, "add_pr_comment", (), {"pr_number": 7, "body": "x"}),
         (REVIEWER, "add_pr_comment", (), {"pr_number": 1, "body": "x"}),
         (REVIEWER, "add_pr_comment", (1, "x"), {}),
+        (REVIEWER, "reply_to_review_comment", (), {"pr_number": 7, "comment_id": "../../../issues/99/comments?", "reply_text": "x"}),
         (REVIEWER, "add_pr_comment", (), {"pr_number": 7, "body": "x", "repo": "owner/other"}),
         (IMPLEMENTER, "create_pull_request", (), {"title": "feat: x", "head": "owner:evil", "base": "main"}),
         (IMPLEMENTER, "create_pull_request", (), {"title": "feat: x", "head": "agent-tasks/7", "base": "release"}),
     ],
-    ids=["mode", "no-mode", "target", "positional-target", "repo", "head", "base"],
+    ids=["mode", "no-mode", "target", "positional-target", "comment-id", "repo", "head", "base"],
 )
 def test_rejects_writes_outside_the_run(tmp_path, requests_sent, run, function, args, kwargs):
     replay(tmp_path, run, function, args, **kwargs)

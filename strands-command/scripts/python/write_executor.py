@@ -11,11 +11,12 @@ import inspect
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
 
-from github_tools import GitHubOperation
+from github_tools import GitHubOperation, _github_request
 
 # Import write only github_tools functions for dynamic execution
 from github_tools import (
@@ -66,6 +67,21 @@ class Run:
     branch: str
     default_branch: str
     repo: str
+    targets: frozenset[int]
+
+
+def _run_targets(issue_id: int, mode: str, branch: str, repo: str) -> frozenset[int]:
+    """The issues and PRs a run may write to: its own, and for an implementer its branch's PR and task issue."""
+    targets = {issue_id}
+    if mode == "implementer":
+        task = re.fullmatch(r"agent-tasks/(\d+)", branch)
+        if task:
+            targets.add(int(task.group(1)))
+        owner = repo.split("/")[0]
+        pulls = _github_request("GET", "pulls", repo, params={"head": f"{owner}:{branch}", "state": "open"})
+        if isinstance(pulls, list):
+            targets.update(pull["number"] for pull in pulls)
+    return frozenset(targets)
 
 
 def _is_placeholder(value: str) -> bool:
@@ -77,9 +93,12 @@ def _validate_operation(func_name: str, arguments: Dict[str, Any], run: Run) -> 
     """Reject an operation the run's mode does not make, or one aimed anywhere but the run's issue or PR."""
     if func_name not in _MODE_FUNCTIONS.get(run.mode, set()):
         return f"Rejected {func_name}: not allowed in mode '{run.mode}'"
+    for param in ("issue_number", "pr_number", "comment_id"):
+        if param in arguments and type(arguments[param]) is not int:
+            return f"Rejected {func_name}: {param} {arguments[param]!r} is not a number"
     for param in ("issue_number", "pr_number"):
-        if param in arguments and arguments[param] != run.issue_id:
-            return f"Rejected {func_name}: {param} {arguments[param]!r} is not #{run.issue_id}"
+        if param in arguments and arguments[param] not in run.targets:
+            return f"Rejected {func_name}: {param} {arguments[param]} is not one of the run's issues or PRs {sorted(run.targets)}"
     if arguments.get("repo") not in (None, run.repo):
         return f"Rejected {func_name}: repo {arguments['repo']!r} is not {run.repo}"
     if func_name == "create_pull_request":
@@ -87,7 +106,7 @@ def _validate_operation(func_name: str, arguments: Dict[str, Any], run: Run) -> 
             return f"Rejected {func_name}: must be {run.branch} into {run.default_branch}"
         title = arguments.get("title", "")
         if not title.strip() or _is_placeholder(title):
-            return f"Rejected {func_name}: title is placeholder or empty ('{title}')"
+            return f"Rejected {func_name}: title is placeholder or empty ({title!r})"
     return None
 
 
@@ -150,13 +169,13 @@ def process_jsonl_file(file_path: Path, run: Run):
                 try:
                     arguments = inspect.signature(func).bind(*args, **kwargs).arguments
                 except TypeError as e:
-                    logger.warning(f"Line {line_num}: Rejected {func_name}: {e}")
+                    print(f"::warning::Line {line_num}: Rejected {func_name}: {e}")
                     continue
 
                 # Validate operation before executing
                 rejection = _validate_operation(func_name, arguments, run)
                 if rejection:
-                    logger.warning(f"Line {line_num}: {rejection}")
+                    print(f"::warning::Line {line_num}: {rejection}")
                     continue
 
                 # A failed create_pull_request falls back to commenting on the run's issue
@@ -210,12 +229,14 @@ def main():
     
     args = parser.parse_args()
     artifact_path = Path(args.artifact_file)
+    repo = os.environ["GITHUB_REPOSITORY"]
     run = Run(
         issue_id=args.issue_id,
         mode=args.mode,
         branch=args.branch,
         default_branch=args.default_branch,
-        repo=os.environ["GITHUB_REPOSITORY"],
+        repo=repo,
+        targets=_run_targets(args.issue_id, args.mode, args.branch, repo),
     )
     
     logger.info(f"Write executor started with artifact file: {artifact_path}")
