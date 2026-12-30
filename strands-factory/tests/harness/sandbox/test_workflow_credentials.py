@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -23,7 +23,7 @@ class FakeSts:
         assert RoleArn == ROLE and RoleSessionName == "memory-cleanup-abc"
         self.calls += 1
         return {"Credentials": {"AccessKeyId": "AK", "SecretAccessKey": "SK", "SessionToken": f"T{self.calls}",
-                                "Expiration": datetime.now(UTC) + self.lifetime}}
+                                "Expiration": datetime.now(timezone.utc) + self.lifetime}}
 
 
 @pytest.fixture
