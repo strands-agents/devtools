@@ -96,7 +96,7 @@ them. How to query them:
   each. A best score under 0.43 means nothing related came back: reword the concern in a
   maintainer's terms, or move on. A good match doesn't mean nothing was missed.
 - `[RULE]` is an invariant or pitfall, `[PREFER]` a taste, `[WAIVER]` something maintainers asked
-  reviewers not to flag. A preference is JSON: its `context` says where it applies.
+  reviewers not to flag. A preference ends with "Applies when:", where it applies.
 
 How to read what comes back:
 

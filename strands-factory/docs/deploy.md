@@ -287,7 +287,7 @@ Set these in the profile's `context` or pass them with `-c key=value`.
 Two hooks extend a deployment without forking it. Both list `module:callable` references and are selected explicitly in the profile; installing a package does not activate it.
 
 - `skill_packs`: each callable returns a directory of skill folders. A name that collides with a built-in skill fails the build instead of shadowing it.
-- `deployment_extensions`: each callable receives `(app, naming)` and attaches resources to the existing stacks.
+- `deployment_extensions`: each callable receives `(app, naming)` and attaches resources to the existing stacks. One can add a workflow of its own to the Workflows stack ([workflows defined outside the package](../workflows/README.md#workflows-defined-outside-this-package)).
 
 ## Troubleshooting
 
