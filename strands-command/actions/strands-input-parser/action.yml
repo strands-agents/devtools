@@ -26,6 +26,22 @@ inputs:
     description: 'PR head branch name'
     required: false
     default: ''
+outputs:
+  issue_id:
+    description: 'Issue or PR number'
+    value: ${{ steps.process.outputs.issue_id }}
+  mode:
+    description: 'Agent mode (reviewer, implementer, etc.)'
+    value: ${{ steps.process.outputs.mode }}
+  branch_name:
+    description: 'Branch the run works on'
+    value: ${{ steps.process.outputs.branch_name }}
+  head_repo:
+    description: 'PR head repository (owner/name) for a fork PR; empty otherwise'
+    value: ${{ steps.process.outputs.head_repo }}
+  head_sha:
+    description: 'PR head SHA; empty for an issue'
+    value: ${{ steps.process.outputs.head_sha }}
 runs:
   using: 'composite'
   steps:
@@ -48,6 +64,7 @@ runs:
           });
 
     - name: Process input
+      id: process
       uses: actions/github-script@v8
       env:
         # Passed via env, not script interpolation: the suffix is free-form text

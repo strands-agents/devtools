@@ -95,7 +95,7 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
     assert strandly["Action"] == "bedrock-agentcore:InvokeAgentRuntime"
     assert sorted(_flat(r) for r in strandly["Resource"]) == [STRANDLY, f"{STRANDLY}/*"]
     every_action = json.dumps([st["Action"] for st in sts.values()])
-    for forbidden in ("sagemaker:CreateEndpoint", "iam:PassRole", "DeleteEvent", "DeleteMemoryRecord"):
+    for forbidden in ("bedrock:InvokeModel", "sagemaker:CreateEndpoint", "iam:PassRole", "DeleteEvent", "DeleteMemoryRecord"):
         assert forbidden not in every_action
 
 

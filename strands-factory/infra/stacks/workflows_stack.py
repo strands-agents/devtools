@@ -56,7 +56,7 @@ EXECUTION_ID = "<aws.scheduler.execution-id>"
 
 WORKFLOWS_DESCRIPTION = (
     "Strandly workflows: discrete background procedures started by EventBridge Scheduler, recorded "
-    "in the workflow run table. Scoped grants per workflow."
+    "in the workflow run table. No model access; scoped grants per workflow."
 )
 
 
