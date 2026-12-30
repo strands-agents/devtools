@@ -98,7 +98,7 @@ SKILLS_TOOL_NAME = "skills"
 # The SDK "auto" context-manager pipeline, rebuilt in core/agent.py so `skills` results are exempt
 # from the truncation: tool results over the threshold become a preview, summarization at the
 # utilization.
-CONTEXT_TRUNCATE_THRESHOLD_TOKENS = 1_500
+CONTEXT_TRUNCATE_THRESHOLD_TOKENS = 5_000
 CONTEXT_TRUNCATE_PREVIEW_TOKENS = 750
 CONTEXT_SUMMARIZE_UTILIZATION = "85%"
 # A user message's text block over this many tokens (an oversized paste: a log, a dump) is cut to

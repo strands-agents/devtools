@@ -287,11 +287,14 @@ def _tool_results(agent: Any) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_activating_the_largest_skill_returns_its_full_text(tmp_path):
+async def test_activating_the_largest_skill_returns_its_full_text(tmp_path, monkeypatch):
+    import strandly.core.agent as agent_module
     from strandly.core.agent import build_agent
 
+    # Every skill is under the real threshold today; a lower one still shows the exemption.
+    monkeypatch.setattr(agent_module, "CONTEXT_TRUNCATE_THRESHOLD_TOKENS", 1_500)
     name, instructions = _largest_skill()
-    assert len(instructions) > 4 * 1_500  # over the context manager's truncation threshold
+    assert len(instructions) > 4 * 1_500  # over the threshold this test sets
     big = "x" * len(instructions)
     model = ScriptedModel(
         tool_use_events("skills", "tu-skill", json.dumps({"skill_name": name})),
