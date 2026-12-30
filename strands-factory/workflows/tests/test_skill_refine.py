@@ -162,7 +162,7 @@ def test_stamp_closed_records_when_a_proposed_pr_merged_and_reads_each_pr_once(m
     urls = _github(monkeypatch, [{"state": "closed", "merged_at": "2027-01-20T00:00:00Z", "closed_at": "2027-01-20T00:00:00Z"}])
     assert sr.stamp_closed(ctx, "harness-sdk") == 1 and urls == ["https://api.github.com/repos/strands-agents/devtools/pulls/180"]
     stamped = next(e for e in table.load("harness-sdk") if e.id == first.id).proposal
-    assert stamped and stamped["closed_at"] == "2027-01-20T00:00:00Z" and stamped["merged"] is True
+    assert stamped and stamped["closed_at"] == "2027-01-20T00:00:00+00:00" and stamped["merged"] is True
     assert sr.stamp_closed(ctx, "harness-sdk") == 0  # already stamped: no second read
 
 

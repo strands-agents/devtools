@@ -72,7 +72,9 @@ def since(entry: Entry) -> int:
     effect (all of it when there is no decision)."""
     if not entry.proposal:
         return len(entry.evidence)
-    after = (datetime.fromisoformat(took_effect(entry.proposal)) + GRACE).astimezone(timezone.utc).isoformat()
+    # A "Z" suffix (GitHub's form) doesn't parse with fromisoformat on Python 3.10.
+    effect = datetime.fromisoformat(took_effect(entry.proposal).replace("Z", "+00:00"))
+    after = (effect + GRACE).astimezone(timezone.utc).isoformat()
     return sum(1 for e in entry.evidence if e["at"] > after)
 
 

@@ -75,7 +75,9 @@ def stamp_closed(ctx: WorkflowContext, repo: str) -> int:
         pull = github_get(f"repos/{rules.REPO}/pulls/{number.group(1)}")
         if pull.get("state") != "closed":
             continue
-        closed = {**p, "closed_at": pull.get("merged_at") or pull["closed_at"], "merged": bool(pull.get("merged_at"))}
+        # GitHub's "…Z" doesn't parse with fromisoformat on Python 3.10, which the harness supports.
+        when = str(pull.get("merged_at") or pull["closed_at"]).replace("Z", "+00:00")
+        closed = {**p, "closed_at": when, "merged": bool(pull.get("merged_at"))}
         stamped += table.mark(repo, entry.id, closed)
     return stamped
 

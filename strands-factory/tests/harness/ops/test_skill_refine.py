@@ -157,3 +157,10 @@ def test_a_merge_keeps_the_decision(dst_decided: bool) -> None:
     (merged,) = store.load("harness-sdk")
     assert merged.id == ids["big"] and merged.proposal is not None
     assert merged.proposal["note"] == ("kept" if dst_decided else "n")
+
+
+def test_a_z_timestamp_parses_on_every_supported_python() -> None:
+    """GitHub's "…Z" form, as an older stamp may hold it; fromisoformat rejects it on Python 3.10."""
+    marked = NOW - timedelta(days=60)
+    stamped = {**decided(marked), "closed_at": (NOW - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ"), "merged": True}
+    assert sr.since(entry("a", [OLD] * 5 + [NOW] * 3, stamped)) == 0
