@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from strandly.core.config import Config, _session
@@ -49,7 +49,7 @@ def workflow_profiles(config: Config, ctx: RuntimeContext) -> Callable[[], dict[
 
     def profiles() -> dict[str, dict[str, str]]:
         with lock:
-            if not current or current["expires"] - datetime.now(UTC) < _RENEW_BEFORE:
+            if not current or current["expires"] - datetime.now(timezone.utc) < _RENEW_BEFORE:
                 creds = sts.assume_role(RoleArn=role, RoleSessionName=session_name)["Credentials"]
                 current["expires"] = creds["Expiration"]
                 current["profiles"] = {
