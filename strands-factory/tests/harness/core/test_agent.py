@@ -115,9 +115,9 @@ async def test_subagent_system_prompt_and_no_nested_subagent(fake_model, tmp_pat
 
 @pytest.mark.asyncio
 async def test_agentic_context_management(fake_model, tmp_path):
-    # context_manager="auto" trades the model-driven context tools (summarize/truncate/pin — those
-    # are exclusive to "agentic") for the SDK's own hard-enforced compression threshold, which fires
-    # regardless of whether the model ever asks.
+    # Strandly's pipeline (core/agent._context_manager) trades the model-driven context tools
+    # (summarize/truncate/pin, exclusive to the SDK's "agentic" preset) for hard-enforced thresholds,
+    # which fire regardless of whether the model ever asks.
     agent = await build_agent(
         Config(values={}), RuntimeContext(cwd=str(tmp_path)), model=fake_model
     )

@@ -95,9 +95,8 @@ SUBAGENT_UNGATED_TOOLS = frozenset(
 UNSCOPED_BUILTIN_TOOLS = frozenset({"web_search"})
 # The harness AgentSkills plugin's tool: loads one skill's full instructions as its result.
 SKILLS_TOOL_NAME = "skills"
-# The SDK "auto" context-manager pipeline, rebuilt in core/agent.py so `skills` results are exempt
-# from the truncation: tool results over the threshold become a preview, summarization at the
-# utilization.
+# Strandly's context-manager pipeline (core/agent.py): tool results other than `skills` over the
+# threshold become a preview, and the conversation is summarized at the utilization.
 CONTEXT_TRUNCATE_THRESHOLD_TOKENS = 5_000
 CONTEXT_TRUNCATE_PREVIEW_TOKENS = 750
 CONTEXT_SUMMARIZE_UTILIZATION = "85%"
@@ -136,9 +135,8 @@ BACKGROUND_TASK_TIMEOUT_SECONDS = 7_200
 STRANDS_ORG_OWNERS: tuple[str, ...] = ()
 
 # --- context management ---
-# Context management is context_manager="auto" (set in agent.py): the SDK preset — tool results
-# over 1,500 tokens eagerly cut to a 750-token preview (original behind `retrieve_context`), then
-# summarization at 85% utilization.
+# The pipeline is agent._context_manager, configured above (CONTEXT_TRUNCATE_* / CONTEXT_SUMMARIZE_*);
+# a truncated result's original stays behind `retrieve_context`.
 
 # --- session (short-term memory: SnapshotSessionManager over a Storage — memory/session.py) ---
 # Local / dev store root when no session bucket is configured (CLI, local dev, tests). Deliberately

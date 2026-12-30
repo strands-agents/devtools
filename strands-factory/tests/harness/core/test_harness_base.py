@@ -198,9 +198,9 @@ async def test_subagent_build_gets_no_session_from_the_harness(fake_model, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_context_management_is_the_sdk_auto_preset(fake_model, tmp_path):
-    # `context_manager="auto"` is the SDK preset: it owns context reduction (the conversation
-    # manager is a no-op), eagerly cuts tool results over 1,500 tokens to a preview and exposes
+async def test_context_management_is_strandlys_pipeline(fake_model, tmp_path):
+    # Strandly's ContextManager (core/agent._context_manager) owns context reduction (the
+    # conversation manager is a no-op), cuts large tool results to a preview and exposes
     # `retrieve_context` for the stashed original.
     from strands.agent.conversation_manager import NullConversationManager
     from strands.context_manager import ContextManager
