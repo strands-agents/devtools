@@ -51,7 +51,13 @@ def _rest_get(path: str, token: str | None = None) -> Any:
 
 
 def _rest_call(
-    method: str, path: str, token: str, *, body: dict[str, Any] | None = None, accept: str = ""
+    method: str,
+    path: str,
+    token: str,
+    *,
+    body: dict[str, Any] | None = None,
+    accept: str = "",
+    api_version: str = "",
 ) -> Any:
     """One REST call against the fixed ``api.github.com`` base. Returns parsed JSON, else raw text.
 
@@ -65,6 +71,8 @@ def _rest_call(
     )
     req.add_header("Accept", accept or "application/vnd.github+json")
     req.add_header("User-Agent", _USER_AGENT)
+    if api_version:
+        req.add_header("X-GitHub-Api-Version", api_version)
     if body is not None:
         req.add_header("Content-Type", "application/json")
     # The token stays on api.github.com, redirects included (see ``_request``).
