@@ -9,6 +9,10 @@ class TransactionCanceled(Exception):
     pass
 
 
+class ConditionalCheckFailedException(Exception):  # noqa: N818 - boto3's name
+    pass
+
+
 class FakeDynamo:
     def __init__(self) -> None:
         self.items: dict[tuple[str, str], dict[str, Any]] = {}
@@ -31,6 +35,16 @@ class FakeDynamo:
 
     def delete_item(self, TableName: str, Key: dict[str, Any]) -> None:  # noqa: N803
         self.items.pop(self._key(Key), None)
+
+    def update_item(self, TableName: str, Key: dict[str, Any], UpdateExpression: str,  # noqa: N803
+                    ExpressionAttributeValues: dict[str, Any], ConditionExpression: str | None = None) -> None:  # noqa: N803
+        """Only the ``SET a = :x`` form, under ``attribute_exists(id)``, that ``mark`` writes."""
+        item = self.items.get(self._key(Key))
+        if ConditionExpression == "attribute_exists(id)" and item is None:
+            raise ConditionalCheckFailedException("condition failed")
+        item = self.items.setdefault(self._key(Key), dict(Key))
+        name, value = UpdateExpression.removeprefix("SET ").split(" = ")
+        item[name] = ExpressionAttributeValues[value]
 
     def _holds(self, put: dict[str, Any]) -> bool:
         """The two conditions the module puts the cursor under."""

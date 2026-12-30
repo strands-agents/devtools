@@ -6,8 +6,12 @@ reads the people's interactions on the agent's PRs since the table's cursor, bat
 applies Strandly's judgement to the table (``strandly.ops.authoring_feedback``). A run that stops
 early leaves the cursor where it was, so the next one reads the same interactions again.
 
-The workflow's only read of the table is the cursor, before and after: a run that completed without
+The workflow's check on that run is the cursor, before and after: a run that completed without
 moving it (no tool, a misconfigured deployment, a model that gave up) fails the workflow.
+
+Once the table is updated, the workflow runs skill-refine (``skill_refine.refine``), which traces the
+table's top entries to the skill text behind them in a second Strandly run, when one is due. A
+failure there fails the workflow too, but the table is already updated by then, and the error says so.
 """
 
 from __future__ import annotations
@@ -24,7 +28,8 @@ from strandly_workflows.registry import workflow
 
 RUNTIME_ARN_ENV = "STRANDLY_RUNTIME_ARN"
 POLL_SECONDS = 30
-MAX_DURATION = timedelta(hours=4)
+#: Both runs: authoring-feedback's (a daily window, about 20 minutes in the replay) and skill-refine's.
+MAX_DURATION = timedelta(hours=6)
 
 RepoConfig = Literal["harness-sdk"]
 
@@ -39,13 +44,15 @@ def task(repo: str) -> str:
     return f"Use the authoring-feedback skill for repo config `{repo}`."
 
 
-def run_strandly(ctx: WorkflowContext, session_id: str, prompt: str) -> tuple[str, str]:
+def run_strandly(ctx: WorkflowContext, session_id: str, prompt: str,
+                 trigger_source: str = table_ops.TRIGGER_SOURCE) -> tuple[str, str]:
     """Launch a Strandly run and poll it to the end; returns its final status and reply. A run still
-    going a minute before the workflow's deadline is cancelled and returned as ``timed out``."""
+    going a minute before the workflow's deadline is cancelled and returned as ``timed out``.
+    ``trigger_source`` is what gives the run its workflow's tool (skill-refine passes its own)."""
     from strandly.ops import runtime_client
 
     arn, region = ctx.env(RUNTIME_ARN_ENV), ctx.env("AWS_REGION")
-    resp = runtime_client.launch_run(arn, region, session_id, prompt, trigger_source=table_ops.TRIGGER_SOURCE)
+    resp = runtime_client.launch_run(arn, region, session_id, prompt, trigger_source=trigger_source)
     if resp.get("status") != "accepted" or not resp.get("taskId"):
         raise RuntimeError(f"Strandly did not accept the run on {session_id}: {resp}")
     until = ctx.deadline - timedelta(minutes=1)
@@ -77,4 +84,11 @@ def authoring_feedback(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     after = table.cursor(repo)
     if after == before:
         raise RuntimeError(f"Strandly's run completed without applying every batch (the cursor is still {before}): {reply[-500:]}")
-    return {"cursor": after.isoformat() if after else None, "reply": reply[-1000:]}
+    cursor = after.isoformat() if after else None
+    from strandly_workflows.definitions import skill_refine  # imports this module
+
+    try:
+        refined = skill_refine.refine(ctx, repo)
+    except Exception as exc:
+        raise RuntimeError(f"The table was updated (the cursor is at {cursor}), but skill-refine failed: {exc}") from exc
+    return {"cursor": cursor, "reply": reply[-1000:], "skill_refine": refined}

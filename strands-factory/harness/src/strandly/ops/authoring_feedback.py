@@ -6,8 +6,9 @@ judgement as operations (attach, new, merge). This module is the storage and the
 the table's shape: at most :data:`CAP` entries, the least recently supported evicted first.
 
 One DynamoDB table, keys ``repo`` (the repo config) and ``id``: an entry row per entry
-(``pattern``, ``evidence`` as a JSON list), and a ``cursor`` row holding how far the interactions
-have been read (``until``).
+(``pattern``, ``evidence`` as a JSON list, and ``proposal`` once the workflow's skill-refine step
+has decided what to do about it), and a ``cursor`` row holding how far the interactions have been read
+(``until``).
 """
 
 from __future__ import annotations
@@ -80,6 +81,9 @@ class Entry:
     pattern: str
     #: Each is ``{"url", "pr", "author", "kind", "at"}``.
     evidence: list[dict[str, Any]]
+    #: What skill-refine decided about the entry (``strandly.ops.skill_refine``), or ``None``.
+    #: Only :meth:`FindingsTable.mark` writes it; ``apply`` leaves it as it is.
+    proposal: dict[str, Any] | None = None
 
     @property
     def last_seen(self) -> str:
@@ -240,7 +244,8 @@ class FindingsTable:
 
     def load(self, repo: str) -> list[Entry]:
         """The entries, most evidence first."""
-        entries = [Entry(id=r["id"]["S"], pattern=r["pattern"]["S"], evidence=json.loads(r["evidence"]["S"]))
+        entries = [Entry(id=r["id"]["S"], pattern=r["pattern"]["S"], evidence=json.loads(r["evidence"]["S"]),
+                         proposal=json.loads(r["proposal"]["S"]) if "proposal" in r else None)
                    for r in self._rows(repo) if r["id"]["S"] != CURSOR_ID]
         return sorted(entries, key=lambda e: -len(e.evidence))
 
@@ -306,6 +311,22 @@ class FindingsTable:
         if items:
             self.client.transact_write_items(TransactItems=items)
         return changes, len(table)
+
+
+    def mark(self, repo: str, entry_id: str, proposal: dict[str, Any]) -> bool:
+        """Set an entry's ``proposal``; ``False`` when the entry is gone (merged or evicted since it
+        was read). The only write skill-refine makes, and it touches no other attribute."""
+        try:
+            self.client.update_item(
+                TableName=self.name, Key=self._key(repo, entry_id), UpdateExpression="SET proposal = :p",
+                ConditionExpression="attribute_exists(id)", ExpressionAttributeValues={":p": {"S": json.dumps(proposal)}},
+            )
+        except Exception as exc:
+            if type(exc).__name__ == "ConditionalCheckFailedException" or getattr(exc, "response", {}).get(
+                "Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return False
+            raise
+        return True
 
 
 def findings_table(table_name: str, region: str | None) -> FindingsTable:

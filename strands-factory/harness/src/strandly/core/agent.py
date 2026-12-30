@@ -28,6 +28,7 @@ from strandly.core.constants import (
     CONTEXT_TRUNCATE_THRESHOLD_TOKENS,
     CONTEXT_USER_TEXT_PREVIEW_TOKENS,
     CONTEXT_USER_TEXT_THRESHOLD_TOKENS,
+    SKILL_REFINE_TOOL_NAME,
     SKILLS_TOOL_NAME,
     SUBAGENT_MAX_DEPTH,
     UNSCOPED_BUILTIN_TOOLS,
@@ -312,7 +313,7 @@ def _model_settings(model: Any) -> tuple[str, str]:
 
 
 def _context_manager(user_text_threshold: int = CONTEXT_USER_TEXT_THRESHOLD_TOKENS) -> Any:
-    """The SDK's ``"auto"`` pipeline, except ``skills`` and ``authoring_feedback`` results are never truncated.
+    """The SDK's ``"auto"`` pipeline, except ``skills``, ``authoring_feedback`` and ``skill_refine`` results are never truncated.
 
     Tool results over the threshold are cut to a preview as they land, as is a user text block over
     ``user_text_threshold``, then the conversation is summarized at high utilization. A
@@ -323,8 +324,8 @@ def _context_manager(user_text_threshold: int = CONTEXT_USER_TEXT_THRESHOLD_TOKE
     return ContextManager(
         strategies=[
             Offload.truncate(
-                # A batch has to reach the model whole to be judged, like a skill's instructions.
-                [f"!tool::{SKILLS_TOOL_NAME}", f"!tool::{AUTHORING_FEEDBACK_TOOL_NAME}"],
+                # A batch (or the entries to trace) has to reach the model whole, like a skill's instructions.
+                [f"!tool::{SKILLS_TOOL_NAME}", f"!tool::{AUTHORING_FEEDBACK_TOOL_NAME}", f"!tool::{SKILL_REFINE_TOOL_NAME}"],
                 {"preview_tokens": CONTEXT_TRUNCATE_PREVIEW_TOKENS},
             ).when(block_threshold=CONTEXT_TRUNCATE_THRESHOLD_TOKENS),
             Offload.truncate(

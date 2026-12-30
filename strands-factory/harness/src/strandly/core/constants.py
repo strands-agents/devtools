@@ -97,6 +97,8 @@ UNSCOPED_BUILTIN_TOOLS = frozenset({"web_search"})
 SKILLS_TOOL_NAME = "skills"
 # The tool only the authoring-feedback workflow's runs get (tools/authoring_feedback.py).
 AUTHORING_FEEDBACK_TOOL_NAME = "authoring_feedback"
+# The tool only the authoring-feedback workflow's skill-refine runs get (tools/skill_refine.py).
+SKILL_REFINE_TOOL_NAME = "skill_refine"
 # The SDK "auto" context-manager pipeline, rebuilt in core/agent.py so `skills` results are exempt
 # from the truncation: tool results over the threshold become a preview, summarization at the
 # utilization.

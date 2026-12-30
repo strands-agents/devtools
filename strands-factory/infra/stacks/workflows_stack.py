@@ -12,7 +12,8 @@ resource. pr-review-refresh: invoke the existing Strands Decider endpoint, write
 list records of) the PR review memory, read the config secret's GitHub token, scan the people
 directory for senior reviewers. authoring-feedback: start and poll one run on the agent runtime,
 and read the findings table's cursor to check the run moved it (Strandly reads GitHub and writes the
-table with its own grants; the table is defined here). Alarms have no actions (no paging or ticketing).
+table with its own grants; the table is defined here), and, for its skill-refine step, query the
+table's entries to check that step's run recorded a decision. Alarms have no actions (no paging or ticketing).
 """
 
 from __future__ import annotations
@@ -356,10 +357,14 @@ class WorkflowsStack(Stack):
         )
 
     def _grant_authoring_feedback(self, role: iam.Role, findings: dynamodb.Table, agent_runtime_arn: str) -> None:
-        """The table's cursor (read only), and runs on the agent runtime (InvokeAgentRuntime starts,
-        polls and cancels them)."""
+        """The table's cursor and entries (read only), and runs on the agent runtime
+        (InvokeAgentRuntime starts, polls and cancels them)."""
         role.add_to_policy(
             iam.PolicyStatement(sid="AuthoringFeedbackCursor", actions=["dynamodb:GetItem"], resources=[findings.table_arn])
+        )
+        # The skill-refine step reads the entries before and after its run (Strandly marks them with its own grants).
+        role.add_to_policy(
+            iam.PolicyStatement(sid="SkillRefineEntriesRead", actions=["dynamodb:Query"], resources=[findings.table_arn])
         )
         role.add_to_policy(
             iam.PolicyStatement(

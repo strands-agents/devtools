@@ -11,6 +11,7 @@ import pytest
 
 from strandly_workflows import executor, runs
 from strandly_workflows.definitions import authoring_feedback as af
+from strandly_workflows.definitions import skill_refine
 from strandly_workflows.executor import Invocation, PreparedRun
 from strandly_workflows.runs import MemoryRunStore
 
@@ -31,6 +32,8 @@ def _run(monkeypatch: pytest.MonkeyPatch, result: tuple[str, str], moves: bool =
 
     monkeypatch.setattr(af, "run_strandly", run_strandly)
     monkeypatch.setattr(af, "findings_table", lambda ctx: table)
+    # The skill-refine step has its own tests (test_skill_refine.py).
+    monkeypatch.setattr(skill_refine, "refine", lambda ctx, repo: {"skipped": "no entry needs a decision"})
     store = MemoryRunStore()
     prepared = executor.prepare(Invocation("authoring-feedback", {"repo_config": "harness-sdk"}, FIRE), store, now=FIRE)
     assert isinstance(prepared, PreparedRun)
@@ -41,7 +44,8 @@ def test_a_run_is_one_strandly_run_with_the_skill(monkeypatch: pytest.MonkeyPatc
     record, launches = _run(monkeypatch, ("completed", "2 attached, 1 new"))
     assert record.status == runs.SUCCEEDED, record.error
     assert launches == [(f"authoring-feedback-{record.run_id}", "Use the authoring-feedback skill for repo config `harness-sdk`.")]
-    assert record.summary == {"cursor": FIRE.isoformat(), "reply": "2 attached, 1 new"}
+    assert record.summary == {"cursor": FIRE.isoformat(), "reply": "2 attached, 1 new",
+                              "skill_refine": {"skipped": "no entry needs a decision"}}
 
 
 @pytest.mark.parametrize("status", ["failed", "cancelled", "timed out"])
