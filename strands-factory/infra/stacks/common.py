@@ -735,6 +735,21 @@ def pr_review_memory_arn(region: str, account: str, naming: Naming) -> str:
     return f"arn:aws:bedrock-agentcore:{region}:{account}:memory/{naming.pr_review_memory}-*"
 
 
+#: The PR review memory's record writes, for memory-cleanup runs only (see RuntimeIamStack).
+PR_REVIEW_MEMORY_WRITE_ACTIONS = tuple(
+    f"bedrock-agentcore:{a}"
+    for a in ("BatchCreateMemoryRecords", "BatchUpdateMemoryRecords", "BatchDeleteMemoryRecords", "DeleteMemoryRecord")
+)
+PR_REVIEW_MEMORY_READ_ACTIONS = tuple(
+    f"bedrock-agentcore:{a}" for a in ("ListMemoryRecords", "GetMemoryRecord", "RetrieveMemoryRecords")
+)
+
+
+def workflow_role_name(naming: Naming, workflow: str) -> str:
+    """A workflow's writer role (RuntimeIamStack.workflow_writer_role)."""
+    return f"{naming.hyphen}-{workflow}"
+
+
 def sandbox_ttl_statements(naming: Naming, region: str, account: str) -> list[iam.PolicyStatement]:
     """The AGENT's grant for the sandbox's sliding session TTL (harness ``sandbox/ttl.py``).
 

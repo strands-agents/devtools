@@ -12,12 +12,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from aws_cdk import CfnOutput, Stack
+from aws_cdk import CfnOutput, Duration, Stack
 from aws_cdk import aws_iam as iam
 from constructs import Construct
 
 from .common import (
     MEMORY_RUNTIME_ACTIONS,
+    PR_REVIEW_MEMORY_READ_ACTIONS,
+    PR_REVIEW_MEMORY_WRITE_ACTIONS,
     RUN_LEDGER_GSI,
     SESSION_TITLE_KEY_PREFIX,
     Naming,
@@ -28,6 +30,7 @@ from .common import (
     session_store_statements,
     session_upload_statements,
     transcription_statements,
+    workflow_role_name,
 )
 
 
@@ -205,4 +208,44 @@ class RuntimeIamStack(Stack):
             ],
         )
 
+        if with_pr_review_memory:
+            self.workflow_writer_role(
+                naming,
+                roles,
+                "memory-cleanup",
+                iam.PolicyStatement(
+                    sid="PrReviewMemoryCleanup",
+                    actions=[*PR_REVIEW_MEMORY_READ_ACTIONS, *PR_REVIEW_MEMORY_WRITE_ACTIONS],
+                    resources=[pr_review_memory_arn(self.region, self.account, naming)],
+                ),
+            )
+
         CfnOutput(self, "PolicyAttachedTo", value=",".join(roles))
+
+    def workflow_writer_role(
+        self, naming: Naming, agent_roles: Sequence[str], workflow: str, statement: iam.PolicyStatement
+    ) -> iam.Role:
+        """``<name>-<env>-<workflow>``: the writes one workflow's runs get in their shell.
+
+        Only the agent may assume it, and the harness does so only for a turn triggered by
+        ``workflow:<workflow>`` (``strandly.core.workflow_credentials.WORKFLOW_ROLES``), whose config
+        key holds this ARN (BackendStack). Role chaining caps its credentials at an hour.
+        """
+        cid = "".join(part.title() for part in workflow.split("-"))
+        role = iam.Role(
+            self,
+            f"{cid}Role",
+            role_name=workflow_role_name(naming, workflow),
+            assumed_by=iam.CompositePrincipal(
+                *(iam.ArnPrincipal(f"arn:aws:iam::{self.account}:role/{name}") for name in agent_roles)
+            ),
+            max_session_duration=Duration.hours(1),
+        )
+        role.add_to_policy(statement)
+        iam.Policy(
+            self,
+            f"{cid}Assume",
+            statements=[iam.PolicyStatement(sid=f"Assume{cid}", actions=["sts:AssumeRole"], resources=[role.role_arn])],
+            roles=[iam.Role.from_role_name(self, f"{cid}Agent{i}", name) for i, name in enumerate(agent_roles)],
+        )
+        return role

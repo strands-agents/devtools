@@ -22,6 +22,7 @@ from constructs import Construct
 
 from .common import (
     MANAGED_BY_TAG_KEY,
+    PR_REVIEW_MEMORY_READ_ACTIONS,
     SANDBOX_IDLE_TIMEOUT_SECONDS,
     SANDBOX_MAX_LIFETIME_SECONDS,
     SANDBOX_MOUNT_PATH,
@@ -153,8 +154,9 @@ class SandboxStack(Stack):
                 GPU endpoints bill hourly.
             assumable_role_arns: Cross-account roles the sandbox may ``sts:AssumeRole`` into
                 (see :meth:`_add_assume_role_grants`). Empty by default; exact role ARNs are operator-selected.
-            with_pr_review_memory: Read and write the PR review memory's records (the
-                memory-cleanup skill edits them from the shell). Every session's shell gets it.
+            with_pr_review_memory: Read the PR review memory's records (the memory-cleanup skill
+                lists them from the shell). Every session's shell gets it; writes come only with a
+                memory-cleanup run's own credentials (RuntimeIamStack).
             decider_endpoint: The Strands Decider endpoint the sandbox may invoke (the
                 memory-cleanup skill asks it from the shell), in ``decider_region`` (default: this
                 stack's region).
@@ -296,19 +298,8 @@ class SandboxStack(Stack):
         if with_pr_review_memory:
             role.add_to_policy(
                 iam.PolicyStatement(
-                    sid="PrReviewMemoryRecords",
-                    actions=[
-                        f"bedrock-agentcore:{action}"
-                        for action in (
-                            "ListMemoryRecords",
-                            "GetMemoryRecord",
-                            "RetrieveMemoryRecords",
-                            "BatchCreateMemoryRecords",
-                            "BatchUpdateMemoryRecords",
-                            "BatchDeleteMemoryRecords",
-                            "DeleteMemoryRecord",
-                        )
-                    ],
+                    sid="PrReviewMemoryRecordsRead",
+                    actions=list(PR_REVIEW_MEMORY_READ_ACTIONS),
                     resources=[pr_review_memory_arn(self.region, self.account, naming)],
                 )
             )
