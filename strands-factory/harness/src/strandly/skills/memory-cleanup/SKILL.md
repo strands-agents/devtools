@@ -21,8 +21,8 @@ in `strands-agents/devtools` (for repository `<owner>/<name>`), through one open
 `strandly-the-agent/devtools` branch `strandly/memory-decisions-<name>`.
 
 0. **Apply people's answers.** In the file on `main` (if any), delete `records[1]` for `keep_r1` and
-   `records[0]` for `keep_r2` (writer profile, as in step 4). Leave `keep_both`. Don't report a
-   pair already in the file again.
+   `records[0]` for `keep_r2` (writer profile, as in step 4; a record already gone is fine). Leave
+   `keep_both`. Don't report a pair already in the file again.
 1. **Dump the records.** In the shell, write each module's records to
    `/mnt/workspace/memory-cleanup/<module>.jsonl`, and print each module's count and how many were
    updated since the invoke's date:
@@ -72,41 +72,55 @@ in `strands-agents/devtools` (for repository `<owner>/<name>`), through one open
 
      Delete with `batch_delete_memory_records(memoryId=..., records=[{"memoryRecordId": id}, ...])`.
    - **Every other confirmed conflict** goes to people (step 5); both rules stay.
-5. **Ask people** when there are new conflicts, or it's the 1st of the month and some are unanswered.
-   With `use_github`, on the open PR's branch (or a new one from `main`), append each new conflict
-   to the file, and on the 1st add today to each unanswered entry's `asked`:
+5. **Ask people** when there are new conflicts, or on the 1st of the month when `main`'s file has
+   unanswered entries and no PR is open (`BRANCH=strandly/memory-decisions-<name>`,
+   `PATH=strands-factory/memory-decisions/<name>.yaml`):
+   1. Find the open PR: `use_github` REST `GET /repos/strands-agents/devtools/pulls?head=strandly-the-agent:BRANCH&state=open`.
+   2. In the shell, clone `https://github.com/strandly-the-agent/devtools` and fetch
+      `https://github.com/strands-agents/devtools` `main`. With an open PR, check out `BRANCH`;
+      without one, `git checkout -B BRANCH FETCH_HEAD`. Append each new conflict to `PATH` as an
+      entry. For a new PR, also add today to each unanswered entry's `asked`: that puts its
+      `decision:` line in the PR's diff, where review comments can go. Check that the file parses
+      (`yaml.safe_load`), commit, and `git push --force origin BRANCH`.
 
-   ```yaml
-   # Memory conflicts for people to decide (memory-cleanup). Commit one suggestion on each `decision:` line, then merge.
-   entries:
-   - id: <R1 id>--<R2 id>
-     module: <module>
-     conflict: <why both can't be followed>
-     case: <where they collide>
-     r1: <R1 text>
-     r2: <R2 text>
-     code: 'review: <R1|R2|none>; judge: <R1|R2|none>'
-     records: [<R1 id>, <R2 id>]
-     asked: ['<YYYY-MM-DD>']
-     decision: null
-   ```
+      ```yaml
+      # Memory conflicts for people to decide (memory-cleanup). Commit one suggestion on each `decision:` line, then merge.
+      entries:
+      - id: <R1 id>--<R2 id>
+        module: <module>
+        conflict: <why both can't be followed>
+        case: <where they collide>
+        r1: <R1 text>
+        r2: <R2 text>
+        code: 'review: <R1|R2|none>; judge: <R1|R2|none>'
+        records: [<R1 id>, <R2 id>]
+        asked: ['<YYYY-MM-DD>']
+        decision: null
+      ```
 
-   Check it parses (`yaml.safe_load`) before you commit. A new PR to `main` is titled
-   `chore(strands-factory): memory conflicts for people to decide (<name>)`; its body says how to
-   answer (commit the keep R1, keep R2 or keep both suggestion under each `decision:` line, then
-   merge) and lists the entries (id, module, conflict). On each entry asked today, post review
-   comments on its `decision:` line: one quoting the conflict, the case and both rules, then one
-   per answer, since a comment holds only one committable suggestion:
+   3. With no open PR, open one: `POST /repos/strands-agents/devtools/pulls` `{title: "chore(strands-factory):
+      memory conflicts for people to decide (<name>)", head: "strandly-the-agent:BRANCH", base:
+      "main", body}`. The body says how to answer (commit the keep R1, keep R2 or keep both
+      suggestion under each `decision:` line, then merge) and lists the unanswered entries (id,
+      module, conflict).
+   4. List the PR's comments (`GET /repos/strands-agents/devtools/pulls/<n>/comments?per_page=100`,
+      every page). Each unanswered entry without a comment containing `<!-- memory-conflict <id> -->`
+      gets four, on the line of its `decision:` in the pushed file (`grep -n`): one quoting the conflict, the case
+      and both rules and ending with that marker, then one per answer (a comment holds only one
+      committable suggestion):
 
-   ````markdown
-   **Keep R1**, retire R2.
+      ````markdown
+      **Keep R1**, retire R2.
 
-   ```suggestion
-     decision: keep_r1
-   ```
-   ````
+      ```suggestion
+        decision: keep_r1
+      ```
+      ````
 
-   and likewise **Keep R2** (`keep_r2`) and **Keep both** (`keep_both`).
+      and likewise **Keep R2** (`keep_r2`) and **Keep both** (`keep_both`). Post them as reviews,
+      `POST /repos/strands-agents/devtools/pulls/<n>/reviews` `{event: "COMMENT", comments: [{path: PATH, line, side:
+      "RIGHT", body}, ...]}`, at most 8 entries a review and a minute between reviews (GitHub's
+      rate limit).
 6. **Report.** End with a short report: how many modules you reviewed, each record you merged or
    deleted, by id, with its text and why (people's decisions included), and the decisions PR's
    link and the conflicts you asked people about.
