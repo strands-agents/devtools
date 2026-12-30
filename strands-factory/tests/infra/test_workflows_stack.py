@@ -9,6 +9,7 @@ from typing import Any
 
 import aws_cdk as cdk
 import pytest
+from aws_cdk import aws_iam as iam
 from aws_cdk.assertions import Match, Template
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "infra"))
@@ -161,6 +162,65 @@ def test_schedules_can_be_created_disabled(tmp_path: Path) -> None:
                                    schedules=[WorkflowSchedule("pr-review-refresh", {"repo_config": "harness-sdk"}, "harness-sdk")]))
     (sched,) = t.find_resources("AWS::Scheduler::Schedule").values()
     assert sched["Properties"]["State"] == "DISABLED"
+
+
+def _outside(stack: WorkflowsStack, **kwargs: Any) -> None:
+    """A workflow defined outside strandly_workflows, the way a deployment extension adds one."""
+    stack.add_workflow(
+        WorkflowSchedule(workflow="outside-sync", params={"apply": True}, expression="cron(0 9 ? * MON *)"),
+        module="example_workflows.outside_sync",
+        statements=[iam.PolicyStatement(sid="OutsideSyncRead", actions=["s3:GetObject"], resources=["arn:aws:s3:::example-bucket/*"])],
+        environment={"EXAMPLE_OUTSIDE_TARGET": "example-bucket"},
+        **kwargs,
+    )
+
+
+def test_add_workflow_gives_a_workflow_from_outside_the_same_schedule_alarm_grants_and_environment(tmp_path: Path) -> None:
+    stack = _stack(tmp_path)
+    _outside(stack)
+    t = Template.from_stack(stack)
+    schedules = {s["Properties"]["Name"]: s["Properties"] for s in t.find_resources("AWS::Scheduler::Schedule").values()}
+    assert set(schedules) == {"pr-review-refresh-harness-sdk", "authoring-feedback-harness-sdk", "outside-sync-default"}
+    added, shipped = schedules["outside-sync-default"], schedules["pr-review-refresh-harness-sdk"]
+    assert added["ScheduleExpression"] == "cron(0 9 ? * MON *)" and added["State"] == "ENABLED"
+    for key in ("GroupName", "ScheduleExpressionTimezone", "FlexibleTimeWindow"):
+        assert added[key] == shipped[key]
+    for key in ("Arn", "RoleArn", "DeadLetterConfig", "RetryPolicy"):
+        assert added["Target"][key] == shipped["Target"][key]
+    assert json.loads(json.loads(_flat(added["Target"]["Input"]))["Payload"])["params"] == {"apply": True}
+    assert _statements(t, "ExecRole")["OutsideSyncRead"]["Action"] == "s3:GetObject"
+    (runtime,) = t.find_resources("AWS::BedrockAgentCore::Runtime").values()
+    env = runtime["Properties"]["EnvironmentVariables"]
+    assert env["STRANDLY_WORKFLOW_MODULES"] == "example_workflows.outside_sync"
+    assert env["EXAMPLE_OUTSIDE_TARGET"] == "example-bucket" and env["STRANDLY_PR_REVIEW_MEMORY_ID"] == MEMORY
+    names = {a["Properties"]["AlarmName"]: a["Properties"] for a in t.find_resources("AWS::CloudWatch::Alarm").values()}
+    alarm = names["example-agent-prod-workflow-outside-sync-failed"]
+    assert alarm["ActionsEnabled"] is False and alarm["Dimensions"] == [{"Name": "Workflow", "Value": "outside-sync"}]
+
+
+def test_add_workflow_follows_schedules_enabled(tmp_path: Path) -> None:
+    stack = _stack(tmp_path, schedules_enabled=False)
+    _outside(stack)
+    states = {s["Properties"]["Name"]: s["Properties"]["State"]
+              for s in Template.from_stack(stack).find_resources("AWS::Scheduler::Schedule").values()}
+    assert states["outside-sync-default"] == "DISABLED"
+
+
+def test_a_second_schedule_of_a_workflow_shares_its_alarm_and_module(tmp_path: Path) -> None:
+    stack = _stack(tmp_path)
+    _outside(stack)
+    stack.add_workflow(WorkflowSchedule(workflow="outside-sync", key="other"), module="example_workflows.outside_sync")
+    t = Template.from_stack(stack)
+    assert len([a for a in t.find_resources("AWS::CloudWatch::Alarm").values()
+                if a["Properties"]["AlarmName"].endswith("-outside-sync-failed")]) == 1
+    (runtime,) = t.find_resources("AWS::BedrockAgentCore::Runtime").values()
+    assert runtime["Properties"]["EnvironmentVariables"]["STRANDLY_WORKFLOW_MODULES"] == "example_workflows.outside_sync"
+
+
+@pytest.mark.parametrize("key", ["STRANDLY_PR_REVIEW_MEMORY_ID", "STRANDLY_WORKFLOW_MODULES"])
+def test_add_workflow_never_replaces_the_runtime_environment(tmp_path: Path, key: str) -> None:
+    with pytest.raises(ValueError, match="already sets"):
+        _stack(tmp_path).add_workflow(WorkflowSchedule(workflow="outside-sync"), environment={key: "x"})
 
 
 @pytest.mark.parametrize("missing", ["secret_arn", "pr_review_memory_id", "pr_review_decider_endpoint", "agent_runtime_arn"])

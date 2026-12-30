@@ -28,6 +28,16 @@ Add the module to `definitions/__init__.py`. The returned dict becomes the run r
 
 The workflow's schedule and its AWS permissions go in `infra/stacks/workflows_stack.py`, not here.
 
+## Workflows defined outside this package
+
+A deployment can run its own workflows on this runtime without adding them here:
+
+1. Define each one with `@workflow` in a module of your own, for example `example_workflows.outside_sync`.
+2. Ship the module in the bundle: `python infra/scripts/build_workflows_bundle.py --extra-source <dir>=src/example_workflows`. `DEST` is relative to the bundle root and never replaces a path the bundle already holds.
+3. Register it from a deployment extension (`deployment_extensions` in [deploy](../docs/deploy.md#extend-it)) with `WorkflowsStack.add_workflow(WorkflowSchedule(...), module=..., statements=[...], environment={...})`. That gives it a schedule shaped like the shipped ones (under `workflow_schedules_enabled`), a failure alarm, the grants on the shared execution role and the runtime environment it needs, and names its module in `STRANDLY_WORKFLOW_MODULES`.
+
+The runtime imports `STRANDLY_WORKFLOW_MODULES` after the shipped definitions. A missing module fails every invocation, and a name a shipped workflow already has fails the import, so a configured workflow never silently goes missing.
+
 ## What a run does
 
 1. **Validate.** An unknown workflow or bad params is answered `invalid`, and nothing is recorded.

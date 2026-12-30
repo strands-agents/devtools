@@ -12,6 +12,9 @@ Layout (``python main.py`` from the bundle root; ``main.py`` puts ``src/`` on ``
 
 The two sibling projects and ``strandly`` ship as source (like the agent bundle's ``src/``); only
 third-party dependencies are installed, from the lock, so the bundle builds the same on any host.
+``--extra-source SRC=DEST`` (repeatable) also ships a file or directory of workflows defined outside
+``strandly_workflows`` (see ``WorkflowsStack.add_workflow``); ``DEST`` is relative to the bundle root
+and may not replace anything the bundle already holds.
 
     python infra/scripts/build_workflows_bundle.py --out infra/build/workflows
 """
@@ -64,20 +67,45 @@ def export_requirements(dest: Path) -> None:
         raise RuntimeError(f"a local requirement survived in {dest}")
 
 
+_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info", ".DS_Store")
+
+
+def _copy(src: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_dir():
+        shutil.copytree(src, dest, ignore=_IGNORE, dirs_exist_ok=True)
+    elif src.is_file():
+        shutil.copy2(src, dest)
+    else:
+        raise FileNotFoundError(f"{src} is missing")
+
+
 def copy_sources(out: Path) -> None:
-    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info", ".DS_Store")
     for rel_src, rel_dest in SOURCES:
-        src, dest = REPO_ROOT / rel_src, out / rel_dest
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if src.is_dir():
-            shutil.copytree(src, dest, ignore=ignore, dirs_exist_ok=True)
-        elif src.is_file():
-            shutil.copy2(src, dest)
-        else:
-            raise FileNotFoundError(f"{src} is missing")
+        _copy(REPO_ROOT / rel_src, out / rel_dest)
 
 
-def build(out: Path) -> int:
+def parse_extra_source(value: str) -> tuple[Path, Path]:
+    """``SRC=DEST`` as (an existing ``SRC``, a relative ``DEST`` inside the bundle)."""
+    src, sep, dest = value.partition("=")
+    rel = Path(dest)
+    if not (sep and src and dest) or rel.is_absolute() or ".." in rel.parts:
+        raise argparse.ArgumentTypeError(f"--extra-source {value!r}: expected SRC=DEST, DEST relative inside the bundle")
+    if not Path(src).exists():
+        raise argparse.ArgumentTypeError(f"--extra-source {value!r}: {src} does not exist")
+    return Path(src).resolve(), rel
+
+
+def copy_extra_sources(out: Path, extras: list[tuple[Path, Path]]) -> None:
+    """Copy each extra source to its ``DEST``; one never replaces a path the bundle already holds."""
+    for src, rel_dest in extras:
+        dest = out / rel_dest
+        if dest.exists():
+            raise FileExistsError(f"--extra-source {src}={rel_dest}: the bundle already has {rel_dest}")
+        _copy(src, dest)
+
+
+def build(out: Path, extras: list[tuple[Path, Path]] | None = None) -> int:
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -88,6 +116,7 @@ def build(out: Path) -> int:
     strip_local_install_metadata(out)
     fixed = fix_shebangs(out / "bin")
     copy_sources(out)
+    copy_extra_sources(out, extras or [])
     for cache in out.rglob("__pycache__"):
         shutil.rmtree(cache, ignore_errors=True)
     size = bundle_size(out)
@@ -101,7 +130,12 @@ def build(out: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "infra" / "build" / "workflows")
-    return build(parser.parse_args(argv).out.resolve())
+    parser.add_argument(
+        "--extra-source", type=parse_extra_source, action="append", default=[], metavar="SRC=DEST",
+        help="also ship SRC (a file or directory) at DEST, relative to the bundle root",
+    )
+    args = parser.parse_args(argv)
+    return build(args.out.resolve(), args.extra_source)
 
 
 if __name__ == "__main__":
