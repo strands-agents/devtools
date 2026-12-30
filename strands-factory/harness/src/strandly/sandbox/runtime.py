@@ -27,6 +27,7 @@ import shlex
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -35,6 +36,8 @@ from strands.sandbox.posix_shell import PosixShellSandbox, build_shell_env_prefi
 from strands.sandbox.types import ExecutionResult, StreamChunk
 
 from strandly.core.constants import (
+    SANDBOX_AWS_PROFILES_KEY,
+    SANDBOX_AWS_PROFILES_STATUS_KEY,
     SANDBOX_CACHE_ROOT,
     SANDBOX_CIRCUIT_OPEN_SECONDS,
     SANDBOX_CLIENT_CONNECT_TIMEOUT_SECONDS,
@@ -865,6 +868,10 @@ class RuntimeSandbox(PosixShellSandbox):
         # The running turn's cancel signal (``bind_cancel_signal``); a command abandons its wait
         # once the signal it started under is set.
         self._cancel_signal: threading.Event | None = None
+        # The running turn's workflow credentials (``bind_workflow_credentials``), as AWS profiles, and
+        # the profiles last written in the sandbox (re-sent on every wake: they live in ``$HOME``).
+        self._workflow_profiles: Callable[[], dict[str, dict[str, str]]] | None = None
+        self._sent_profiles: dict[str, dict[str, str]] | None = None
         # A sessionless invoke's throwaway session (no key, no explicit id): no later run reuses it,
         # so it gets one fixed TTL past the longest possible run instead of a sliding one.
         self._ephemeral = session_id is None and not session_key
@@ -1099,6 +1106,8 @@ class RuntimeSandbox(PosixShellSandbox):
         payload: dict[str, Any] = dict(WAKE_PAYLOAD)
         if self._github_token:
             payload[SANDBOX_GIT_CREDENTIAL_KEY] = self._github_token
+        if self._sent_profiles:
+            payload[SANDBOX_AWS_PROFILES_KEY] = self._sent_profiles
         with self._downloads_lock:
             carried = self._wake_downloads  # kept until a wake answers, so a retried wake carries it too
         if carried is not None:
@@ -2384,6 +2393,8 @@ class RuntimeSandbox(PosixShellSandbox):
         """
         budget = _clamp_timeout(timeout)
         guarded = self._setup_epoch > 0
+        if self._workflow_profiles is not None:
+            await asyncio.to_thread(self._send_workflow_profiles)
         wrapped = self._wrap(command, cwd=cwd, env=env, guard=guarded)
         self._check_command_size(wrapped)
         # Before the wake, not only inside ``_retrying``: a failed wake leaves ``_ready`` false, and
@@ -2487,6 +2498,33 @@ class RuntimeSandbox(PosixShellSandbox):
             await asyncio.to_thread(self._note_storage_result, bool(marker))
 
         yield ExecutionResult(exit_code=exit_code, stdout="".join(stdout_parts), stderr=stderr)
+
+    def bind_workflow_credentials(self, profiles: Callable[[], dict[str, dict[str, str]]] | None) -> None:
+        """Commands started from now on find ``profiles()`` in ``~/.aws/credentials``.
+
+        ``None`` unbinds and removes them from the sandbox. Blocking: call it off the event loop. They
+        travel in an invoke payload, never in a command, whose text the service logs.
+        """
+        self._workflow_profiles = profiles
+        if profiles is None and self._sent_profiles:
+            gone = dict.fromkeys(self._sent_profiles)
+            self._sent_profiles = None
+            self._write_profiles(gone)
+
+    def _send_workflow_profiles(self) -> None:
+        profiles = self._workflow_profiles() if self._workflow_profiles else None
+        if profiles and profiles != self._sent_profiles:
+            self._write_profiles(profiles)
+            self._sent_profiles = profiles
+
+    def _write_profiles(self, profiles: dict[str, Any]) -> None:
+        try:
+            raw = self._invoke_entrypoint({SANDBOX_AWS_PROFILES_KEY: profiles})
+            status = json.loads(raw).get(SANDBOX_AWS_PROFILES_STATUS_KEY) if raw else None
+        except Exception as e:  # noqa: BLE001 - logged by type only: the payload holds secrets
+            status = f"failed: {type(e).__name__}"
+        if status != SANDBOX_GIT_CREDENTIAL_WRITTEN:
+            logger.warning("the sandbox did not write the workflow credentials (status=%r)", status)
 
     def bind_cancel_signal(self, signal: threading.Event | None) -> None:
         """Commands started from now on stop waiting once ``signal`` is set; ``None`` unbinds.

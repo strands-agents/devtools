@@ -69,6 +69,21 @@ def test_a_rotated_credential_replaces_the_old_one(sandbox_main, home):
     assert "ghs_new" in stored and "ghs_old" not in stored
 
 
+def test_workflow_profiles_are_set_kept_apart_and_removed(sandbox_main, home, monkeypatch):
+    """A workflow run's credentials land as their own profile (0600); removing it leaves the rest."""
+    monkeypatch.setattr(sandbox_main, "WORKSPACE", str(home / "workspace"))
+    (home / ".aws").mkdir()
+    (home / ".aws" / "credentials").write_text("[other]\naws_access_key_id = keep\n")
+    creds = {"aws_access_key_id": "AK", "aws_secret_access_key": "SK", "aws_session_token": "TOKEN-SECRET"}
+    response = sandbox_main.invoke({"awsProfiles": {"memory-cleanup": creds}})
+    assert response["awsProfilesStatus"] == "written" and "TOKEN-SECRET" not in str(response)
+    path = home / ".aws" / "credentials"
+    assert "[memory-cleanup]" in path.read_text() and "keep" in path.read_text()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert sandbox_main.invoke({"awsProfiles": {"memory-cleanup": None}})["awsProfilesStatus"] == "written"
+    assert "memory-cleanup" not in path.read_text() and "keep" in path.read_text()
+
+
 def test_a_write_failure_is_reported_not_raised(sandbox_main, monkeypatch, tmp_path):
     """The entrypoint must never raise: to the harness that reads as "the sandbox is unavailable",
     when in fact the sandbox is fine and only ``git push`` is affected."""

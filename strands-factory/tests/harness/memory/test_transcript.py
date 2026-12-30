@@ -498,6 +498,22 @@ async def test_build_agent_records_a_top_level_session_and_never_a_subagent(text
     assert all(s == "gh-o-r-issue-77" for (_m, _a, s) in memory.events)
 
 
+@pytest.mark.asyncio
+async def test_a_memory_cleanup_run_is_not_recorded(text_model, tmp_path, monkeypatch):
+    """It reads the whole review memory: team memory must not learn from it."""
+    from strandly.core.agent import build_agent
+
+    memory = FakeAgentCoreClient()
+    monkeypatch.setattr(transcript_mod, "_client", lambda _profile, _region: memory)
+    cfg = Config(values={"AGENTCORE_MEMORY_ID": MEMORY_ID, "AWS_REGION": "us-west-2"})
+    ctx = RuntimeContext(session_id="memory-cleanup-1", cwd=str(tmp_path),
+                         event={"triggerSource": "workflow:memory-cleanup"})
+    agent = await build_agent(cfg, ctx, model=text_model("done"))
+    await agent.invoke_async("[RULE] do X")
+
+    assert not memory.events
+
+
 # --- events too large for CreateEvent ----------------------------------------------------------
 
 

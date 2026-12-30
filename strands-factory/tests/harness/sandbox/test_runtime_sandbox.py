@@ -112,6 +112,8 @@ class FakeAgentCoreClient:
         body = {"status": "ready", **self.wake_status}
         if payload.get("gitCredential") and self.confirm_credential:
             body["gitCredentialStatus"] = "written"
+        if "awsProfiles" in payload:
+            body["awsProfilesStatus"] = "written"
         if self.answer_fresh:
             self.answer_fresh = False
             body["fresh"] = True
@@ -248,6 +250,23 @@ async def test_cwd_and_env_are_applied_and_the_caller_wins(sandbox):
     where, pager = result.stdout.split("|")
     assert where == "/tmp"
     assert pager == "mine", "the caller's env must override the sandbox's pager pin"
+
+
+async def test_workflow_credentials_travel_in_a_payload_never_a_command_and_go_with_the_turn(sandbox):
+    """The service logs command text, so the secret rides an invoke; unbinding removes the profile."""
+    client = sandbox._client
+    creds = {"memory-cleanup": {"aws_session_token": "SECRET"}}
+    sandbox.bind_workflow_credentials(lambda: creds)
+    await sandbox.execute("echo one")
+    await sandbox.execute("echo two")
+    sent = [p["awsProfiles"] for p in client.wake_payloads if "awsProfiles" in p]
+    assert sent[0] == creds and sent.count(creds) <= 2  # once, plus at most the wake re-sending it
+    assert not any("SECRET" in c for c in client.commands)
+    sandbox.bind_workflow_credentials(None)
+    assert client.wake_payloads[-1] == {"awsProfiles": {"memory-cleanup": None}}
+    count = len(client.wake_payloads)
+    await sandbox.execute("echo three")
+    assert all("awsProfiles" not in p for p in client.wake_payloads[count:])
 
 
 async def test_pager_is_pinned_by_default(sandbox):

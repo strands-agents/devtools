@@ -303,6 +303,11 @@ SandboxStack(
     ),
     # Exact cross-account role grants, selected explicitly by the deployment profile.
     assumable_role_arns=sandbox_assume_roles(),
+    # The memory-cleanup skill reads and edits the PR review memory's records from the shell.
+    with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
+    # ...and asks the Strands Decider from the shell.
+    decider_endpoint=ctx("pr_review_decider_endpoint"),
+    decider_region=ctx("pr_review_decider_region"),
     # Explicit JSON context overrides the deployment env, including {} to disable. Public IDs only;
     # provider setup and AWS outbound federation enablement are one-time manual prerequisites.
     provider_federation=load_provider_federation(
@@ -388,6 +393,7 @@ if ctx_bool("workflows_enabled", False):
         pr_review_memory_id=ctx("pr_review_memory_id") or "",
         pr_review_decider_endpoint=ctx("pr_review_decider_endpoint") or "",
         pr_review_decider_region=ctx("pr_review_decider_region"),
+        agent_runtime_arn=ctx("runtime_arn") or "",
         schedules_enabled=ctx_bool("workflow_schedules_enabled", True),
         env=env,
     )

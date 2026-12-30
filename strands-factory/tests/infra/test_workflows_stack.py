@@ -21,6 +21,7 @@ _ENV = cdk.Environment(account="111111111111", region="us-west-2")
 _NAMING = Naming(name="example-agent", env="prod")
 SECRET = "arn:aws:secretsmanager:us-west-2:111111111111:secret:example-agent-prod-config-AbCdEf"
 MEMORY = "example_agent_prod_review_memory-AbCdEfGhIj"
+STRANDLY = "arn:aws:bedrock-agentcore:us-west-2:111111111111:runtime/example_agent_prod-AbCdEfGhIj"
 
 
 def _stack(tmp_path: Path, **kwargs: Any) -> WorkflowsStack:
@@ -28,7 +29,7 @@ def _stack(tmp_path: Path, **kwargs: Any) -> WorkflowsStack:
     args: dict[str, Any] = {
         "naming": _NAMING, "code_asset_dir": str(tmp_path), "secret_arn": SECRET,
         "pr_review_memory_id": MEMORY, "pr_review_decider_endpoint": "pr-review-decider-v2",
-        "pr_review_decider_region": "us-east-1", "env": _ENV, **kwargs,
+        "pr_review_decider_region": "us-east-1", "agent_runtime_arn": STRANDLY, "env": _ENV, **kwargs,
     }
     return WorkflowsStack(cdk.App(), "Workflows", **args)
 
@@ -69,6 +70,7 @@ def test_runtime_is_its_own_with_the_workflow_environment(template: Template) ->
     assert env["STRANDLY_PEOPLE_TABLE"] == "example-agent-prod-people"
     assert env["STRANDLY_WORKFLOWS_METRICS_NAMESPACE"] == "Example-agent-prod/Workflows"
     assert props["LifecycleConfiguration"]["MaxLifetime"] == 28_800
+    assert env["STRANDLY_AGENT_RUNTIME_ARN"] == STRANDLY
 
 
 def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None:
@@ -84,6 +86,10 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
     assert _flat(mine["PrReviewMemoryWrite"]["Resource"]).endswith(f":memory/{MEMORY}")
     assert mine["PeopleDirectoryRead"]["Action"] == "dynamodb:Scan"
     assert mine["WorkflowMetrics"]["Condition"] == {"StringEquals": {"cloudwatch:namespace": "Example-agent-prod/Workflows"}}
+    # memory-cleanup starts and polls a Strandly run, on Strandly's runtime only.
+    strandly = mine["MemoryCleanupStrandly"]
+    assert strandly["Action"] == "bedrock-agentcore:InvokeAgentRuntime"
+    assert sorted(_flat(r) for r in strandly["Resource"]) == [STRANDLY, f"{STRANDLY}/*"]
     every_action = json.dumps([st["Action"] for st in sts.values()])
     for forbidden in ("bedrock:InvokeModel", "sagemaker:CreateEndpoint", "iam:PassRole", "DeleteEvent", "DeleteMemoryRecord"):
         assert forbidden not in every_action
@@ -105,8 +111,10 @@ def test_run_table_is_kept_forever(template: Template) -> None:
 def test_each_schedule_invokes_the_runtime_directly_with_a_dlq(template: Template) -> None:
     schedules = template.find_resources("AWS::Scheduler::Schedule")
     assert len(schedules) == len(SCHEDULES)
-    (sched,) = schedules.values()
-    props = sched["Properties"]
+    by_name = {sched["Properties"]["Name"]: sched["Properties"] for sched in schedules.values()}
+    assert by_name["memory-cleanup-harness-sdk"]["ScheduleExpression"] == "cron(0 8 * * ? *)"
+    assert next(e for e in SCHEDULES if e.workflow == "memory-cleanup").params == {"repo_config": "harness-sdk"}
+    props = by_name["pr-review-refresh-harness-sdk"]
     assert props["Name"] == "pr-review-refresh-harness-sdk" and props["State"] == "ENABLED"
     assert props["ScheduleExpression"] == "cron(0 6 * * ? *)" and props["ScheduleExpressionTimezone"] == "UTC"
     target = props["Target"]
@@ -138,7 +146,8 @@ def test_scheduler_role_can_only_invoke_the_workflows_runtime_and_dead_letter(te
 def test_alarms_exist_but_notify_nobody(template: Template) -> None:
     alarms = template.find_resources("AWS::CloudWatch::Alarm")
     names = {a["Properties"]["AlarmName"] for a in alarms.values()}
-    assert names == {"example-agent-prod-workflow-pr-review-refresh-failed", "example-agent-prod-workflows-undelivered"}
+    assert names == {"example-agent-prod-workflow-pr-review-refresh-failed",
+                     "example-agent-prod-workflow-memory-cleanup-failed", "example-agent-prod-workflows-undelivered"}
     for alarm in alarms.values():
         assert alarm["Properties"]["ActionsEnabled"] is False
         assert not alarm["Properties"].get("AlarmActions")
@@ -167,7 +176,7 @@ def test_add_workflow_gives_a_workflow_from_outside_the_same_schedule_alarm_gran
     _outside(stack)
     t = Template.from_stack(stack)
     schedules = {s["Properties"]["Name"]: s["Properties"] for s in t.find_resources("AWS::Scheduler::Schedule").values()}
-    assert set(schedules) == {"pr-review-refresh-harness-sdk", "outside-sync-default"}
+    assert set(schedules) == {"pr-review-refresh-harness-sdk", "memory-cleanup-harness-sdk", "outside-sync-default"}
     added, shipped = schedules["outside-sync-default"], schedules["pr-review-refresh-harness-sdk"]
     assert added["ScheduleExpression"] == "cron(0 9 ? * MON *)" and added["State"] == "ENABLED"
     for key in ("GroupName", "ScheduleExpressionTimezone", "FlexibleTimeWindow"):

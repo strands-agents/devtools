@@ -10,7 +10,8 @@ in the DLQ.
 The execution role is the union of what the shipped workflows need, each grant scoped to one
 resource. pr-review-refresh: invoke the existing Strands Decider endpoint, write events to (and
 list records of) the PR review memory, read the config secret's GitHub token, scan the people
-directory for senior reviewers. Alarms have no actions (no paging or ticketing).
+directory for senior reviewers. memory-cleanup: start and poll a Strandly run on the agent
+runtime. Alarms have no actions (no paging or ticketing).
 
 A workflow defined outside ``strandly_workflows`` runs here too: :meth:`WorkflowsStack.add_workflow`
 gives it a schedule, a failure alarm, grants on the shared role and runtime environment, and names
@@ -98,6 +99,7 @@ class WorkflowsStack(Stack):
         pr_review_memory_id: str,
         pr_review_decider_endpoint: str,
         pr_review_decider_region: str | None = None,
+        agent_runtime_arn: str,
         schedules: Sequence[WorkflowSchedule] = SCHEDULES,
         schedules_enabled: bool = True,
         **kwargs: object,
@@ -112,6 +114,8 @@ class WorkflowsStack(Stack):
             pr_review_memory_id: The PR review memory (Backend ``PrReviewMemoryId``).
             pr_review_decider_endpoint / pr_review_decider_region: The existing Strands Decider
                 SageMaker endpoint (default region: this stack's).
+            agent_runtime_arn: Strandly's runtime (AgentRuntime ``AgentRuntimeArn``): memory-cleanup
+                runs its memory-cleanup skill there.
             schedules: The schedules to create (default :data:`workflow_schedules.SCHEDULES`).
             schedules_enabled: ``False`` creates every schedule DISABLED.
 
@@ -123,6 +127,7 @@ class WorkflowsStack(Stack):
             ("secret_arn", secret_arn),
             ("pr_review_memory_id", pr_review_memory_id),
             ("pr_review_decider_endpoint", pr_review_decider_endpoint),
+            ("runtime_arn", agent_runtime_arn),
         ):
             if not value:
                 raise ValueError(f"WorkflowsStack needs {label} (pass -c {label}=…)")
@@ -163,6 +168,14 @@ class WorkflowsStack(Stack):
             role, naming=naming, secret_arn=secret_arn, memory_id=pr_review_memory_id,
             decider_endpoint=pr_review_decider_endpoint, decider_region=decider_region,
         )
+        # memory-cleanup starts and polls one Strandly run.
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="MemoryCleanupStrandly",
+                actions=["bedrock-agentcore:InvokeAgentRuntime"],
+                resources=[agent_runtime_arn, f"{agent_runtime_arn}/*"],
+            )
+        )
 
         environment = {
             "AWS_REGION": region,
@@ -174,6 +187,7 @@ class WorkflowsStack(Stack):
             "STRANDLY_PR_REVIEW_MEMORY_ID": pr_review_memory_id,
             "STRANDLY_PR_REVIEW_DECIDER_ENDPOINT": pr_review_decider_endpoint,
             "STRANDLY_PR_REVIEW_DECIDER_REGION": decider_region,
+            "STRANDLY_AGENT_RUNTIME_ARN": agent_runtime_arn,  # memory-cleanup
         }
         runtime = agentcore.Runtime(
             self,
