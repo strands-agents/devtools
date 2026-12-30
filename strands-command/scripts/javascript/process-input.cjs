@@ -157,7 +157,7 @@ module.exports = async (context, github, core, inputs) => {
     fs.writeFileSync('strands-parsed-input.json', JSON.stringify(outputs, null, 2));
     console.log('Wrote strands-parsed-input.json');
 
-    // The agent job can replace the artifact, so finalize takes what it acts on as job outputs instead.
+    // Finalize takes these as job outputs, which the agent job can't change the way it can the artifact.
     for (const name of ['issue_id', 'mode', 'branch_name', 'head_repo', 'head_sha']) {
       core.setOutput(name, outputs[name] ?? '');
     }

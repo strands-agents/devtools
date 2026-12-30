@@ -5,23 +5,23 @@ description: 'Execute write GitHub operations and cleanup after workflow complet
 # artifact, so it is only read when mode is empty.
 inputs:
   issue_id:
-    description: 'Issue or PR number, from the input parser'
+    description: 'The input parser''s issue_id output'
     required: false
     default: ''
   mode:
-    description: 'Agent mode, from the input parser'
+    description: 'The input parser''s mode output'
     required: false
     default: ''
   branch_name:
-    description: 'Branch the run works on, from the input parser'
+    description: 'The input parser''s branch_name output'
     required: false
     default: ''
   head_repo:
-    description: 'PR head repository for a fork PR, from the input parser'
+    description: 'The input parser''s head_repo output'
     required: false
     default: ''
   head_sha:
-    description: 'PR head SHA, from the input parser'
+    description: 'The input parser''s head_sha output'
     required: false
     default: ''
 
@@ -38,25 +38,19 @@ runs:
       id: read-input
       shell: bash
       env:
-        INPUT_ISSUE_ID: ${{ inputs.issue_id }}
-        INPUT_MODE: ${{ inputs.mode }}
-        INPUT_BRANCH_NAME: ${{ inputs.branch_name }}
-        INPUT_HEAD_REPO: ${{ inputs.head_repo }}
-        INPUT_HEAD_SHA: ${{ inputs.head_sha }}
+        ISSUE_ID: ${{ inputs.issue_id }}
+        MODE: ${{ inputs.mode }}
+        REF: ${{ inputs.branch_name }}
+        HEAD_REPO: ${{ inputs.head_repo }}
+        HEAD_SHA: ${{ inputs.head_sha }}
       run: |
-        if [ -n "$INPUT_MODE" ]; then
-          REF="$INPUT_BRANCH_NAME"
-          HEAD_SHA="$INPUT_HEAD_SHA"
-          ISSUE_ID="$INPUT_ISSUE_ID"
-          HEAD_REPO="$INPUT_HEAD_REPO"
-          MODE="$INPUT_MODE"
-        else
-          echo "::warning::strands-finalize is reading the run from the strands-parsed-input artifact, which the agent job can replace. Pass the input parser's outputs as inputs (see the devtools strands-command README)."
-          REF="$(jq -r .branch_name strands-parsed-input.json)"
-          HEAD_SHA="$(jq -r '.head_sha // ""' strands-parsed-input.json)"
+        if [ -z "$MODE" ]; then
+          echo "::warning::Reading the run from the strands-parsed-input artifact, which the agent job can replace. Pass the input parser's outputs to strands-finalize (see the strands-command README)."
           ISSUE_ID="$(jq -r .issue_id strands-parsed-input.json)"
-          HEAD_REPO="$(jq -r '.head_repo // ""' strands-parsed-input.json)"
           MODE="$(jq -r '.mode // ""' strands-parsed-input.json)"
+          REF="$(jq -r .branch_name strands-parsed-input.json)"
+          HEAD_REPO="$(jq -r '.head_repo // ""' strands-parsed-input.json)"
+          HEAD_SHA="$(jq -r '.head_sha // ""' strands-parsed-input.json)"
         fi
 
         # Validate ref format
