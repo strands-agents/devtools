@@ -67,3 +67,13 @@ def test_both_runs_get_the_writer_role_and_nothing_else_does() -> None:
     key = "STRANDLY_AUTHORING_FEEDBACK_ROLE_ARN"
     assert WORKFLOW_ROLES[af.TRIGGER_SOURCE] == WORKFLOW_ROLES[skill_refine.TRIGGER_SOURCE] == key
     assert [t for t, k in WORKFLOW_ROLES.items() if k == key] == [af.TRIGGER_SOURCE, skill_refine.TRIGGER_SOURCE]
+
+
+def test_each_skill_writes_with_its_runs_profile() -> None:
+    """The shell's default credentials only read; a run's writes go through the profile named after its trigger."""
+    from strandly.ops import skill_refine
+    from strandly.skills.loader import builtin_skills_dir
+
+    for skill, trigger in (("authoring-feedback", af.TRIGGER_SOURCE), ("skill-refine", skill_refine.TRIGGER_SOURCE)):
+        text = (builtin_skills_dir() / skill / "SKILL.md").read_text()
+        assert f'profile_name="{trigger.split(":", 1)[1]}"' in text
