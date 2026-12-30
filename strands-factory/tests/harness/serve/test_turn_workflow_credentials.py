@@ -17,7 +17,7 @@ class Sandbox:
         self.env: Any = None
         self.seen: list[Any] = []
 
-    def bind_turn_env(self, env: Any) -> None:
+    def bind_workflow_credentials(self, env: Any) -> None:
         self.env = env
 
     def bind_cancel_signal(self, signal: Any) -> None:

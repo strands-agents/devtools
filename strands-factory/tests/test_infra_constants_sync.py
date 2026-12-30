@@ -305,6 +305,8 @@ def test_sandbox_entrypoint_mirrors_the_git_credential_protocol():
         ("GIT_CREDENTIAL_KEY", constants.SANDBOX_GIT_CREDENTIAL_KEY),
         ("GIT_CREDENTIAL_STATUS_KEY", constants.SANDBOX_GIT_CREDENTIAL_STATUS_KEY),
         ("GIT_CREDENTIAL_WRITTEN", constants.SANDBOX_GIT_CREDENTIAL_WRITTEN),
+        ("AWS_PROFILES_KEY", constants.SANDBOX_AWS_PROFILES_KEY),
+        ("AWS_PROFILES_STATUS_KEY", constants.SANDBOX_AWS_PROFILES_STATUS_KEY),
         ("DOWNLOADS_KEY", constants.SANDBOX_DOWNLOADS_KEY),
         ("DOWNLOADS_STATUS_KEY", constants.SANDBOX_DOWNLOADS_STATUS_KEY),
         ("DOWNLOAD_OK", constants.SANDBOX_DOWNLOAD_OK),
