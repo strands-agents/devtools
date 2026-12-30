@@ -157,6 +157,11 @@ module.exports = async (context, github, core, inputs) => {
     fs.writeFileSync('strands-parsed-input.json', JSON.stringify(outputs, null, 2));
     console.log('Wrote strands-parsed-input.json');
 
+    // strands-finalize takes these as job outputs.
+    for (const name of ['issue_id', 'mode', 'branch_name', 'head_repo', 'head_sha']) {
+      core.setOutput(name, outputs[name] ?? '');
+    }
+
   } catch (error) {
     const errorMsg = `Failed: ${error.message}`;
     console.error(errorMsg);
