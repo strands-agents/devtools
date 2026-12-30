@@ -318,7 +318,7 @@ class SandboxStack(Stack):
                     sid="InvokeDecider",
                     actions=["sagemaker:InvokeEndpoint"],
                     resources=[
-                        f"arn:{self.partition}:sagemaker:{decider_region or self.region}:{self.account}"
+                        f"arn:aws:sagemaker:{decider_region or self.region}:{self.account}"
                         f":endpoint/{decider_endpoint.lower()}"
                     ],
                 )
