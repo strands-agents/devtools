@@ -371,6 +371,41 @@ def test_search_memory_reads_the_review_memory_by_store_name(plane):
     assert description.count("Read-only: filled from maintainers' PR reviews, never from your conversations.") == 2
 
 
+def test_search_memory_returns_review_rules_compact(plane):
+    import json
+
+    standards, preferences = (n.format(actorId="repo:strands-agents/harness-sdk") for n in long_term.REVIEW_NAMESPACES.values())
+    _seed(plane, standards, "[RULE] Map overflow errors to the shared exception.")
+    preference = {
+        "context": "Provider error handling",
+        "preference": "[PREFER] Keep overflow errors typed.",
+        "categories": ["errors"],
+        "metadata": {"trust_tier": "team", "sdk_language": ["python"], "source_prs": ["7287"], "enforcement": "advisory"},
+    }
+    _seed(plane, preferences, json.dumps(preference))
+    _seed(plane, standards, "[RULE] Overflow belongs elsewhere.")
+    manager = build_memory_manager(REVIEW_CFG, TEAM)
+    (search,) = manager.tools
+    results = asyncio.run(search._tool_func(query="overflow errors typed exception", stores=REVIEW_STORES))
+    assert results == [
+        {
+            "content": "[RULE] Map overflow errors to the shared exception.",
+            "store_name": "harness-sdk-review-standards",
+            "metadata": {"_score": 0.75},
+        },
+        {
+            "content": "[RULE] Overflow belongs elsewhere.",
+            "store_name": "harness-sdk-review-standards",
+            "metadata": {"_score": 0.25},
+        },
+        {
+            "content": "[PREFER] Keep overflow errors typed. Applies when: Provider error handling (python; tier team; from #7287)",
+            "store_name": "harness-sdk-review-preferences",
+            "metadata": {"_score": 0.75},
+        },
+    ]
+
+
 def test_recall_never_searches_the_review_memory(plane, text_model):
     from strands import Agent
 
@@ -388,5 +423,6 @@ def test_the_code_review_skill_says_how_to_query_and_read_the_rules():
     skill = " ".join((Path(loader.__file__).parent / "code-review" / "SKILL.md").read_text().split())
     assert '`stores=["harness-sdk-review-standards", "harness-sdk-review-preferences"]`' in skill
     assert "A best score under 0.43 means nothing related came back" in skill
+    assert 'A preference ends with "Applies when:"' in skill
     assert "a rule never blocks or raises a finding on its own" in skill
     assert "only when it names the same code" in skill
