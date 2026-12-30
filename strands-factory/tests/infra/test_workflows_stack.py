@@ -87,7 +87,7 @@ def test_exec_role_holds_only_scoped_workflow_grants(template: Template) -> None
     assert mine["PeopleDirectoryRead"]["Action"] == "dynamodb:Scan"
     assert mine["WorkflowMetrics"]["Condition"] == {"StringEquals": {"cloudwatch:namespace": "Example-agent-prod/Workflows"}}
     assert mine["AuthoringFeedbackCursor"]["Action"] == "dynamodb:GetItem"  # Strandly writes the table
-    assert mine["SkillRefineEntriesRead"]["Action"] == "dynamodb:Query"
+    assert mine["SkillRefineEntries"]["Action"] == ["dynamodb:Query", "dynamodb:UpdateItem"]
     assert mine["AuthoringFeedbackAgentRuns"]["Action"] == "bedrock-agentcore:InvokeAgentRuntime"
     assert mine["AuthoringFeedbackAgentRuns"]["Resource"] == [AGENT, f"{AGENT}/*"]
     assert "bedrock:InvokeModel" not in json.dumps([st["Action"] for st in sts.values()])

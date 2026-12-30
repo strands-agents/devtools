@@ -20,10 +20,11 @@ The bar for an edit is high. Every edit changes how you write all future code, a
 to review it, so a run that opens no PR is a good run when nothing clears the bar.
 
 1. **Read.** `skill_refine(action="entries", repo=...)` with the repo config named in the task. It
-   lists the eligible entries (enough evidence, PRs and people to be a pattern), each with its
-   newest evidence links and the last decision on it. Work through the ones that need a decision,
-   most evidence first. The tool lets a run propose at most 2; the rest wait for a later run.
-   Entries you decide need no edit don't count toward that.
+   lists every eligible entry (enough evidence, PRs and people to be a pattern) that needs a
+   decision, then decided ones for context, each with its newest evidence links and the last
+   decision on it. Work through the ones that need a decision, most evidence first. The tool lets a
+   run propose at most 2 entries, so choose the 2 before you edit anything, even if one edit would
+   fix more; the rest wait for a later run. Entries you decide need no edit don't count toward that.
 2. **Read the evidence.** For each entry, open 2-3 of its evidence links with `use_github`: the
    comment, review or commit, and its PR's title, branch and description. Work out which skill
    wrote the PR (a `port/…` branch is `port`; the description's shape tells the rest) and at which
@@ -45,8 +46,8 @@ to review it, so a run that opens no PR is a good run when nothing clears the ba
    corrections you opened, on different PRs, trace to that same step. A plausible cause you can't
    show that way is `needs-person`, with what you found.
 
-   An entry decided before that is back has kept happening well after that decision. If its PR
-   merged, that edit didn't hold: don't strengthen the same wording, treat it as already said. If
+   An entry decided before that is back has kept happening well after that decision took effect
+   (`entries` says whether its PR merged or closed, and when). If its PR merged, that edit didn't hold: don't strengthen the same wording, treat it as already said. If
    it closed unmerged, read the maintainer's reason first; propose again only if the new evidence
    answers it.
 4. **Edit.**
@@ -58,9 +59,10 @@ to review it, so a run that opens no PR is a good run when nothing clears the ba
    - One commit per entry, a one-line conventional-commit message naming the entry id.
    - Run the skill checks the repository's docs list (the frontmatter tests in
      `tests/harness/skills/`) before you push.
-5. **PR.** Raise one PR on `strands-agents/devtools` from the branch `skill-refine`, started from
-   `main` (the workflow starts no skill-refine run while an earlier one is open, so a branch left over is from a
-   PR that merged or closed). No edit cleared the bar: open no PR. The description has a section
+5. **PR.** Raise one PR on `strands-agents/devtools` from a new branch `skill-refine/<today, YYYY-MM-DD>`
+   started from `main`. The workflow starts no skill-refine run while an earlier one is open, so
+   any other `skill-refine/…` branch is from a PR that merged or closed: leave it alone. No edit
+   cleared the bar: open no PR. The description has a section
    per entry: the pattern, 2-3 evidence links, the cause (the file and the
    quoted text), the edit and its case. Say that these edits change how you write code and that a
    maintainer decides.

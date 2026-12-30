@@ -13,7 +13,7 @@ list records of) the PR review memory, read the config secret's GitHub token, sc
 directory for senior reviewers. authoring-feedback: start and poll one run on the agent runtime,
 and read the findings table's cursor to check the run moved it (Strandly reads GitHub and writes the
 table with its own grants; the table is defined here), and, for its skill-refine step, query the
-table's entries to check that step's run recorded a decision. Alarms have no actions (no paging or ticketing).
+table's entries to check that step's run recorded a decision and stamp a decision when its PR closes. Alarms have no actions (no paging or ticketing).
 
 A workflow defined outside ``strandly_workflows`` runs here too: :meth:`WorkflowsStack.add_workflow`
 gives it a schedule, a failure alarm, grants on the shared role and runtime environment, and names
@@ -413,14 +413,16 @@ class WorkflowsStack(Stack):
         )
 
     def _grant_authoring_feedback(self, role: iam.Role, findings: dynamodb.Table, agent_runtime_arn: str) -> None:
-        """The table's cursor and entries (read only), and runs on the agent runtime
-        (InvokeAgentRuntime starts, polls and cancels them)."""
+        """The table's cursor and entries (read, and the skill-refine step's PR stamp), and runs on the
+        agent runtime (InvokeAgentRuntime starts, polls and cancels them)."""
         role.add_to_policy(
             iam.PolicyStatement(sid="AuthoringFeedbackCursor", actions=["dynamodb:GetItem"], resources=[findings.table_arn])
         )
-        # The skill-refine step reads the entries before and after its run (Strandly marks them with its own grants).
+        # The skill-refine step reads the entries before and after its run, and stamps a decision with
+        # when its PR closed (``mark``: an UpdateItem of ``proposal`` only). Strandly marks with its own grants.
         role.add_to_policy(
-            iam.PolicyStatement(sid="SkillRefineEntriesRead", actions=["dynamodb:Query"], resources=[findings.table_arn])
+            iam.PolicyStatement(sid="SkillRefineEntries", actions=["dynamodb:Query", "dynamodb:UpdateItem"],
+                                resources=[findings.table_arn])
         )
         role.add_to_policy(
             iam.PolicyStatement(

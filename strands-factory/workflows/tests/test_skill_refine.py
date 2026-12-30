@@ -47,7 +47,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, table: FindingsTable, refine_result: t
             table.move_cursor("harness-sdk", None, FIRE)
             return "completed", "0 attached"
         if decide:
-            (first, *_) = sr.rules.top(table.load("harness-sdk"))
+            (first, *_) = sr.rules.pending(table.load("harness-sdk"))
             table.mark("harness-sdk", first.id, sr.rules.proposal(first, "proposed", "port step 5", PR))
         return refine_result
 
@@ -134,13 +134,45 @@ def _github(monkeypatch: pytest.MonkeyPatch, pages: list[list[dict[str, Any]]], 
     return urls
 
 
-def test_open_refine_pr_finds_the_branch_from_any_fork_across_pages(monkeypatch: pytest.MonkeyPatch) -> None:
-    other = {"head": {"ref": "feat/x"}, "html_url": "https://github.com/strands-agents/devtools/pull/1"}
-    mine = {"head": {"ref": "skill-refine"}, "html_url": PR}
+AGENT = {"login": "strandly-the-agent"}
+
+
+def test_open_refine_pr_finds_the_agents_refine_branch_across_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    other = {"head": {"ref": "feat/x"}, "user": AGENT, "html_url": "https://github.com/strands-agents/devtools/pull/1"}
+    mine = {"head": {"ref": "skill-refine/2026-12-30"}, "user": AGENT, "html_url": PR}
     urls = _github(monkeypatch, [[other] * 100, [mine]])
     assert sr.open_refine_pr() == PR and urls[1].endswith("page=2")
     _github(monkeypatch, [[other]])
     assert sr.open_refine_pr() is None
+
+
+def test_someone_elses_skill_refine_branch_does_not_hold_the_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    theirs = {"head": {"ref": "skill-refine"}, "user": {"login": "someone"}, "html_url": PR}
+    _github(monkeypatch, [[theirs]])
+    assert sr.open_refine_pr() is None
+
+
+def test_stamp_closed_records_when_a_proposed_pr_merged_and_reads_each_pr_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = _table(2)
+    first, second = table.load("harness-sdk")
+    table.mark("harness-sdk", first.id, sr.rules.proposal(first, "proposed", "n", PR))
+    table.mark("harness-sdk", second.id, sr.rules.proposal(second, "needs-person", "n", None))
+    ctx = SimpleNamespace()
+    monkeypatch.setattr(af, "findings_table", lambda c: table)
+    urls = _github(monkeypatch, [{"state": "closed", "merged_at": "2027-01-20T00:00:00Z", "closed_at": "2027-01-20T00:00:00Z"}])
+    assert sr.stamp_closed(ctx, "harness-sdk") == 1 and urls == ["https://api.github.com/repos/strands-agents/devtools/pulls/180"]
+    stamped = next(e for e in table.load("harness-sdk") if e.id == first.id).proposal
+    assert stamped and stamped["closed_at"] == "2027-01-20T00:00:00Z" and stamped["merged"] is True
+    assert sr.stamp_closed(ctx, "harness-sdk") == 0  # already stamped: no second read
+
+
+def test_stamp_closed_leaves_an_open_pr(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = _table(1)
+    (first,) = table.load("harness-sdk")
+    table.mark("harness-sdk", first.id, sr.rules.proposal(first, "proposed", "n", PR))
+    monkeypatch.setattr(af, "findings_table", lambda c: table)
+    _github(monkeypatch, [{"state": "open", "merged_at": None, "closed_at": None}])
+    assert sr.stamp_closed(SimpleNamespace(), "harness-sdk") == 0
 
 
 def test_open_refine_pr_needs_a_token(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -58,7 +58,7 @@ def _ids(store: af.FindingsTable) -> dict[str, str]:
 def test_entries_lists_the_most_evidence_first_with_links_and_what_needs_a_decision(store: af.FindingsTable) -> None:
     out = _call(make_skill_refine_tool(lambda: store), action="entries")
     text = _text(out)
-    assert out["status"] == "success" and "3 need a decision" in text and "may still propose 2" in text
+    assert out["status"] == "success" and "3 eligible entries need a decision" in text and "may still propose 2" in text
     assert text.index("stale PR body") < text.index("records divergences")
     assert "evidence: https://x/1" in text and "no decision yet" in text
     assert "one-off" not in text  # below the bar
@@ -71,7 +71,7 @@ def test_mark_records_a_decision_that_entries_then_shows(store: af.FindingsTable
     (marked,) = [e for e in store.load("harness-sdk") if e.id == eid]
     assert marked.proposal and marked.proposal["pr"] == PR and marked.proposal["evidence_at_mark"] == 6
     text = _text(_call(tool, action="entries"))
-    assert "2 need a decision" in text and "may still propose 1" in text
+    assert "2 eligible entries need a decision" in text and "may still propose 1" in text
 
 
 def test_a_run_proposes_at_most_two(store: af.FindingsTable) -> None:
@@ -152,3 +152,46 @@ def test_built_only_for_the_workflows_runs_with_the_table_configured() -> None:
     assert SKILL_REFINE_TOOL_NAME not in _names(table, sr.TRIGGER_SOURCE, spawn_depth=1)
     # Each workflow's runs get only their own tool.
     assert "authoring_feedback" not in _names(table, sr.TRIGGER_SOURCE)
+
+
+def test_parallel_marks_cannot_pass_the_cap(store: af.FindingsTable, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review finding: marks from one message run in parallel threads and all passed the check."""
+    import threading
+    import time
+
+    real = store.mark
+
+    def slow(*a: Any) -> bool:
+        time.sleep(0.02)
+        return real(*a)
+
+    monkeypatch.setattr(store, "mark", slow)
+    tool, ids = make_skill_refine_tool(lambda: store), list(_ids(store).values())
+    results: list[dict[str, Any]] = []
+    threads = [threading.Thread(target=lambda eid=eid: results.append(
+        _call(tool, action="mark", entry=eid, outcome="proposed", note="n", pr=PR))) for eid in ids[:3]]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(r["status"] for r in results) == ["error", "success", "success"]
+    assert sum(1 for e in store.load("harness-sdk") if e.proposal and e.proposal["outcome"] == "proposed") == 2
+
+
+def test_a_settled_decision_is_not_overwritten(store: af.FindingsTable) -> None:
+    eid = _ids(store)["stale PR body"]
+    _call(make_skill_refine_tool(lambda: store), action="mark", entry=eid, outcome="proposed", note="first", pr=PR)
+    later_run = make_skill_refine_tool(lambda: store)
+    out = _call(later_run, action="mark", entry=eid, outcome="needs-person", note="n")
+    assert out["status"] == "error" and "isn't due" in _text(out)
+    (kept,) = [e for e in store.load("harness-sdk") if e.id == eid]
+    assert kept.proposal and kept.proposal["note"] == "first"
+
+
+def test_re_marking_frees_a_proposal_slot(store: af.FindingsTable) -> None:
+    tool, ids = make_skill_refine_tool(lambda: store), _ids(store)
+    _call(tool, action="mark", entry=ids["stale PR body"], outcome="proposed", note="n", pr=PR)
+    _call(tool, action="mark", entry=ids["records divergences"], outcome="proposed", note="n", pr=PR)
+    assert _call(tool, action="mark", entry=ids["stale PR body"], outcome="needs-person", note="n")["status"] == "success"
+    out = _call(tool, action="mark", entry=ids["drops source behaviour"], outcome="proposed", note="n", pr=PR)
+    assert out["status"] == "success"

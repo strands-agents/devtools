@@ -82,7 +82,8 @@ class Entry:
     #: Each is ``{"url", "pr", "author", "kind", "at"}``.
     evidence: list[dict[str, Any]]
     #: What skill-refine decided about the entry (``strandly.ops.skill_refine``), or ``None``.
-    #: Only :meth:`FindingsTable.mark` writes it; ``apply`` leaves it as it is.
+    #: :meth:`FindingsTable.mark` writes it. ``apply`` leaves it as it is, except that a merge into an
+    #: entry without one carries over the merged entry's.
     proposal: dict[str, Any] | None = None
 
     @property
@@ -105,6 +106,8 @@ class Changes:
     #: Ids whose rows must be written, and ids whose rows must be deleted.
     dirty: set[str] = field(default_factory=set)
     removed: set[str] = field(default_factory=set)
+    #: Ids whose ``proposal`` a merge carried over, so their write sets it too.
+    carried: set[str] = field(default_factory=set)
 
     def summary(self) -> str:
         parts = [f"{self.attached} attached", f"{len(self.created)} new", f"{len(self.merged)} merged",
@@ -203,6 +206,9 @@ def apply_ops(table: list[Entry], batch: list[Interaction], ops: list[dict[str, 
             src, dst = entries.pop(op["from"]), entries[op["into"]]
             table.remove(src)
             dst.evidence += src.evidence
+            if src.proposal and not dst.proposal:  # the pattern keeps its decision whichever way it merges
+                dst.proposal = src.proposal
+                changes.carried.add(dst.id)
             if op.get("pattern"):
                 dst.pattern = op["pattern"]
             changes.merged.append(f"{src.pattern} -> {dst.pattern}")
@@ -292,14 +298,8 @@ class FindingsTable:
         if cursor:
             evict(table, changes)
         # An update, not a put, so attributes another flow keeps on an entry survive.
-        items: list[dict[str, Any]] = [
-            {"Update": {"TableName": self.name, "Key": self._key(repo, e.id),
-                        "UpdateExpression": "SET pattern = :p, evidence = :e, evidence_count = :n, last_seen = :l",
-                        "ExpressionAttributeValues": {
-                            ":p": {"S": e.pattern}, ":e": {"S": json.dumps(e.evidence)},
-                            ":n": {"N": str(len(e.evidence))}, ":l": {"S": e.last_seen}}}}
-            for e in table if e.id in changes.dirty
-        ]
+        items: list[dict[str, Any]] = [self._entry_update(repo, e, e.id in changes.carried)
+                                       for e in table if e.id in changes.dirty]
         # Entries created and evicted in this batch were never stored, so only stored ones are deleted.
         items += [{"Delete": {"TableName": self.name, "Key": self._key(repo, eid)}}
                   for eid in sorted(changes.removed & stored)]
@@ -312,6 +312,16 @@ class FindingsTable:
             self.client.transact_write_items(TransactItems=items)
         return changes, len(table)
 
+
+    def _entry_update(self, repo: str, e: Entry, with_proposal: bool) -> dict[str, Any]:
+        expression = "SET pattern = :p, evidence = :e, evidence_count = :n, last_seen = :l"
+        values: dict[str, Any] = {":p": {"S": e.pattern}, ":e": {"S": json.dumps(e.evidence)},
+                                  ":n": {"N": str(len(e.evidence))}, ":l": {"S": e.last_seen}}
+        if with_proposal and e.proposal:
+            expression += ", proposal = :d"
+            values[":d"] = {"S": json.dumps(e.proposal)}
+        return {"Update": {"TableName": self.name, "Key": self._key(repo, e.id), "UpdateExpression": expression,
+                           "ExpressionAttributeValues": values}}
 
     def mark(self, repo: str, entry_id: str, proposal: dict[str, Any]) -> bool:
         """Set an entry's ``proposal``; ``False`` when the entry is gone (merged or evicted since it
