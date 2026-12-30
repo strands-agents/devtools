@@ -46,8 +46,6 @@ class RuntimeIamStack(Stack):
         config_secret_arn: str | None = None,
         session_bucket: str | None = None,
         with_pr_review_memory: bool = False,
-        decider_endpoint: str | None = None,
-        decider_region: str | None = None,
         **kwargs: object,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -87,26 +85,6 @@ class RuntimeIamStack(Stack):
                     sid="PrReviewMemoryRead",
                     actions=["bedrock-agentcore:RetrieveMemoryRecords"],
                     resources=[pr_review_memory_arn(self.region, self.account, naming)],
-                )
-            )
-            # The `review_memory` tool: list and delete. Strandly builds it only for a run the
-            # memory-cleanup workflow started, which no ingress can claim to be.
-            statements.append(
-                iam.PolicyStatement(
-                    sid="PrReviewMemoryCleanup",
-                    actions=["bedrock-agentcore:ListMemoryRecords", "bedrock-agentcore:DeleteMemoryRecord"],
-                    resources=[pr_review_memory_arn(self.region, self.account, naming)],
-                )
-            )
-        if decider_endpoint:
-            # The `decide` tool: one SageMaker endpoint.
-            statements.append(
-                iam.PolicyStatement(
-                    sid="Decider",
-                    actions=["sagemaker:InvokeEndpoint"],
-                    resources=[
-                        f"arn:aws:sagemaker:{decider_region or self.region}:{self.account}:endpoint/{decider_endpoint.lower()}"
-                    ],
                 )
             )
         if sandbox_runtime_arn:

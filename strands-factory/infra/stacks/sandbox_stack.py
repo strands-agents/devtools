@@ -26,6 +26,7 @@ from .common import (
     SANDBOX_MAX_LIFETIME_SECONDS,
     SANDBOX_MOUNT_PATH,
     Naming,
+    pr_review_memory_arn,
 )
 from .provider_federation import (
     PROVIDER_AUDIENCES,
@@ -129,6 +130,7 @@ class SandboxStack(Stack):
         bedrock_test_grants: bool = True,
         sagemaker_test_grants: bool = False,
         assumable_role_arns: tuple[str, ...] = (),
+        with_pr_review_memory: bool = False,
         provider_federation: dict[str, dict[str, str]] | None = None,
         workspace_gib: int = WORKSPACE_GIB,
         **kwargs: object,
@@ -149,6 +151,8 @@ class SandboxStack(Stack):
                 GPU endpoints bill hourly.
             assumable_role_arns: Cross-account roles the sandbox may ``sts:AssumeRole`` into
                 (see :meth:`_add_assume_role_grants`). Empty by default; exact role ARNs are operator-selected.
+            with_pr_review_memory: Read and write the PR review memory's records (the
+                memory-cleanup skill edits them from the shell).
             provider_federation: Public Anthropic/OpenAI/Google federation identifiers. Disabled by
                 default (equivalent to an empty dict); Anthropic/OpenAI get only audience/TTL-scoped
                 STS identity-token issuance, Google gets no grant. Account enablement and provider
@@ -284,6 +288,25 @@ class SandboxStack(Stack):
             self._add_bedrock_test_grants(role, naming)
         if sagemaker_test_grants:
             self._add_sagemaker_test_grants(role, naming)
+        if with_pr_review_memory:
+            role.add_to_policy(
+                iam.PolicyStatement(
+                    sid="PrReviewMemoryRecords",
+                    actions=[
+                        f"bedrock-agentcore:{action}"
+                        for action in (
+                            "ListMemoryRecords",
+                            "GetMemoryRecord",
+                            "RetrieveMemoryRecords",
+                            "BatchCreateMemoryRecords",
+                            "BatchUpdateMemoryRecords",
+                            "BatchDeleteMemoryRecords",
+                            "DeleteMemoryRecord",
+                        )
+                    ],
+                    resources=[pr_review_memory_arn(self.region, self.account, naming)],
+                )
+            )
 
         self.role = role
         self.runtime = runtime

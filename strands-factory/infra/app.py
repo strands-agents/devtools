@@ -139,9 +139,6 @@ backend = BackendStack(
     ci_bedrock_role=ctx_bool("ci_bedrock_role", False),
     # The PR review memory pr-review-extractor fills (every repository, one namespace each).
     with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
-    # The Strands Decider endpoint pr-review-refresh scores with; the agent's `decide` tool asks it.
-    decider_endpoint=ctx("pr_review_decider_endpoint"),
-    decider_region=ctx("pr_review_decider_region"),
     # Languages of audio attachments Amazon Transcribe transcribes (comma-separated codes); unset
     # identifies the language.
     transcribe_languages=ctx_list("transcribe_languages"),
@@ -273,8 +270,6 @@ if exec_role_names:
         session_bucket=naming.session_bucket(data.account),
         # The PR review memory's retrieve, which the agent reads through `search_memory`.
         with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
-        decider_endpoint=ctx("pr_review_decider_endpoint"),
-        decider_region=ctx("pr_review_decider_region"),
         env=env,
     )
 
@@ -308,6 +303,8 @@ SandboxStack(
     ),
     # Exact cross-account role grants, selected explicitly by the deployment profile.
     assumable_role_arns=sandbox_assume_roles(),
+    # The memory-cleanup skill reads and edits the PR review memory's records from the shell.
+    with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
     # Explicit JSON context overrides the deployment env, including {} to disable. Public IDs only;
     # provider setup and AWS outbound federation enablement are one-time manual prerequisites.
     provider_federation=load_provider_federation(

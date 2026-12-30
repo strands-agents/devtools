@@ -108,8 +108,6 @@ class BackendStack(Stack):
         with_kb: bool = False,
         ci_bedrock_role: bool = False,
         with_pr_review_memory: bool = False,
-        decider_endpoint: str | None = None,
-        decider_region: str | None = None,
         transcribe_languages: list[str] | None = None,
         **kwargs: object,
     ) -> None:
@@ -182,11 +180,6 @@ class BackendStack(Stack):
         if with_pr_review_memory:
             # The agent's `search_memory` reads it (RuntimeIam grants the retrieve).
             payload["STRANDLY_PR_REVIEW_MEMORY_ID"] = self._pr_review_memory(naming)
-
-        if decider_endpoint:
-            # The agent's `decide` tool (RuntimeIam grants the invoke).
-            payload["STRANDLY_DECIDER_ENDPOINT"] = decider_endpoint
-            payload["STRANDLY_DECIDER_REGION"] = decider_region or self.region
 
         if with_kb:
             # Retired: kept only so its data survives until the migration is verified. Its ids are

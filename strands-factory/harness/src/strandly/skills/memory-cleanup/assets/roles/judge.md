@@ -15,9 +15,8 @@ there. Then decide from the records' text and metadata:
   names the situation the other covers and says what to do instead). Both can stay.
 - `compatible`: both can be followed at once, or they apply to different situations.
 
-For a `conflict`, clone the repository and check out the commit
-(`git clone --filter=blob:none https://github.com/<repo> repo && git -C repo checkout <sha>`), then
-find with `rg` and `read` which record the code follows. Name it only if you can quote the lines
+For a `conflict`, find in the clone you are given, with `rg` and `read`, which record the code
+follows. Name it only if you can quote the lines
 that show it.
 
 Answer with the case, one of the three words, and for a conflict the id the code follows with the

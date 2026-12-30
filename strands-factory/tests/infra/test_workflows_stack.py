@@ -176,7 +176,7 @@ def test_add_workflow_gives_a_workflow_from_outside_the_same_schedule_alarm_gran
     _outside(stack)
     t = Template.from_stack(stack)
     schedules = {s["Properties"]["Name"]: s["Properties"] for s in t.find_resources("AWS::Scheduler::Schedule").values()}
-    assert set(schedules) == {"pr-review-refresh-harness-sdk", "outside-sync-default"}
+    assert set(schedules) == {"pr-review-refresh-harness-sdk", "memory-cleanup-harness-sdk", "outside-sync-default"}
     added, shipped = schedules["outside-sync-default"], schedules["pr-review-refresh-harness-sdk"]
     assert added["ScheduleExpression"] == "cron(0 9 ? * MON *)" and added["State"] == "ENABLED"
     for key in ("GroupName", "ScheduleExpressionTimezone", "FlexibleTimeWindow"):

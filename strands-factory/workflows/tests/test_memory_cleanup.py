@@ -45,6 +45,9 @@ def runtime(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(mc, "POLL_SECONDS", 0)
     monkeypatch.setenv(mc.STRANDLY_RUNTIME_ENV, "arn:strandly")
     monkeypatch.setenv("AWS_REGION", "us-west-2")
+    monkeypatch.setenv("STRANDLY_PR_REVIEW_MEMORY_ID", "mem-1")
+    monkeypatch.setenv("STRANDLY_PR_REVIEW_DECIDER_ENDPOINT", "decider")
+    monkeypatch.setenv("STRANDLY_PR_REVIEW_DECIDER_REGION", "us-east-1")
     return install
 
 
@@ -62,14 +65,15 @@ def test_a_run_starts_strandly_as_the_workflow_and_records_its_report(runtime: A
     assert record.summary["report"] == "Deleted 3 records."
     (_, session, prompt, kw), *polls = fake.calls
     assert kw == {"trigger_source": "workflow:memory-cleanup"}
-    assert prompt == ("Use the memory-cleanup skill on strands-agents/harness-sdk's PR review memory. "
-                      "Review every module.")
+    assert prompt == ("Use the memory-cleanup skill on strands-agents/harness-sdk's PR review memory: "
+                      "memory mem-1 in us-west-2, Decider endpoint decider in us-east-1. Review every module.")
     assert [c[:3] for c in polls] == [("poll", session, "t1")] * 2
 
 
 def test_later_runs_review_only_what_changed() -> None:
     p = mc.Params(repo_config="harness-sdk")
-    assert mc.prompt(p, datetime(2026, 12, 23, 8, tzinfo=UTC)).endswith(
+    env = {"memory": "m", "region": "r", "decider": "d", "decider_region": "dr"}
+    assert mc.prompt(p, datetime(2026, 12, 23, 8, tzinfo=UTC), env).endswith(
         "Review the modules with a record updated since 2026-12-23."
     )
 

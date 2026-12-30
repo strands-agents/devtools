@@ -32,7 +32,7 @@ from strandly.core.constants import (
     UNSCOPED_BUILTIN_TOOLS,
     WEB_FETCH_MODEL,
 )
-from strandly.core.context import RuntimeContext
+from strandly.core.context import TRIGGER_SOURCE_KEY, RuntimeContext
 from strandly.core.prompt.compose import compose
 from strandly.core.retries import TransientModelRetry
 from strandly.mcp_clients import warn_tool_less_clients
@@ -51,7 +51,6 @@ from strandly.plugins.memory_recall import MemoryRecall
 from strandly.plugins.tool_metrics import ToolMetrics
 from strandly.sandbox.notices import SandboxNotices
 from strandly.sandbox.select import build_sandbox
-from strandly.tools.review_memory import is_cleanup_run
 from strandly.tools.subagent import PARENT_SESSION_TRACE_ATTRIBUTE, load_roles
 from strandly.tools.toolset import build_tools
 
@@ -188,7 +187,7 @@ def assemble_agent(
         session_manager = build_session_manager(config, ctx, session_storage)
         recorder = build_transcript_recorder(config, ctx, cast(str, session_id), session_storage)
         # A memory-cleanup run reads the whole review memory: team memory must not learn from it.
-        if recorder is not None and not is_cleanup_run(ctx):
+        if recorder is not None and (ctx.event or {}).get(TRIGGER_SOURCE_KEY) != "workflow:memory-cleanup":
             plugins.append(recorder)
     memory_manager = build_memory_manager(config, ctx)
     if memory_manager is not None:

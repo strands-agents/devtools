@@ -169,25 +169,6 @@ def build_tools(
 
             tools.append(make_session_title_tool(ctx, ledger_table_factory(config)))
 
-    # A calibrated yes/no second opinion, wherever the endpoint is configured.
-    if config.decider_endpoint and allowed("decide"):
-        from strands.decisions import SageMakerDecisionModel
-
-        from strandly.tools.decide import make_decide_tool
-
-        tools.append(
-            make_decide_tool(SageMakerDecisionModel(config.decider_endpoint, region_name=config.decider_region))
-        )
-
-    # The PR review memory's list and delete: only in a run the memory-cleanup workflow started.
-    from strandly.tools.review_memory import is_cleanup_run, make_review_memory_tool
-
-    if config.pr_review_memory_id and is_cleanup_run(ctx) and allowed("review_memory"):
-        from strandly.core.config import _session
-
-        client = _session(config.get("AWS_PROFILE"), config.aws_region).client("bedrock-agentcore")
-        tools.append(make_review_memory_tool(config.pr_review_memory_id, client))
-
     # Sessions: any agent wherever the run ledger exists; a subagent's reads only (no invoker).
     if config.run_ledger_enabled and allowed("sessions"):
         from strandly.tools.sessions import build_sessions_tool
