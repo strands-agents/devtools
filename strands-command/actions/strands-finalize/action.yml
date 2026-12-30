@@ -1,10 +1,35 @@
 name: 'Strands Finalize'
 description: 'Execute write GitHub operations and cleanup after workflow completion'
 
+# Pass these from the input parser's job outputs. The agent job can replace the strands-parsed-input
+# artifact, so it is only read when they are missing.
+inputs:
+  issue_id:
+    description: 'Issue or PR number, from the input parser'
+    required: false
+    default: ''
+  mode:
+    description: 'Agent mode, from the input parser'
+    required: false
+    default: ''
+  branch_name:
+    description: 'Branch the run works on, from the input parser'
+    required: false
+    default: ''
+  head_repo:
+    description: 'PR head repository for a fork PR, from the input parser'
+    required: false
+    default: ''
+  head_sha:
+    description: 'PR head SHA, from the input parser'
+    required: false
+    default: ''
+
 runs:
   using: 'composite'
   steps:
     - name: Download parsed input artifact
+      if: inputs.mode == ''
       uses: actions/download-artifact@v4
       with:
         name: strands-parsed-input
@@ -12,12 +37,27 @@ runs:
     - name: Read parsed input
       id: read-input
       shell: bash
+      env:
+        INPUT_ISSUE_ID: ${{ inputs.issue_id }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_BRANCH_NAME: ${{ inputs.branch_name }}
+        INPUT_HEAD_REPO: ${{ inputs.head_repo }}
+        INPUT_HEAD_SHA: ${{ inputs.head_sha }}
       run: |
-        REF="$(jq -r .branch_name strands-parsed-input.json)"
-        HEAD_SHA="$(jq -r '.head_sha // ""' strands-parsed-input.json)"
-        ISSUE_ID="$(jq -r .issue_id strands-parsed-input.json)"
-        HEAD_REPO="$(jq -r '.head_repo // ""' strands-parsed-input.json)"
-        MODE="$(jq -r '.mode // ""' strands-parsed-input.json)"
+        if [ -n "$INPUT_MODE" ]; then
+          REF="$INPUT_BRANCH_NAME"
+          HEAD_SHA="$INPUT_HEAD_SHA"
+          ISSUE_ID="$INPUT_ISSUE_ID"
+          HEAD_REPO="$INPUT_HEAD_REPO"
+          MODE="$INPUT_MODE"
+        else
+          echo "::warning::strands-finalize is reading the run from the strands-parsed-input artifact, which the agent job can replace. Pass the input parser's outputs as inputs (see the devtools strands-command README)."
+          REF="$(jq -r .branch_name strands-parsed-input.json)"
+          HEAD_SHA="$(jq -r '.head_sha // ""' strands-parsed-input.json)"
+          ISSUE_ID="$(jq -r .issue_id strands-parsed-input.json)"
+          HEAD_REPO="$(jq -r '.head_repo // ""' strands-parsed-input.json)"
+          MODE="$(jq -r '.mode // ""' strands-parsed-input.json)"
+        fi
 
         # Validate ref format
         if ! [[ "$REF" =~ ^[a-zA-Z0-9/_.@-]+$ ]]; then

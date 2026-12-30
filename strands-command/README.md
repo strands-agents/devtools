@@ -121,6 +121,13 @@ jobs:
   setup-and-process:
     needs: [authorization-check]
     environment: ${{ needs.authorization-check.outputs.approval-env }}
+    # Finalize acts on these. Job outputs can't be changed by the agent job; the artifact can.
+    outputs:
+      issue_id: ${{ steps.parse.outputs.issue_id }}
+      mode: ${{ steps.parse.outputs.mode }}
+      branch_name: ${{ steps.parse.outputs.branch_name }}
+      head_repo: ${{ steps.parse.outputs.head_repo }}
+      head_sha: ${{ steps.parse.outputs.head_sha }}
     permissions:
       # Needed to create a branch for the Implementer Agent
       contents: write
@@ -178,6 +185,12 @@ jobs:
     steps:
       - name: Execute write operations
         uses: strands-agents/devtools/strands-command/actions/strands-finalize@main
+        with:
+          issue_id: ${{ needs.setup-and-process.outputs.issue_id }}
+          mode: ${{ needs.setup-and-process.outputs.mode }}
+          branch_name: ${{ needs.setup-and-process.outputs.branch_name }}
+          head_repo: ${{ needs.setup-and-process.outputs.head_repo }}
+          head_sha: ${{ needs.setup-and-process.outputs.head_sha }}
 ```
 
 </details>
@@ -311,6 +324,7 @@ Parses `/strands` command input and prepares execution parameters for the agent 
   - `instructions`: Extra instructions from `system_prompt_suffix`, appended to the agent's system prompt
   - `prompt`: Task description for the agent
   - `issue_id`: Associated issue number
+- Step outputs `issue_id`, `mode`, `branch_name`, `head_repo` and `head_sha`, to publish as job outputs for `strands-finalize`
 
 **Features:**
 - Adds `strands-running` label to the issue/PR
@@ -375,7 +389,7 @@ The run log shows the model and effort that the agent uses, for example `🤖 Us
 Executes write operations and cleanup after agent execution completes.
 
 **Inputs:**
-- None (reads from artifacts)
+- `issue_id`, `mode`, `branch_name`, `head_repo`, `head_sha`: the input parser's outputs, passed through the parser job's outputs. The agent job can replace the `strands-parsed-input` artifact, so finalize reads it only when these are missing, with a warning
 
 **Features:**
 - Downloads and processes parsed input artifact
