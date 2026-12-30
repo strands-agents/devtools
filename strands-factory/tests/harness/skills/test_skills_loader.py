@@ -287,18 +287,13 @@ def _tool_results(agent: Any) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_activating_the_largest_skill_returns_its_full_text(tmp_path, monkeypatch):
-    import strandly.core.agent as agent_module
+async def test_activating_the_largest_skill_returns_its_full_text(tmp_path):
     from strandly.core.agent import build_agent
 
-    # Every skill is under the real threshold today; a lower one still shows the exemption.
-    monkeypatch.setattr(agent_module, "CONTEXT_TRUNCATE_THRESHOLD_TOKENS", 1_500)
+    # The pipeline's `skills` exemption itself is tested in tests/harness/core/test_context_pipeline.py.
     name, instructions = _largest_skill()
-    assert len(instructions) > 4 * 1_500  # over the threshold this test sets
-    big = "x" * len(instructions)
     model = ScriptedModel(
         tool_use_events("skills", "tu-skill", json.dumps({"skill_name": name})),
-        tool_use_events("shell", "tu-shell", json.dumps({"command": f"printf '{big}'"})),
         text_events("done"),
     )
     agent = await build_agent(
@@ -311,10 +306,8 @@ async def test_activating_the_largest_skill_returns_its_full_text(tmp_path, monk
     )
     await agent.invoke_async("go")
 
-    skill_result, shell_result = _tool_results(agent)
+    (skill_result,) = _tool_results(agent)
     assert json.dumps(instructions)[1:-1] in skill_result
-    # The exemption is specific to `skills`: an equally large shell result is cut to a preview.
-    assert big not in shell_result
 
 
 @pytest.mark.asyncio
