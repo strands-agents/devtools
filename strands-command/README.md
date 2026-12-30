@@ -391,7 +391,7 @@ Executes write operations and cleanup after agent execution completes.
 - Stages and commits any remaining changes
 - Force pushes to target branch if differences exist
 - Executes write operations using Python write_executor.py script
-- Passes issue_id context to write executor when available
+- Rejects any write operation the run's mode does not make, aimed at another issue, PR or repository, or (for a new PR) not from the run's branch into the default branch
 
 ## Agent Skills
 

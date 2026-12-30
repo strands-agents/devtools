@@ -7,9 +7,11 @@ after the strands-agent-runner to publish any write commands or commits.
 """
 
 import argparse
+import inspect
 import json
 import logging
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
 
@@ -38,16 +40,52 @@ logger = logging.getLogger("write_executor")
 
 _PLACEHOLDER_VALUES = {"placeholder", "todo", "tbd", "test", "tmp", "temp", "xxx", "fixme"}
 
+# The writes each mode's skill makes. The file is written by the job that runs the checked-out
+# code, so anything else in it is rejected.
+_MODE_FUNCTIONS = {
+    "reviewer": {"add_pr_comment", "reply_to_review_comment"},
+    "refiner": {"add_issue_comment", "update_issue"},
+    "bug-verifier": {"add_issue_comment", "add_issue_labels"},
+    "release-notes": {"add_issue_comment"},
+    "implementer": {
+        "add_issue_comment",
+        "add_pr_comment",
+        "reply_to_review_comment",
+        "create_pull_request",
+        "update_pull_request",
+    },
+}
+
+
+@dataclass(frozen=True)
+class Run:
+    """The trusted facts of the run whose operations are replayed."""
+
+    mode: str
+    issue_id: int
+    branch: str
+    default_branch: str
+    repo: str
+
 
 def _is_placeholder(value: str) -> bool:
     """Check if a string value is an obvious placeholder."""
     return value.strip().lower() in _PLACEHOLDER_VALUES
 
 
-def _validate_operation(func_name: str, kwargs: Dict[str, Any]) -> str | None:
-    """Reject operations with obviously placeholder or empty titles."""
-    if func_name in ("create_issue", "create_pull_request"):
-        title = kwargs.get("title", "")
+def _validate_operation(func_name: str, arguments: Dict[str, Any], run: Run) -> str | None:
+    """Reject an operation the run's mode does not make, or one aimed anywhere but the run's issue or PR."""
+    if func_name not in _MODE_FUNCTIONS.get(run.mode, set()):
+        return f"Rejected {func_name}: not allowed in mode '{run.mode}'"
+    for param in ("issue_number", "pr_number"):
+        if param in arguments and arguments[param] != run.issue_id:
+            return f"Rejected {func_name}: {param} {arguments[param]!r} is not #{run.issue_id}"
+    if arguments.get("repo") not in (None, run.repo):
+        return f"Rejected {func_name}: repo {arguments['repo']!r} is not {run.repo}"
+    if func_name == "create_pull_request":
+        if (arguments.get("head"), arguments.get("base")) != (run.branch, run.default_branch):
+            return f"Rejected {func_name}: must be {run.branch} into {run.default_branch}"
+        title = arguments.get("title", "")
         if not title.strip() or _is_placeholder(title):
             return f"Rejected {func_name}: title is placeholder or empty ('{title}')"
     return None
@@ -67,12 +105,12 @@ def get_function_mapping() -> Dict[str, Any]:
     }
 
 
-def process_jsonl_file(file_path: Path, default_issue_id: int | None = None):
+def process_jsonl_file(file_path: Path, run: Run):
     """Process JSONL file and execute operations.
     
     Args:
         file_path: Path to the JSONL artifact file
-        default_issue_id: Default issue ID to use for fallback operations
+        run: The run the operations belong to; each one is checked against it
         
     Returns:
         Tuple of (total_operations, successful_operations, failed_operations)
@@ -108,19 +146,26 @@ def process_jsonl_file(file_path: Path, default_issue_id: int | None = None):
                 
                 func = function_map[func_name]
 
+                # Name every argument so positional ones are validated too
+                try:
+                    arguments = inspect.signature(func).bind(*args, **kwargs).arguments
+                except TypeError as e:
+                    logger.warning(f"Line {line_num}: Rejected {func_name}: {e}")
+                    continue
+
                 # Validate operation before executing
-                rejection = _validate_operation(func_name, kwargs)
+                rejection = _validate_operation(func_name, arguments, run)
                 if rejection:
                     logger.warning(f"Line {line_num}: {rejection}")
                     continue
 
-                # Set default issue ID for create_pull_request if not already set
-                if func_name == "create_pull_request" and default_issue_id and not kwargs.get("fallback_issue_id"):
-                    kwargs["fallback_issue_id"] = default_issue_id
+                # A failed create_pull_request falls back to commenting on the run's issue
+                if func_name == "create_pull_request":
+                    arguments["fallback_issue_id"] = run.issue_id
 
                 # Execute function
-                logger.info(f"Executing {func_name} with args={args}, kwargs={kwargs}")
-                result = func(*args, **kwargs)
+                logger.info(f"Executing {func_name} with arguments={arguments}")
+                result = func(**arguments)
                 
                 logger.info(f"Line {line_num}: Operation {func_name} completed successfully")
                 logger.info(f"Function output: {str(result)}")
@@ -144,15 +189,26 @@ def main():
     parser.add_argument(
         "--issue-id",
         type=int,
-        help="Default issue ID to use for fallback operations"
+        required=True,
+        help="Issue or PR the run was started on; every operation must target it"
     )
+    parser.add_argument("--mode", required=True, help="Agent mode of the run (reviewer, implementer, etc.)")
+    parser.add_argument("--branch", required=True, help="Branch the run worked on")
+    parser.add_argument("--default-branch", required=True, help="Repository default branch")
     
     args = parser.parse_args()
     artifact_path = Path(args.artifact_file)
+    run = Run(
+        mode=args.mode,
+        issue_id=args.issue_id,
+        branch=args.branch,
+        default_branch=args.default_branch,
+        repo=os.environ["GITHUB_REPOSITORY"],
+    )
     
     logger.info(f"Write executor started with artifact file: {artifact_path}")
-    if args.issue_id:
-        logger.info(f"Default issue ID set to: {args.issue_id}")
+    logger.info(f"Default issue ID set to: {args.issue_id}")
+    logger.info(f"Mode: {run.mode}")
     
     # Check if file exists
     if not artifact_path.exists():
@@ -173,7 +229,7 @@ def main():
     logger.info(f"Processing deferred operations from: {artifact_path}")
     
     # Process the JSONL file
-    process_jsonl_file(artifact_path, args.issue_id)
+    process_jsonl_file(artifact_path, run)
 
 if __name__ == "__main__":
     main()
