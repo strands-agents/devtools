@@ -26,12 +26,12 @@ def _stored(store: af.FindingsTable, eid: str, evidence: int, **extra: dict) -> 
 def test_load_lists_the_entries_most_evidence_first_without_the_cursor() -> None:
     store = _store()
     _stored(store, "small", 1)
-    _stored(store, "big", 4, proposal={"S": json.dumps({"outcome": "needs-person", "at": "2026-12-02T00:00:00+00:00"})})
+    _stored(store, "big", 4, proposal={"S": json.dumps({"outcome": "needs-person", "note": "n", "at": "2026-12-02T00:00:00+00:00"})})
     store.client.put_item(TableName="findings", Item={"repo": {"S": REPO}, "id": {"S": af.CURSOR_ID},
                                                       "until": {"S": "2026-12-01T00:00:00+00:00"}})
     big, small = store.load(REPO)
     assert (big.id, small.id) == ("big", "small")
-    assert big.proposal == {"outcome": "needs-person", "at": "2026-12-02T00:00:00+00:00"} and small.proposal is None
+    assert big.proposal == {"outcome": "needs-person", "note": "n", "at": "2026-12-02T00:00:00+00:00"} and small.proposal is None
     assert big.summary() == "4 evidence, 4 PRs, 1 people, last seen 2026-12-01"
 
 
@@ -89,6 +89,8 @@ def test_a_row_in_the_wrong_shape_is_skipped_not_fatal(caplog: object) -> None:
         "map-proposal": {"proposal": {"M": {}}},
         "bad-at": {"proposal": {"S": json.dumps({"outcome": "proposed", "at": "2026-12-30 19:40 UTC"})}},
         "no-at": {"proposal": {"S": json.dumps({"outcome": "proposed"})}},
+        "no-note": {"proposal": {"S": json.dumps({"outcome": "proposed", "at": "2026-12-30T00:00:00Z"})}},
+        "no-kind": {"evidence": {"S": json.dumps([{"url": "u", "pr": 1, "author": "a", "at": "2026-12-01T00:00:00Z"}])}},
     }
     for eid, attrs in bad.items():
         _stored(store, eid, 2)

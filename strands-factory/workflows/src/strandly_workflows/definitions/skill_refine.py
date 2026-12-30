@@ -94,8 +94,9 @@ def refine(ctx: WorkflowContext, repo: str) -> dict[str, Any]:
     if pr := open_refine_pr():
         return {"skipped": f"waiting on {pr}"}
     stamp_closed(ctx, repo)
-    entries = af.findings_table(ctx).load(repo)
-    pending = {e.id: (e.proposal or {}).get("at") for e in rules.pending(entries)}
+    table = af.findings_table(ctx)
+    entries, raw_before = table.load(repo), table.raw_proposals(repo)
+    pending = [e.id for e in rules.pending(entries)]
     if not pending:
         return {"skipped": "no entry needs a decision"}
     status, reply = af.run_strandly(ctx, f"skill-refine-{ctx.run_id}", task(ctx, repo, entries),
@@ -103,9 +104,16 @@ def refine(ctx: WorkflowContext, repo: str) -> dict[str, Any]:
     ctx.logger.info("Strandly's skill-refine run %s: %s", status, reply[-1000:])
     if status != "completed":
         raise RuntimeError(f"Strandly's skill-refine run ended {status}: {reply[-500:]}")
-    after = {e.id: e.proposal for e in af.findings_table(ctx).load(repo)}
-    decided = sum(1 for eid, at in pending.items()
-                  if rules.valid(after.get(eid)) and after[eid]["at"] != at)
+    raw_after = table.raw_proposals(repo)
+    loaded = {e.id: e.proposal for e in table.load(repo)}
+    # Every decision this run wrote must load and be well formed: a bad one would hide its entry
+    # (skipped by ``load``) or count as decided while broken.
+    changed = [eid for eid in pending if raw_after.get(eid) != raw_before.get(eid)]
+    bad = [eid for eid in changed if eid not in loaded or not rules.valid(loaded[eid])]
+    if bad:
+        raise RuntimeError(f"Strandly's skill-refine run wrote malformed decisions on {', '.join(bad)}: "
+                           f"{reply[-500:]}")
+    decided = len(changed)
     if not decided:
         raise RuntimeError(f"Strandly's skill-refine run completed without a well-formed decision on any of the "
                            f"{len(pending)} entries that needed one: {reply[-500:]}")

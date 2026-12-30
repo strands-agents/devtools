@@ -53,6 +53,11 @@ def team(ctx: WorkflowContext) -> list[str]:
     return people.team_github_logins(people.list_people(client, ctx.env(PEOPLE_TABLE_ENV)))
 
 
+def _z(when: datetime) -> str:
+    """ISO 8601 in ``Z`` form: a ``+`` would turn into a space in the PR search's query string."""
+    return when.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
 def task(ctx: WorkflowContext, repo: str, cursor: str | None, until: datetime, logins: list[str]) -> str:
     """``cursor`` is the cursor's ``until`` as stored, so Strandly's conditional write matches it."""
     start = datetime.fromisoformat(cursor.replace("Z", "+00:00")) if cursor else table_ops.INITIAL_START
@@ -61,7 +66,7 @@ def task(ctx: WorkflowContext, repo: str, cursor: str | None, until: datetime, l
         f"Use the authoring-feedback skill for repo config `{repo}`.",
         f"- table: `{ctx.env(table_ops.TABLE_ENV)}` in `{ctx.env('AWS_REGION')}`, partition key repo = `{repo}`",
         f"- GitHub repo: `{table_ops.REPOS[repo]}`, the agent's login: `{table_ops.AGENT_LOGIN}`",
-        f"- window: from `{start.astimezone(UTC).isoformat()}` to `{until.astimezone(UTC).isoformat()}`",
+        f"- window: from `{_z(start)}` to `{_z(until)}`",
         f"- the cursor's current `until`: {prev}",
         f"- the team's GitHub logins: {', '.join(logins)}",
     ])

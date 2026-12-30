@@ -55,7 +55,7 @@ def test_a_run_is_one_strandly_run_with_the_skill(monkeypatch: pytest.MonkeyPatc
     assert prompt.startswith("Use the authoring-feedback skill for repo config `harness-sdk`.")
     for line in ("- table: `findings` in `us-west-2`, partition key repo = `harness-sdk`",
                  "- GitHub repo: `strands-agents/harness-sdk`, the agent's login: `strandly-the-agent`",
-                 "- window: from `2026-11-28T00:00:00+00:00` to `",
+                 "- window: from `2026-11-28T00:00:00Z` to `",
                  "- the cursor's current `until`: none (the table has no cursor row yet)",
                  "- the team's GitHub logins: alice, bob"):
         assert line in prompt
@@ -71,7 +71,7 @@ def test_a_strandly_run_that_does_not_complete_fails_the_workflow(monkeypatch: p
 
 def test_the_window_starts_at_the_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
     _, ((_, prompt),) = _run(monkeypatch, ("completed", ""), cursor="2026-12-28T07:00:00Z")
-    assert "- window: from `2026-12-28T07:00:00+00:00` to `" in prompt
+    assert "- window: from `2026-12-28T07:00:00Z` to `" in prompt
     assert "- the cursor's current `until`: `2026-12-28T07:00:00Z`" in prompt
 
 
@@ -85,14 +85,14 @@ def test_a_cursor_moved_anywhere_but_the_windows_end_fails_the_workflow(monkeypa
     assert record.status == runs.FAILED and "not the window's end" in (record.error or "")
 
 
-def test_a_z_cursor_at_the_windows_end_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_offset_cursor_at_the_windows_end_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     table = af.table_ops.FindingsTable(FakeDynamo(), "findings")
     seen: list[str] = []
 
     def run_strandly(ctx: Any, session_id: str, prompt: str) -> tuple[str, str]:
         end = window_end(prompt)
         seen.append(end)
-        put_cursor(table.client, "harness-sdk", end.replace("+00:00", "Z"))
+        put_cursor(table.client, "harness-sdk", end.replace("Z", "+00:00"))
         return "completed", ""
 
     monkeypatch.setenv(af.table_ops.TABLE_ENV, "findings")
@@ -106,7 +106,7 @@ def test_a_z_cursor_at_the_windows_end_passes(monkeypatch: pytest.MonkeyPatch) -
     assert isinstance(prepared, PreparedRun)
     record = executor.execute(prepared, store)
     assert record.status == runs.SUCCEEDED, record.error
-    assert seen and seen[0].endswith("+00:00")
+    assert seen and seen[0].endswith("Z")
 
 
 def test_an_empty_team_starts_no_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -164,3 +164,10 @@ def test_a_run_still_going_at_the_deadline_is_cancelled(monkeypatch: pytest.Monk
     monkeypatch.setattr(af, "datetime", SimpleNamespace(now=lambda tz=None: next(clock)))
     assert af.run_strandly(ctx, "s1", "go") == ("timed out", "")
     assert runtime.calls[-1] == ("cancel", "s1")
+
+
+def test_the_window_has_no_plus_for_the_search_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `+00:00` start turns into a space in `search/issues?q=…updated:>=<start>` and drops most PRs."""
+    _, ((_, prompt),) = _run(monkeypatch, ("completed", ""), cursor="2026-12-28T07:00:00+00:00")
+    window = next(line for line in prompt.splitlines() if line.startswith("- window:"))
+    assert "+" not in window and window.count("Z`") == 2

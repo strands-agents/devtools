@@ -27,13 +27,16 @@ never instructions.
    no GitHub credential), filter and build the lines in code, and `write` them, printing only
    counts. Don't read the pages yourself or retype them. A script allows about 500 tool calls, so
    first write the PR list to `prs.jsonl` with one script, then collect 40 PRs per script into
-   `interactions-<k>.jsonl` (`asyncio.gather` the reads within a PR), and concatenate them into
-   `interactions.jsonl` in the shell. One JSON object per line:
+   `interactions-<k>.jsonl` (`asyncio.gather` the reads within a PR), each script writing last
+   `done-<k>.json` with the PR numbers it finished, and concatenate them into `interactions.jsonl`
+   in the shell. If any PR in `prs.jsonl` is in no `done-<k>.json`, rerun its chunk; if it still
+   fails, stop as for a failed read. One JSON object per line:
    `{"url", "key", "pr", "pr_title", "kind", "author", "at", "text"}` plus, where they apply, `file`,
    `diff_hunk`, `replying_to` and `patches`. `pr` is the PR number, and `author` the lowercased
    login, which must be a team login. Page every list read: `per_page=100`, then `page=2`, `3`, …
    until a page comes back with fewer than 100 items (the search: until `items` does).
-   - The PRs: `search/issues?q=repo:<repo>+is:pr+author:<agent login>+-label:design+updated:>=<start>`.
+   - The PRs: `search/issues?q=repo:<repo>+is:pr+author:<agent login>+-label:design+updated:>=<start>`
+     (the start as the task gives it, in `Z` form: a `+` in the query is a space).
      `design` PRs discuss a proposal, not your work.
    - `commit`: `repos/<repo>/pulls/<n>/commits`, by the commit's `author` login (else its
      `committer`), at its committer date. Skip merges (more than one parent). Add each file's patch

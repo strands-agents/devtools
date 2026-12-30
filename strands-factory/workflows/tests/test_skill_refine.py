@@ -40,7 +40,8 @@ def _decision(outcome: str = "proposed", pr: str | None = PR) -> dict[str, Any]:
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, table: FindingsTable, refine_result: tuple[str, str] = ("completed", "1 proposed"),
-         decide: bool | dict[str, Any] = True, open_pr: str | None = None, github_down: bool = False) -> tuple[runs.RunRecord, list[Any]]:
+         decide: bool | dict[str, Any] = True, open_pr: str | None = None, github_down: bool = False,
+         strandly: Any = None) -> tuple[runs.RunRecord, list[Any]]:
     """The whole workflow: the authoring-feedback run moves the cursor; the skill-refine run, if it
     starts, ends with ``refine_result``, having marked the first entry if ``decide``."""
     launches: list[Any] = []
@@ -58,7 +59,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, table: FindingsTable, refine_result: t
     monkeypatch.setenv(af.table_ops.TABLE_ENV, "findings")
     monkeypatch.setenv("AWS_REGION", "us-west-2")
     monkeypatch.setattr(af, "team", lambda ctx: ["alice", "bob"])
-    monkeypatch.setattr(af, "run_strandly", run_strandly)
+    monkeypatch.setattr(af, "run_strandly", strandly or run_strandly)
     monkeypatch.setattr(af, "findings_table", lambda ctx: table)
     def open_refine_pr() -> str | None:
         if github_down:
@@ -104,11 +105,31 @@ def test_a_refine_run_that_does_not_complete_fails_the_workflow_after_the_table(
     assert "The table was updated (the cursor is at 20" in (record.error or "")
 
 
-@pytest.mark.parametrize("decide", [False, {"outcome": "proposed", "note": "n", "pr": None, "at": "2026-12-29"}],
-                         ids=["nothing", "malformed"])
-def test_a_refine_run_without_a_well_formed_decision_fails_the_workflow(monkeypatch: pytest.MonkeyPatch, decide: Any) -> None:
-    record, _ = _run(monkeypatch, _table(1), refine_result=("completed", "done"), decide=decide)
+def test_a_refine_run_without_a_decision_fails_the_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    record, _ = _run(monkeypatch, _table(1), refine_result=("completed", "done"), decide=False)
     assert record.status == runs.FAILED and "without a well-formed decision on any of the 1 entries" in (record.error or "")
+
+
+@pytest.mark.parametrize("bad", [
+    {"outcome": "proposed", "note": "n", "pr": None, "at": "2026-12-29T00:00:00+00:00"},
+    {"outcome": "needs-person", "note": "n", "pr": None, "at": "2026-12-30"},
+    {"outcome": "proposed", "note": "n", "pr": PR + "/files", "at": "2026-12-29T00:00:00+00:00"},
+], ids=["proposed-without-pr", "date-only-at", "pr-files-url"])
+def test_one_malformed_decision_fails_the_workflow_even_beside_a_good_one(monkeypatch: pytest.MonkeyPatch,
+                                                                         bad: dict[str, Any]) -> None:
+    table = _table(2)
+
+    def decide_both(ctx: Any, session_id: str, prompt: str, trigger_source: str = af.table_ops.TRIGGER_SOURCE) -> tuple[str, str]:
+        if trigger_source == af.table_ops.TRIGGER_SOURCE:
+            put_cursor(table.client, "harness-sdk", window_end(prompt))
+            return "completed", ""
+        good, worse = sr.rules.pending(table.load("harness-sdk"))
+        table.mark("harness-sdk", good.id, _decision())
+        table.mark("harness-sdk", worse.id, bad)
+        return "completed", "2 decided"
+
+    record, _ = _run(monkeypatch, table, strandly=decide_both)
+    assert record.status == runs.FAILED and "wrote malformed decisions on" in (record.error or "")
 
 
 def test_an_unreadable_github_fails_the_step_without_a_second_run(monkeypatch: pytest.MonkeyPatch) -> None:

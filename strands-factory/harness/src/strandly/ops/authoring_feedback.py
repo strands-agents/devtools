@@ -67,14 +67,16 @@ def _entry(row: dict[str, Any]) -> Entry:
     if not isinstance(pattern, str) or not isinstance(evidence, list) or not evidence:
         raise ValueError("pattern must be a string and evidence a non-empty list")
     for ev in evidence:
-        if not isinstance(ev["url"], str) or not isinstance(ev["pr"], int) or isinstance(ev["pr"], bool):
-            raise ValueError(f"evidence needs a url and a PR number: {ev!r}")
+        if (not isinstance(ev["url"], str) or not isinstance(ev["kind"], str)
+                or not isinstance(ev["pr"], int) or isinstance(ev["pr"], bool)):
+            raise ValueError(f"evidence needs a url, a kind and a PR number: {ev!r}")
         ev["author"] = str(ev["author"]).casefold()
         ev["at"] = _when(ev["at"]).astimezone(timezone.utc).isoformat()
     proposal = json.loads(row["proposal"]["S"]) if "proposal" in row else None
     if proposal is not None:
-        if not isinstance(proposal, dict):
-            raise ValueError("proposal must be a JSON object")
+        if not isinstance(proposal, dict) or not isinstance(proposal["outcome"], str) \
+                or not isinstance(proposal["note"], str):
+            raise ValueError("proposal must be a JSON object with an outcome and a note")
         _when(proposal["at"])
         if proposal.get("closed_at"):
             _when(proposal["closed_at"])
@@ -115,6 +117,11 @@ class FindingsTable:
             except (KeyError, TypeError, ValueError, AttributeError) as exc:
                 logger.warning("skipping authoring-feedback row %s: %s", row.get("id"), exc)
         return sorted(entries, key=lambda e: -len(e.evidence))
+
+    def raw_proposals(self, repo: str) -> dict[str, str | None]:
+        """Entry id -> its ``proposal`` as stored, for every row, whether or not it loads."""
+        return {r["id"]["S"]: (r.get("proposal") or {}).get("S") for r in self._rows(repo)
+                if r.get("id", {}).get("S") not in (None, CURSOR_ID)}
 
     def cursor_value(self, repo: str) -> str | None:
         """The cursor's ``until`` as stored: what a conditional write on it must match."""
