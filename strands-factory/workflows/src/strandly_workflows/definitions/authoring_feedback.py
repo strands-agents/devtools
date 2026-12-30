@@ -95,14 +95,21 @@ def findings_table(ctx: WorkflowContext) -> table_ops.FindingsTable:
     return table_ops.findings_table(ctx.env(table_ops.TABLE_ENV), ctx.env("AWS_REGION"))
 
 
+def _parsed(value: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+    except ValueError:
+        return None
+
+
 @workflow(name="authoring-feedback", params=Params, key=lambda p: p.repo_config, max_duration=MAX_DURATION)
 def authoring_feedback(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     repo, table = params.repo_config, findings_table(ctx)
     logins = team(ctx)
     if not logins:
         raise RuntimeError("the people table has no enabled member with a GitHub login (strandly people add)")
-    before = table.cursor_value(repo)
-    prompt = task(ctx, repo, before, datetime.now(UTC), logins)
+    before, end = table.cursor_value(repo), datetime.now(UTC)
+    prompt = task(ctx, repo, before, end, logins)
     status, reply = run_strandly(ctx, f"authoring-feedback-{ctx.run_id}", prompt)
     ctx.logger.info("Strandly's run %s: %s", status, reply[-1000:])
     if status != "completed":
@@ -110,6 +117,9 @@ def authoring_feedback(params: Params, ctx: WorkflowContext) -> dict[str, Any]:
     after = table.cursor_value(repo)
     if after == before:
         raise RuntimeError(f"Strandly's run completed without moving the cursor (it is still {before}): {reply[-500:]}")
+    if _parsed(after) != end:
+        raise RuntimeError(f"Strandly's run moved the cursor to {after}, not the window's end {end.isoformat()}: "
+                           f"{reply[-500:]}")
     from strandly_workflows.definitions import skill_refine  # imports this module
 
     try:

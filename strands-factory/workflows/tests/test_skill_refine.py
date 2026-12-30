@@ -20,7 +20,8 @@ from strandly_workflows.runs import MemoryRunStore
 FIRE = datetime(2026, 12, 29, 7, tzinfo=UTC)
 PR = "https://github.com/strands-agents/devtools/pull/180"
 FAKES = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests" / "fake_findings.py"))
-FakeDynamo, put_cursor, put_entry = FAKES["FakeDynamo"], FAKES["put_cursor"], FAKES["put_entry"]
+FakeDynamo, put_cursor, put_entry, window_end = (FAKES["FakeDynamo"], FAKES["put_cursor"], FAKES["put_entry"],
+                                                 FAKES["window_end"])
 
 
 def _table(entries: int, size: int = 5) -> FindingsTable:
@@ -47,7 +48,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, table: FindingsTable, refine_result: t
     def run_strandly(ctx: Any, session_id: str, prompt: str, trigger_source: str = af.table_ops.TRIGGER_SOURCE) -> tuple[str, str]:
         launches.append((session_id.split("-")[0], prompt, trigger_source))
         if trigger_source == af.table_ops.TRIGGER_SOURCE:
-            put_cursor(table.client, "harness-sdk", FIRE.isoformat())
+            put_cursor(table.client, "harness-sdk", window_end(prompt))
             return "completed", "0 attached"
         if decide:
             (first, *_) = sr.rules.pending(table.load("harness-sdk"))
@@ -100,7 +101,7 @@ def test_an_open_skill_refine_pr_starts_no_second_run(monkeypatch: pytest.Monkey
 def test_a_refine_run_that_does_not_complete_fails_the_workflow_after_the_table(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
     record, _ = _run(monkeypatch, _table(1), refine_result=(status, "boom"))
     assert record.status == runs.FAILED and status in (record.error or "")
-    assert f"The table was updated (the cursor is at {FIRE.isoformat()})" in (record.error or "")
+    assert "The table was updated (the cursor is at 20" in (record.error or "")
 
 
 @pytest.mark.parametrize("decide", [False, {"outcome": "proposed", "note": "n", "pr": None, "at": "2026-12-29"}],

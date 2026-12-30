@@ -26,12 +26,12 @@ def _stored(store: af.FindingsTable, eid: str, evidence: int, **extra: dict) -> 
 def test_load_lists_the_entries_most_evidence_first_without_the_cursor() -> None:
     store = _store()
     _stored(store, "small", 1)
-    _stored(store, "big", 4, proposal={"S": json.dumps({"outcome": "needs-person"})})
+    _stored(store, "big", 4, proposal={"S": json.dumps({"outcome": "needs-person", "at": "2026-12-02T00:00:00+00:00"})})
     store.client.put_item(TableName="findings", Item={"repo": {"S": REPO}, "id": {"S": af.CURSOR_ID},
                                                       "until": {"S": "2026-12-01T00:00:00+00:00"}})
     big, small = store.load(REPO)
     assert (big.id, small.id) == ("big", "small")
-    assert big.proposal == {"outcome": "needs-person"} and small.proposal is None
+    assert big.proposal == {"outcome": "needs-person", "at": "2026-12-02T00:00:00+00:00"} and small.proposal is None
     assert big.summary() == "4 evidence, 4 PRs, 1 people, last seen 2026-12-01"
 
 
@@ -77,3 +77,30 @@ def test_each_skill_writes_with_its_runs_profile() -> None:
     for skill, trigger in (("authoring-feedback", af.TRIGGER_SOURCE), ("skill-refine", skill_refine.TRIGGER_SOURCE)):
         text = (builtin_skills_dir() / skill / "SKILL.md").read_text()
         assert f'profile_name="{trigger.split(":", 1)[1]}"' in text
+
+
+def test_a_row_in_the_wrong_shape_is_skipped_not_fatal(caplog: object) -> None:
+    """Strandly writes the rows from the shell; one bad row must not fail every later run."""
+    store = _store()
+    _stored(store, "good", 2)
+    bad = {
+        "list-evidence": {"evidence": {"L": []}},
+        "pr-url": {"evidence": {"S": json.dumps([{"url": "u", "pr": "https://x/pull/1", "author": "a", "at": "2026-12-01T00:00:00Z"}])}},
+        "map-proposal": {"proposal": {"M": {}}},
+        "bad-at": {"proposal": {"S": json.dumps({"outcome": "proposed", "at": "2026-12-30 19:40 UTC"})}},
+        "no-at": {"proposal": {"S": json.dumps({"outcome": "proposed"})}},
+    }
+    for eid, attrs in bad.items():
+        _stored(store, eid, 2)
+        store.client.items[(REPO, eid)].update(attrs)
+    assert [e.id for e in store.load(REPO)] == ["good"]
+
+
+def test_load_normalizes_authors_and_timestamps() -> None:
+    store = _store()
+    _stored(store, "a", 1)
+    row = store.client.items[(REPO, "a")]
+    row["evidence"] = {"S": json.dumps([{"url": "u", "pr": 1, "author": "Alice", "kind": "comment",
+                                         "at": "2026-12-01T07:00:00Z"}])}
+    (entry,) = store.load(REPO)
+    assert entry.evidence[0]["author"] == "alice" and entry.evidence[0]["at"] == "2026-12-01T07:00:00+00:00"

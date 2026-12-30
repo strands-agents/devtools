@@ -14,6 +14,7 @@ far the interactions have been read (``until``).
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -27,6 +28,18 @@ REPOS = {"harness-sdk": "strands-agents/harness-sdk"}
 AGENT_LOGIN = "strandly-the-agent"
 #: Where the first run starts reading, when the table has no cursor yet.
 INITIAL_START = datetime(2026, 11, 28, tzinfo=timezone.utc)
+
+logger = logging.getLogger(__name__)
+
+
+def _when(value: Any) -> datetime:
+    """An ISO 8601 timestamp, ``Z`` or offset (Python 3.10's ``fromisoformat`` rejects ``Z``)."""
+    if not isinstance(value, str):
+        raise ValueError(f"not a timestamp: {value!r}")
+    when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if when.tzinfo is None:
+        raise ValueError(f"no timezone: {value!r}")
+    return when
 
 
 @dataclass(eq=False)  # entries are compared by identity
@@ -46,6 +59,26 @@ class Entry:
         prs, people = len({e["pr"] for e in self.evidence}), len({e["author"] for e in self.evidence})
         return (f"{len(self.evidence)} evidence, {prs} PRs, {people} people, "
                 f"last seen {self.last_seen[:10]}")
+
+
+def _entry(row: dict[str, Any]) -> Entry:
+    """An entry row as :class:`Entry`; raises when it isn't in the shape the skill writes."""
+    pattern, evidence = row["pattern"]["S"], json.loads(row["evidence"]["S"])
+    if not isinstance(pattern, str) or not isinstance(evidence, list) or not evidence:
+        raise ValueError("pattern must be a string and evidence a non-empty list")
+    for ev in evidence:
+        if not isinstance(ev["url"], str) or not isinstance(ev["pr"], int) or isinstance(ev["pr"], bool):
+            raise ValueError(f"evidence needs a url and a PR number: {ev!r}")
+        ev["author"] = str(ev["author"]).casefold()
+        ev["at"] = _when(ev["at"]).astimezone(timezone.utc).isoformat()
+    proposal = json.loads(row["proposal"]["S"]) if "proposal" in row else None
+    if proposal is not None:
+        if not isinstance(proposal, dict):
+            raise ValueError("proposal must be a JSON object")
+        _when(proposal["at"])
+        if proposal.get("closed_at"):
+            _when(proposal["closed_at"])
+    return Entry(id=row["id"]["S"], pattern=pattern, evidence=evidence, proposal=proposal)
 
 
 class FindingsTable:
@@ -71,10 +104,16 @@ class FindingsTable:
                 return rows
 
     def load(self, repo: str) -> list[Entry]:
-        """The entries, most evidence first."""
-        entries = [Entry(id=r["id"]["S"], pattern=r["pattern"]["S"], evidence=json.loads(r["evidence"]["S"]),
-                         proposal=json.loads(r["proposal"]["S"]) if "proposal" in r else None)
-                   for r in self._rows(repo) if r["id"]["S"] != CURSOR_ID]
+        """The entries, most evidence first. Strandly writes the rows from the shell, so a row in the
+        wrong shape is logged and skipped rather than failing every later run."""
+        entries = []
+        for row in self._rows(repo):
+            if row.get("id", {}).get("S") == CURSOR_ID:
+                continue
+            try:
+                entries.append(_entry(row))
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                logger.warning("skipping authoring-feedback row %s: %s", row.get("id"), exc)
         return sorted(entries, key=lambda e: -len(e.evidence))
 
     def cursor_value(self, repo: str) -> str | None:
@@ -85,7 +124,7 @@ class FindingsTable:
     def cursor(self, repo: str) -> datetime | None:
         """Where the next run starts reading: the end of the last run that wrote everything."""
         value = self.cursor_value(repo)
-        return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+        return _when(value) if value else None
 
     def mark(self, repo: str, entry_id: str, proposal: dict[str, Any]) -> bool:
         """Set an entry's ``proposal``; ``False`` when the entry is gone (merged or evicted since it

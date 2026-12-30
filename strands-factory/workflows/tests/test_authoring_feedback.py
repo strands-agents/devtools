@@ -17,10 +17,10 @@ from strandly_workflows.runs import MemoryRunStore
 
 FIRE = datetime(2026, 12, 29, 7, tzinfo=UTC)
 FAKES = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests" / "fake_findings.py"))
-FakeDynamo, put_cursor = FAKES["FakeDynamo"], FAKES["put_cursor"]
+FakeDynamo, put_cursor, window_end = FAKES["FakeDynamo"], FAKES["put_cursor"], FAKES["window_end"]
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, result: tuple[str, str], moves: bool = True, team: list[str] | None = None,
+def _run(monkeypatch: pytest.MonkeyPatch, result: tuple[str, str], moves: bool | str = True, team: list[str] | None = None,
          cursor: str | None = None) -> tuple[runs.RunRecord, list[Any]]:
     """A run where Strandly ends with ``result``, having moved the cursor (from ``cursor``) if ``moves``."""
     table = af.table_ops.FindingsTable(FakeDynamo(), "findings")
@@ -31,7 +31,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, result: tuple[str, str], moves: bool =
     def run_strandly(ctx: Any, session_id: str, prompt: str) -> tuple[str, str]:
         launches.append((session_id, prompt))
         if moves:
-            put_cursor(table.client, "harness-sdk", FIRE.isoformat())
+            put_cursor(table.client, "harness-sdk", moves if isinstance(moves, str) else window_end(prompt))
         return result
 
     monkeypatch.setenv(af.table_ops.TABLE_ENV, "findings")
@@ -59,7 +59,7 @@ def test_a_run_is_one_strandly_run_with_the_skill(monkeypatch: pytest.MonkeyPatc
                  "- the cursor's current `until`: none (the table has no cursor row yet)",
                  "- the team's GitHub logins: alice, bob"):
         assert line in prompt
-    assert record.summary == {"cursor": FIRE.isoformat(), "reply": "2 attached, 1 new",
+    assert record.summary == {"cursor": window_end(prompt), "reply": "2 attached, 1 new",
                               "skill_refine": {"skipped": "no entry needs a decision"}}
 
 
@@ -78,6 +78,35 @@ def test_the_window_starts_at_the_cursor(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_a_completed_run_that_left_the_cursor_fails_the_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
     record, _ = _run(monkeypatch, ("completed", "nothing to do"), moves=False)
     assert record.status == runs.FAILED and "without moving the cursor" in (record.error or "")
+
+
+def test_a_cursor_moved_anywhere_but_the_windows_end_fails_the_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    record, _ = _run(monkeypatch, ("completed", ""), moves="2099-01-01T00:00:00+00:00")
+    assert record.status == runs.FAILED and "not the window's end" in (record.error or "")
+
+
+def test_a_z_cursor_at_the_windows_end_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = af.table_ops.FindingsTable(FakeDynamo(), "findings")
+    seen: list[str] = []
+
+    def run_strandly(ctx: Any, session_id: str, prompt: str) -> tuple[str, str]:
+        end = window_end(prompt)
+        seen.append(end)
+        put_cursor(table.client, "harness-sdk", end.replace("+00:00", "Z"))
+        return "completed", ""
+
+    monkeypatch.setenv(af.table_ops.TABLE_ENV, "findings")
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    monkeypatch.setattr(af, "run_strandly", run_strandly)
+    monkeypatch.setattr(af, "findings_table", lambda ctx: table)
+    monkeypatch.setattr(af, "team", lambda ctx: ["alice"])
+    monkeypatch.setattr(skill_refine, "refine", lambda ctx, repo: {"skipped": "x"})
+    store = MemoryRunStore()
+    prepared = executor.prepare(Invocation("authoring-feedback", {"repo_config": "harness-sdk"}, FIRE), store, now=FIRE)
+    assert isinstance(prepared, PreparedRun)
+    record = executor.execute(prepared, store)
+    assert record.status == runs.SUCCEEDED, record.error
+    assert seen and seen[0].endswith("+00:00")
 
 
 def test_an_empty_team_starts_no_run(monkeypatch: pytest.MonkeyPatch) -> None:

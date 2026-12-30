@@ -86,3 +86,12 @@ def put_entry(client: FakeDynamo, repo: str, eid: str, evidence: list[dict[str, 
     client.put_item(TableName="findings", Item={
         "repo": {"S": repo}, "id": {"S": eid}, "pattern": {"S": f"pattern {eid}"}, "evidence": {"S": json.dumps(evidence)},
         "evidence_count": {"N": str(len(evidence))}, "last_seen": {"S": max(e["at"] for e in evidence)}})
+
+
+def window_end(prompt: str) -> str:
+    """The window's end the authoring-feedback task gives, which the run must move the cursor to."""
+    import re
+
+    match = re.search(r"- window: from `[^`]+` to `([^`]+)`", prompt)
+    assert match, prompt
+    return match.group(1)

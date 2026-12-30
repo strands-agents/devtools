@@ -67,11 +67,12 @@ to review it, so a run that opens no PR is a good run when nothing clears the ba
    quoted text), the edit and its case. Say that these edits change how you write code and that a
    maintainer decides.
 6. **Mark** every entry you decided, and only the entries the task lists, after the PR exists. With
-   boto3 in the shell (`uv run --with boto3 python`, client `dynamodb` from
-   `boto3.Session(profile_name="skill-refine")`: the default credentials only read), `update_item` on key
-   `{"repo": <repo config>, "id": <entry id>}` with `SET proposal = :p` and
+   boto3 in the shell (`uv run --with boto3 python`, the low-level client
+   `boto3.Session(profile_name="skill-refine", region_name=<region>).client("dynamodb")`: the default
+   credentials only read), `update_item` on key `{"repo": {"S": <repo config>}, "id": {"S": <entry id>}}`
+   with `SET proposal = :p` and
    `ConditionExpression="attribute_exists(id)"` (a failed condition means the entry was merged or
-   evicted since: leave it). Touch no other attribute. `:p` is a JSON string of
+   evicted since: leave it). Touch no other attribute. `:p` is `{"S": json.dumps(...)}` of
    `{"outcome", "note", "pr", "at": <now, ISO 8601 UTC>, "evidence_at_mark": <its evidence count>}`:
    - `proposed` and `pr` (`https://github.com/strands-agents/devtools/pull/N`), for an edit or check
      in the PR;
