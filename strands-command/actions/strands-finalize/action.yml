@@ -2,7 +2,7 @@ name: 'Strands Finalize'
 description: 'Execute write GitHub operations and cleanup after workflow completion'
 
 # Pass these from the input parser's job outputs. The agent job can replace the strands-parsed-input
-# artifact, so it is only read when they are missing.
+# artifact, so it is only read when mode is empty.
 inputs:
   issue_id:
     description: 'Issue or PR number, from the input parser'

@@ -389,10 +389,10 @@ The run log shows the model and effort that the agent uses, for example `🤖 Us
 Executes write operations and cleanup after agent execution completes.
 
 **Inputs:**
-- `issue_id`, `mode`, `branch_name`, `head_repo`, `head_sha`: the input parser's outputs, passed through the parser job's outputs. The agent job can replace the `strands-parsed-input` artifact, so finalize reads it only when these are missing, with a warning
+- `issue_id`, `mode`, `branch_name`, `head_repo`, `head_sha`: the input parser's outputs, passed through the parser job's outputs. The agent job can replace the `strands-parsed-input` artifact, so finalize reads it, with a warning, only when `mode` is empty
 
 **Features:**
-- Downloads and processes parsed input artifact
+- Reads the run's issue, mode, branch and PR head from its inputs, or from the parsed input artifact when `mode` is empty
 - Applies repository state changes from artifact
 - Pushes commits to target branch (skips if target is default branch)
 - Executes deferred GitHub API operations from write-operations artifact
