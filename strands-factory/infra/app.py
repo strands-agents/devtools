@@ -99,6 +99,10 @@ def runtime_invokers() -> tuple[str, ...]:
 
 env = cdk.Environment(account=ctx("account"), region=ctx("region"))
 
+# authoring-feedback's pieces outside the Workflows stack. A deploy whose other steps don't pass
+# workflows_enabled (it needs the Workflows stack's inputs) sets this instead.
+with_authoring_feedback = ctx_bool("with_authoring_feedback", ctx_bool("workflows_enabled", False))
+
 # Tokens never enter CDK context: a context value lands in plaintext in the template and cdk.out.
 # They go straight into the config secret (docs/deploy.md#configure-integrations).
 if ctx("github_token"):
@@ -140,7 +144,7 @@ backend = BackendStack(
     # The PR review memory pr-review-extractor fills (every repository, one namespace each).
     with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
     # The authoring-feedback runs' writer role ARN (the Workflows stack owns the table).
-    with_authoring_feedback=ctx_bool("workflows_enabled", False),
+    with_authoring_feedback=with_authoring_feedback,
     # Languages of audio attachments Amazon Transcribe transcribes (comma-separated codes); unset
     # identifies the language.
     transcribe_languages=ctx_list("transcribe_languages"),
@@ -273,7 +277,7 @@ if exec_role_names:
         # The PR review memory's retrieve, which the agent reads through `search_memory`.
         with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
         # The authoring-feedback runs' writer role (the Workflows stack owns the table).
-        with_authoring_feedback=ctx_bool("workflows_enabled", False),
+        with_authoring_feedback=with_authoring_feedback,
         env=env,
     )
 
@@ -309,7 +313,7 @@ SandboxStack(
     assumable_role_arns=sandbox_assume_roles(),
     # The authoring-feedback skills read their table from the shell (writes need their runs' own role, RuntimeIam); the Workflows stack
     # owns the table, so the grant comes with it.
-    with_authoring_feedback=ctx_bool("workflows_enabled", False),
+    with_authoring_feedback=with_authoring_feedback,
     # The memory-cleanup skill reads and edits the PR review memory's records from the shell.
     with_pr_review_memory=ctx_bool("with_pr_review_memory", False),
     # ...and asks the Strands Decider from the shell.

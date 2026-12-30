@@ -65,3 +65,10 @@ def test_only_the_agent_may_assume_the_writer_role_which_alone_writes_the_table(
     assert not [st for st in statements.values() if st.get("Sid") != "AuthoringFeedbackTableWrite"
                 and set(st["Action"] if isinstance(st["Action"], list) else [st["Action"]]) & writes
                 and _TABLE in json.dumps(st.get("Resource"))]
+
+
+def test_the_app_switches_its_pieces_outside_the_workflows_stack_with_one_flag():
+    source = (Path(__file__).resolve().parents[2] / "infra" / "app.py").read_text()
+    assert source.count("with_authoring_feedback=with_authoring_feedback,") == 3
+    assert ('with_authoring_feedback = ctx_bool("with_authoring_feedback", ctx_bool("workflows_enabled", False))'
+            in source)
