@@ -318,6 +318,10 @@ SANDBOX_GIT_PAGER_ENV = "GIT_PAGER=cat PAGER=cat"
 SANDBOX_GIT_CREDENTIAL_KEY = "gitCredential"
 SANDBOX_GIT_CREDENTIAL_STATUS_KEY = "gitCredentialStatus"
 SANDBOX_GIT_CREDENTIAL_WRITTEN = "written"
+#: A workflow run's AWS credentials take the same channel, as ``{profile: {aws_access_key_id, ...}}``
+#: (``None`` removes the profile); the sandbox writes ``~/.aws/credentials``. Mirrored likewise.
+SANDBOX_AWS_PROFILES_KEY = "awsProfiles"
+SANDBOX_AWS_PROFILES_STATUS_KEY = "awsProfilesStatus"
 #: Chat attachments to download take the same channel, as ``[{token, url, path, size}]`` with
 #: presigned URLs; the sandbox answers ``{token: {status, seconds}}``. Mirrored likewise.
 SANDBOX_DOWNLOADS_KEY = "downloads"

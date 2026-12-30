@@ -30,6 +30,7 @@ image self-describing, which is what you want at 3am when ``git`` is mysteriousl
 
 from __future__ import annotations
 
+import configparser
 import contextlib
 import os
 import re
@@ -58,6 +59,11 @@ EXPECTED_TOOLS = ("bash", "git", "tar", "base64", "rg", "python3", "uv", "node",
 GIT_CREDENTIAL_KEY = "gitCredential"
 GIT_CREDENTIAL_STATUS_KEY = "gitCredentialStatus"
 GIT_CREDENTIAL_WRITTEN = "written"
+
+#: A workflow run's AWS credentials, written as named profiles in ``~/.aws/credentials`` (``None``
+#: removes one), and the key this module answers with. Mirrored like the git credential keys.
+AWS_PROFILES_KEY = "awsProfiles"
+AWS_PROFILES_STATUS_KEY = "awsProfilesStatus"
 
 #: Where the credential store goes. ``git config credential.helper store`` (set by the harness's
 #: bootstrap command) reads exactly this path, expanded against the *shell's* ``$HOME`` — which is the
@@ -105,6 +111,29 @@ def configure_git_credential(token: str) -> str:
             handle.write(f"https://x-access-token:{token}@github.com\n")
         os.chmod(path, 0o600)
     except OSError as e:
+        return f"failed: {type(e).__name__}"
+    finally:
+        os.umask(previous)
+    return GIT_CREDENTIAL_WRITTEN
+
+
+def configure_aws_profiles(profiles: dict[str, Any]) -> str:
+    """Set or remove profiles in ``~/.aws/credentials`` (mode 0600). Never raises or echoes a key."""
+    path = os.path.join(os.path.expanduser("~"), ".aws", "credentials")
+    previous = os.umask(0o077)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read(path, encoding="utf-8")
+        for name, creds in profiles.items():
+            if creds is None:
+                parser.remove_section(name)
+            else:
+                parser[name] = {k: str(v) for k, v in creds.items()}
+        with open(path, "w", encoding="utf-8") as handle:
+            parser.write(handle)
+        os.chmod(path, 0o600)
+    except (OSError, configparser.Error, AttributeError, TypeError) as e:
         return f"failed: {type(e).__name__}"
     finally:
         os.umask(previous)
@@ -267,6 +296,9 @@ def invoke(payload: dict[str, Any]) -> dict[str, Any]:
     token = payload.get(GIT_CREDENTIAL_KEY)
     if isinstance(token, str) and token:
         response[GIT_CREDENTIAL_STATUS_KEY] = configure_git_credential(token)
+    profiles = payload.get(AWS_PROFILES_KEY)
+    if isinstance(profiles, dict):
+        response[AWS_PROFILES_STATUS_KEY] = configure_aws_profiles(profiles)
     if DOWNLOADS_KEY in payload:
         try:
             response[DOWNLOADS_STATUS_KEY] = download_files(payload[DOWNLOADS_KEY])

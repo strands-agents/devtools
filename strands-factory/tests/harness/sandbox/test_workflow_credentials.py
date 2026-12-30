@@ -12,7 +12,7 @@ from strandly.core.config import Config
 from strandly.core.context import RuntimeContext
 
 ROLE = "arn:aws:iam::111111111111:role/x-prod-memory-cleanup"
-CLEANUP = RuntimeContext(event={"triggerSource": "workflow:memory-cleanup"})
+CLEANUP = RuntimeContext(session_id="memory-cleanup-abc", event={"triggerSource": "workflow:memory-cleanup"})
 
 
 class FakeSts:
@@ -20,7 +20,7 @@ class FakeSts:
         self.calls, self.lifetime = 0, lifetime
 
     def assume_role(self, RoleArn: str, RoleSessionName: str) -> dict[str, Any]:  # noqa: N803
-        assert RoleArn == ROLE
+        assert RoleArn == ROLE and RoleSessionName == "memory-cleanup-abc"
         self.calls += 1
         return {"Credentials": {"AccessKeyId": "AK", "SecretAccessKey": "SK", "SessionToken": f"T{self.calls}",
                                 "Expiration": datetime.now(UTC) + self.lifetime}}
@@ -39,18 +39,19 @@ def sts(monkeypatch: pytest.MonkeyPatch) -> Any:
 def test_no_other_turn_gets_them(sts: Any, trigger: str | None) -> None:
     sts()
     ctx = RuntimeContext(event={"triggerSource": trigger} if trigger else None)
-    assert wc.workflow_env(Config(values={"STRANDLY_MEMORY_CLEANUP_ROLE_ARN": ROLE}), ctx) is None
-    assert wc.workflow_env(Config(values={}), CLEANUP) is None
+    assert wc.workflow_profiles(Config(values={"STRANDLY_MEMORY_CLEANUP_ROLE_ARN": ROLE}), ctx) is None
+    assert wc.workflow_profiles(Config(values={}), CLEANUP) is None
 
 
 def test_a_cleanup_turn_gets_them_and_they_are_renewed_before_they_expire(sts: Any) -> None:
     fake = sts()
-    env = wc.workflow_env(Config(values={"STRANDLY_MEMORY_CLEANUP_ROLE_ARN": ROLE}), CLEANUP)
+    env = wc.workflow_profiles(Config(values={"STRANDLY_MEMORY_CLEANUP_ROLE_ARN": ROLE}), CLEANUP)
     assert env is not None
-    assert env() == {"AWS_ACCESS_KEY_ID": "AK", "AWS_SECRET_ACCESS_KEY": "SK", "AWS_SESSION_TOKEN": "T1"}
-    assert env()["AWS_SESSION_TOKEN"] == "T1" and fake.calls == 1
+    assert env() == {"memory-cleanup": {"aws_access_key_id": "AK", "aws_secret_access_key": "SK",
+                                        "aws_session_token": "T1"}}
+    assert env()["memory-cleanup"]["aws_session_token"] == "T1" and fake.calls == 1
 
     short = sts(timedelta(minutes=5))
-    env = wc.workflow_env(Config(values={"STRANDLY_MEMORY_CLEANUP_ROLE_ARN": ROLE}), CLEANUP)
+    env = wc.workflow_profiles(Config(values={"STRANDLY_MEMORY_CLEANUP_ROLE_ARN": ROLE}), CLEANUP)
     assert env is not None
-    assert [env()["AWS_SESSION_TOKEN"], env()["AWS_SESSION_TOKEN"]] == ["T1", "T2"] and short.calls == 2
+    assert [env()["memory-cleanup"]["aws_session_token"] for _ in range(2)] == ["T1", "T2"] and short.calls == 2
