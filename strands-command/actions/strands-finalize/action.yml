@@ -1,8 +1,7 @@
 name: 'Strands Finalize'
 description: 'Execute write GitHub operations and cleanup after workflow completion'
 
-# Pass these from the input parser's job outputs. The agent job can replace the strands-parsed-input
-# artifact, so it is only read when mode is empty.
+# Pass these from the input parser's job outputs. The strands-parsed-input artifact is read only when mode is empty.
 inputs:
   issue_id:
     description: 'The input parser''s issue_id output'
@@ -45,7 +44,7 @@ runs:
         HEAD_SHA: ${{ inputs.head_sha }}
       run: |
         if [ -z "$MODE" ]; then
-          echo "::warning::Reading the run from the strands-parsed-input artifact, which the agent job can replace. Pass the input parser's outputs to strands-finalize (see the strands-command README)."
+          echo "::warning::Pass the input parser's outputs to strands-finalize (see the strands-command README)."
           ISSUE_ID="$(jq -r .issue_id strands-parsed-input.json)"
           MODE="$(jq -r '.mode // ""' strands-parsed-input.json)"
           REF="$(jq -r .branch_name strands-parsed-input.json)"

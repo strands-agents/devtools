@@ -121,7 +121,7 @@ jobs:
   setup-and-process:
     needs: [authorization-check]
     environment: ${{ needs.authorization-check.outputs.approval-env }}
-    # Finalize acts on these. Job outputs can't be changed by the agent job; the artifact can.
+    # Passed to strands-finalize below.
     outputs:
       issue_id: ${{ steps.parse.outputs.issue_id }}
       mode: ${{ steps.parse.outputs.mode }}
@@ -389,7 +389,7 @@ The run log shows the model and effort that the agent uses, for example `🤖 Us
 Executes write operations and cleanup after agent execution completes.
 
 **Inputs:**
-- `issue_id`, `mode`, `branch_name`, `head_repo`, `head_sha`: the input parser's outputs, passed through the parser job's outputs. The agent job can replace the `strands-parsed-input` artifact, so finalize reads it, with a warning, only when `mode` is empty
+- `issue_id`, `mode`, `branch_name`, `head_repo`, `head_sha`: the input parser's outputs, passed through the parser job's outputs. When `mode` is empty, finalize reads them from the `strands-parsed-input` artifact and logs a warning
 
 **Features:**
 - Reads the run's issue, mode, branch and PR head from its inputs, or from the parsed input artifact when `mode` is empty
