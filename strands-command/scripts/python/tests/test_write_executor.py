@@ -57,9 +57,10 @@ def test_implementer_writes_to_its_branchs_pull_request(tmp_path, requests_sent)
 def test_implementer_targets_add_its_branchs_pull_request_and_task_issue(monkeypatch):
     monkeypatch.setattr(write_executor, "_github_request", lambda method, endpoint, repo, params: [{"number": 12}])
 
-    assert write_executor._run_targets(5, "implementer", "agent-tasks/5", REPO) == {5, 12}
-    assert write_executor._run_targets(12, "implementer", "agent-tasks/5", REPO) == {12, 5}
-    assert write_executor._run_targets(7, "reviewer", "agent-tasks/5", REPO) == {7}
+    assert write_executor._run_targets(5, "implementer", "agent-tasks/5", "", REPO) == {5, 12}
+    assert write_executor._run_targets(12, "implementer", "agent-tasks/5", "", REPO) == {12, 5}
+    assert write_executor._run_targets(7, "reviewer", "agent-tasks/5", "", REPO) == {7}
+    assert write_executor._run_targets(7, "implementer", "agent-tasks/5", "fork/repo", REPO) == {7}
 
 
 def test_pull_request_fallback_comments_on_the_runs_issue(tmp_path, requests_sent):

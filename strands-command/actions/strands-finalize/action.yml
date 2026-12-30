@@ -183,6 +183,7 @@ runs:
         ISSUE_ID: ${{ steps.read-input.outputs.issue_id }}
         MODE: ${{ steps.read-input.outputs.mode }}
         REF: ${{ steps.read-input.outputs.ref }}
+        HEAD_REPO: ${{ steps.read-input.outputs.head_repo }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         RUNNER_TEMP_DIR: ${{ runner.temp }}
 
@@ -192,7 +193,7 @@ runs:
       run: |
         echo "🚀 Strands Write Executor - Processing write operations"
         python devtools/strands-command/scripts/python/write_executor.py "$RUNNER_TEMP_DIR/write_operations.jsonl" \
-          --issue-id "$ISSUE_ID" --mode "$MODE" --branch "$REF" --default-branch "$DEFAULT_BRANCH"
+          --issue-id "$ISSUE_ID" --mode "$MODE" --branch "$REF" --head-repo "$HEAD_REPO" --default-branch "$DEFAULT_BRANCH"
 
     - name: Remove strands-running label
       if: always() && steps.read-input.outputs.issue_id != ''

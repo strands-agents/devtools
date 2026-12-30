@@ -70,10 +70,10 @@ class Run:
     targets: frozenset[int]
 
 
-def _run_targets(issue_id: int, mode: str, branch: str, repo: str) -> frozenset[int]:
-    """The issues and PRs a run may write to: its own, and for an implementer its branch's PR and task issue."""
+def _run_targets(issue_id: int, mode: str, branch: str, head_repo: str, repo: str) -> frozenset[int]:
+    """The issues and PRs a run may write to: its own, and for a same-repo implementer its branch's PR and task issue."""
     targets = {issue_id}
-    if mode == "implementer":
+    if mode == "implementer" and not head_repo:
         task = re.fullmatch(r"agent-tasks/(\d+)", branch)
         if task:
             targets.add(int(task.group(1)))
@@ -222,6 +222,11 @@ def main():
         help="Branch the run worked on"
     )
     parser.add_argument(
+        "--head-repo",
+        default="",
+        help="PR head repository for a fork PR; empty otherwise"
+    )
+    parser.add_argument(
         "--default-branch",
         required=True,
         help="Default branch of the repository"
@@ -236,7 +241,7 @@ def main():
         branch=args.branch,
         default_branch=args.default_branch,
         repo=repo,
-        targets=_run_targets(args.issue_id, args.mode, args.branch, repo),
+        targets=_run_targets(args.issue_id, args.mode, args.branch, args.head_repo, repo),
     )
     
     logger.info(f"Write executor started with artifact file: {artifact_path}")
