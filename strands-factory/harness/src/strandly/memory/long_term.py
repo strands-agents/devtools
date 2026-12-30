@@ -14,6 +14,7 @@ recalled into an ask.
 from __future__ import annotations
 
 import functools
+import json
 import logging
 from functools import lru_cache
 from typing import Any
@@ -67,8 +68,8 @@ REVIEW_STORE_DESCRIPTIONS = {
     ),
     "preferences": (
         "past maintainer review comments on {repository} PRs, summarized: what maintainers asked "
-        "reviewers not to flag ([WAIVER]) and tastes ([PREFER]); each is JSON whose `context` says "
-        "where it applies." + _REVIEW_STORE_SOURCE
+        "reviewers not to flag ([WAIVER]) and tastes ([PREFER]), each ending with where it applies."
+        + _REVIEW_STORE_SOURCE
     ),
 }
 
@@ -193,19 +194,66 @@ def build_memory_manager(config: Config, ctx: RuntimeContext | None = None) -> A
         logger.info("long-term memory: personal scope %s enabled for this run", actor)
     if config.pr_review_memory_id:
         stores += [
-            store(
-                f"repo:{repository.lower()}",
-                namespace,
-                review_store_name(repository, kind),
-                REVIEW_STORE_DESCRIPTIONS[kind].format(repository=repository),
-                memory_id=str(config.pr_review_memory_id),
-                max_search_results=REVIEW_MAX_RESULTS,
+            _compact_review_results(
+                store(
+                    f"repo:{repository.lower()}",
+                    namespace,
+                    review_store_name(repository, kind),
+                    REVIEW_STORE_DESCRIPTIONS[kind].format(repository=repository),
+                    memory_id=str(config.pr_review_memory_id),
+                    max_search_results=REVIEW_MAX_RESULTS,
+                )
             )
             for repository in REVIEW_REPOSITORIES
             for kind, namespace in REVIEW_NAMESPACES.items()
         ]
     # Recall reaches the model through ``plugins.memory_recall``, which keeps it in history.
     return MemoryManager(stores=stores, add_tool_config=False, injection=False)
+
+
+# --- review results ---------------------------------------------------------------------------------
+
+
+def _compact_review_rule(text: str) -> str:
+    """A preference record's JSON reduced to the rule, where it applies, and its language, trust tier
+    and source PRs; other text unchanged."""
+    try:
+        record = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(record, dict) or not isinstance(record.get("preference"), str):
+        return text
+    rule = record["preference"]
+    if record.get("context"):
+        rule += f" Applies when: {record['context']}"
+    meta = record.get("metadata")
+    meta = meta if isinstance(meta, dict) else {}
+    tags = []
+    if meta.get("sdk_language"):
+        tags.append(", ".join(meta["sdk_language"]))
+    if meta.get("trust_tier"):
+        tags.append(f"tier {meta['trust_tier']}")
+    if meta.get("source_prs"):
+        tags.append("from " + ", ".join(f"#{pr}" for pr in meta["source_prs"]))
+    return f"{rule} ({'; '.join(tags)})" if tags else rule
+
+
+def _compact_review_results(store: Any) -> Any:
+    """Keep each rule's text and score only, so a full result stays under the context manager's
+    truncation threshold (over it, the middle rules are cut)."""
+    original = store.search
+
+    @functools.wraps(original)
+    async def compact_search(*args: Any, **kwargs: Any) -> Any:
+        entries = await original(*args, **kwargs)
+        for entry in entries:
+            score = (entry.metadata or {}).get("_score")
+            entry.content = _compact_review_rule(entry.content)
+            entry.metadata = {"_score": round(score, 2)} if isinstance(score, (int, float)) else None
+        return entries
+
+    store.search = compact_search
+    return store
 
 
 # --- the search query cap ---------------------------------------------------------------------------
