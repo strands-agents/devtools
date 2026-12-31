@@ -17,7 +17,8 @@ records are one JSON object per line in the file you are given.
   one read misses about half.
 
 Confirm your duplicates with the Decider before you report them: ask it about all your candidate
-pairs at once, and report a pair only if it answers yes. If it errors, say so in your answer: an
+pairs at once. Report a pair it answers yes for, and drop one it answers no for. When it answers
+unsure, decide the pair yourself by the definition above. If it errors, say so in your answer: an
 error is not a no.
 
 ```bash
