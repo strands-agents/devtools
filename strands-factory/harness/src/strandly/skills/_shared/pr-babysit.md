@@ -73,7 +73,8 @@ query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(nu
   requester, never guessed.
 
 The sandbox may be fresh on a wake-up: re-clone your branch before editing; never force-push over
-someone else's commits. Stop pushing after 3 fix rounds on the same failure and hand it to the
+someone else's commits. After each push, reread the PR body and the docs the PR touches, and fix
+whatever the new head made wrong. Stop pushing after 3 fix rounds on the same failure and hand it to the
 requester.
 
 **Report once** when the head is green (policy checks aside) and every finding is fixed, disputed

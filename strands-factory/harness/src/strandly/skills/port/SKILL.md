@@ -21,7 +21,8 @@ and TypeScript lacks the feature, port it to TypeScript first, in its own PR. Ru
 `docs/PARITY.md` and `docs/DIVERGENCES.md`.
 
 **Mode B — iterate on an existing port PR:** read the PR and *all* review comments (they are the
-spec), fix, re-run the target tests, push. No full workflow.
+spec), fix, re-run the target tests, push, then bring the PR body in line with the new head. No
+full workflow.
 
 **Mode A — new port:**
 
