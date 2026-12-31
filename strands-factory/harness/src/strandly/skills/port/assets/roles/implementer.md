@@ -14,8 +14,8 @@ Follow the plan — don't redesign or freelance.
 Rust target: read `team/designs/0022-rust-sdk.md`, `strands-rs/AGENTS.md` and
 `strands-rs/docs/TESTING.md` first, and port from the TypeScript source and specs. Each test keeps
 the snake_case form of the TS `it(...)` title. Update the row of each ported spec in the target's
-`docs/PARITY.md`, and add a `docs/DIVERGENCES.md` row for a user-visible difference from TypeScript
-that stays. Run cargo from the repo root, where `rust-toolchain.toml` pins the toolchain.
+`docs/PARITY.md`. Make a behaviour match TypeScript; add a `docs/DIVERGENCES.md` row only for a
+difference Rust can't avoid, saying why. Run cargo from the repo root, where `rust-toolchain.toml` pins the toolchain.
 
 ```
 CREATED/MODIFIED: <paths>

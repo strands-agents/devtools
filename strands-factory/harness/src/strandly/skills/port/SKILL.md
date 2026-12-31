@@ -34,8 +34,10 @@ spec), fix, re-run the target tests, push. No full workflow.
 3. **Implement.** Run the `port/implementer` role (`agent_type`) as a `subagent` with the plan, the source file
    paths, and the relevant guidance section; or do it yourself for <5 files. Every source test gets
    a target test; public symbols get house-style docstrings; user-facing docs the source has are
-   mirrored. A Rust port also updates the `PARITY.md` row of each ported spec and records a
-   deliberate difference from TypeScript in `DIVERGENCES.md`. Lint/format before hand-off.
+   mirrored. A behaviour that differs from the source is fixed in this PR, not recorded; only one
+   the target language can't express gets a `DIVERGENCES.md` row (Rust) and its reason in the
+   decision log. A Rust port also updates the `PARITY.md` row of each ported spec. Lint/format
+   before hand-off.
 4. **Validate — independently.** Run the `port/validator` role (`agent_type`) as a `subagent` (must be a
    different agent than the implementer): source→target test matrix, tests/lint/type-check run with
    verbatim output, sensitive-surface diff. Translated code is still new code: for a non-trivial
