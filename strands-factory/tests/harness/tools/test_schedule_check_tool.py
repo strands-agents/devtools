@@ -3,7 +3,9 @@ trigger context, the requester gate, re-arming from a wake-up, cancel-only, and 
 
 from __future__ import annotations
 
+import urllib.error
 from datetime import datetime, timedelta, timezone
+from email.message import Message
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,6 +18,7 @@ from strandly.ops.schedules.model import ACTS_AS_REQUESTER
 from strandly.ops.schedules.service import ScheduleService
 from strandly.ops.schedules.store import JobStore
 from strandly.ops.schedules.timer import JobTimer, TimerSettings
+from strandly.ops.watches import host as host_module
 from strandly.ops.watches.host import Host
 from strandly.tools.schedule import make_schedule_tool
 from strandly.tools.toolset import build_tools
@@ -79,6 +82,18 @@ def test_a_github_check_needs_the_sandbox_token(monkeypatch):
     code = "pr = await github_get('/repos/o/r/pulls/1')\nNone"
     assert Env(token=None).call(SLACK, action="create", name="x", check=code)[1].count("STRANDLY_SANDBOX_GIT_TOKEN")
     assert Env().call(SLACK, action="create", name="x", check=code)[0] == "success"
+
+
+@pytest.mark.parametrize(("headers", "hint"), [({}, True), ({"X-RateLimit-Remaining": "0"}, False)])
+def test_a_github_403_on_the_first_run_names_the_sandbox_token_unless_it_is_a_rate_limit(monkeypatch, headers, hint):
+    def forbidden(req, token, timeout):
+        message = Message()
+        for key, value in headers.items():
+            message[key] = value
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", message, None)
+    monkeypatch.setattr(host_module, "open_github", forbidden)
+    status, text = Env().call(SLACK, action="create", name="x", check="await github_get('/repos/o/r/pulls/1')")
+    assert status == "error" and ("STRANDLY_SANDBOX_GIT_TOKEN" in text) is hint
 
 
 @pytest.mark.parametrize("when", ["cron(0 9 * * ? *)", "rate(1 day)", "every 5 minutes"])

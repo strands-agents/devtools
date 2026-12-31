@@ -83,6 +83,11 @@ def test_use_github_block_keeps_requester_in_the_loop():
     assert "Keep the requester in the loop" not in compose(tool_names=["shell"])
 
 
+def test_should_send_every_pr_it_opens_or_pushes_to_babysitting_when_use_github_is_on():
+    assert "skills/_shared/pr-babysit.md" in compose(tool_names=["use_github"])
+    assert "pr-babysit" not in compose(tool_names=["shell"])
+
+
 def test_use_slack_capability_gated_on_tool_presence():
     with_slack = compose(tool_names=["shell", "use_slack"])
     without = compose(tool_names=["shell"])
