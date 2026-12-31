@@ -13,7 +13,9 @@ there. Then decide from the records' text and metadata:
   and neither record acknowledges the other.
 - `intended_exception`: one record deliberately narrows or carves out a case from the other (it
   names the situation the other covers and says what to do instead). Both can stay.
-- `compatible`: both can be followed at once, or they apply to different situations.
+- `compatible`: both can be followed at once in the case you wrote out. A narrower `When:` alone
+  doesn't make it compatible: if your case falls under both and they say incompatible things, it's a
+  `conflict`.
 
 For a `conflict`, find in the clone you are given, with `rg` and `read`, which record the code
 follows. Name it only if you can quote the lines
