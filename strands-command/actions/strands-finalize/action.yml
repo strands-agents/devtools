@@ -197,15 +197,14 @@ runs:
       if: steps.check-write-ops.outputs.exists == 'true'
       uses: astral-sh/setup-uv@v3
       with:
-        enable-cache: true
-        cache-dependency-glob: devtools/strands-command/scripts/python/pyproject.toml
+        enable-cache: false
 
     - name: Install dependencies
       if: steps.check-write-ops.outputs.exists == 'true'
       shell: bash
       run: |
         echo "📦 Installing from pyproject.toml"
-        uv pip install --system devtools/strands-command/scripts/python --quiet
+        uv pip install --system --no-config devtools/strands-command/scripts/python --quiet
 
     - name: Execute write operations
       if: steps.check-write-ops.outputs.exists == 'true'
