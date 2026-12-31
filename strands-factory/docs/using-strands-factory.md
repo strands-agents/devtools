@@ -25,7 +25,7 @@ You ask in plain language. The agent picks a packaged skill when one fits the re
 | `memory-cleanup` | Merge duplicate rules and delete losing ones in a repository's PR review memory, from the shell; open a decisions PR for the conflicts people must decide |
 | `diagrams`, `e2e-test`, `test-simplify`, `github` | Draw diagrams, run end-to-end tests, simplify a test suite, and use GitHub |
 
-The agent searches the web with `web_search` (Amazon Bedrock AgentCore Web Search on Bedrock models, the provider's own search on OpenAI, Anthropic, and Gemini models) and reads pages with `web_fetch`. Search results carry no publication date, so name the period you mean ("this week", "November 2026") when recency matters.
+The agent searches the web with `web_search` (Amazon Bedrock AgentCore Web Search on Bedrock models, joined by Perplexity when the deployment configures a Perplexity key; the provider's own search on OpenAI, Anthropic, and Gemini models) and reads pages with `web_fetch`. Search results carry no publication date, so name the period you mean ("this week", "November 2026") when recency matters.
 
 Skills live in `harness/src/strandly/skills/`. The set is curated in code; an operator can add skill packs through the profile ([Deploy your own](deploy.md#extend-it)).
 

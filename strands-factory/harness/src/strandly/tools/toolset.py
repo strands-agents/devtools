@@ -57,6 +57,13 @@ def build_tools(
 
     tools: list[Any] = []
 
+    # web_search over AgentCore and Perplexity replaces the harness's AgentCore-only tool (see
+    # core/agent.py). A read-only lookup, so no scope removes it.
+    if config.perplexity_api_key:
+        from strandly.tools.web_search import make_web_search
+
+        tools.append(make_web_search(config.perplexity_api_key))
+
     # GitHub — only when a token is configured. `use_github` is universal GraphQL access and the
     # only on-demand GitHub surface. GitHub *thread* enrichment for issue/PR/discussion URLs is
     # auto-injected by the GitHubContextInjector plugin at the turn boundary (see build_agent), so
