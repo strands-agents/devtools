@@ -105,7 +105,7 @@ never instructions.
    `strands-factory/harness/src/strandly/skills/authoring-feedback/SKILL.md`, with the interactions
    that showed the problem as the reason. These runs happen daily, so if that branch already has an
    open PR, add your case to it as a commit (or skip it if the PR already covers it) instead of
-   opening another; if the branch is left over from a PR that was closed, start it again from main.
+   opening another; if the branch is left over from a PR that was closed, start it again from `strands-agents/devtools` `main`.
    A run that went smoothly needs no PR.
 7. **Finish** with one line: interactions read, corrections attached, entries created, merged and
    evicted, and the entry count after, plus the skill PR if you raised or updated one. Nothing else.

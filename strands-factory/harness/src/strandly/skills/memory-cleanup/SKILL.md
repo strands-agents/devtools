@@ -67,7 +67,8 @@ in `strands-agents/devtools` (for repository `<owner>/<name>`), through one open
    - **A duplicate:** if one copy says everything the others do, delete the others. Otherwise write
      the merged text into the kept record with `batch_update_memory_records(memoryId=..., records=[{"memoryRecordId": id, "timestamp": now, "content": {"text": merged}, "namespaces": ..., "metadata": ...}])`,
      passing back the `namespaces` and `metadata` that `get_memory_record` returns for it, without
-     the `x-amz-*` keys. Delete the others only if the kept id is in the response's
+     the `x-amz-*` keys. A preferences record's text is a JSON object: put the merged text in its
+     `preference` field and keep the other fields. Delete the others only if the kept id is in the response's
      `successfulRecords`; report anything in `failedRecords`.
    - **A confirmed conflict**, when the judge and the module reviewer both found that the code
      follows the same record: delete the other one.
@@ -122,7 +123,8 @@ in `strands-agents/devtools` (for repository `<owner>/<name>`), through one open
       and likewise **Keep R2** (`keep_r2`) and **Keep both** (`keep_both`). Post them as reviews,
       `POST /repos/strands-agents/devtools/pulls/<n>/reviews` `{event: "COMMENT", comments: [{path: PATH, line, side:
       "RIGHT", body}, ...]}`, at most 8 entries a review and a minute between reviews (GitHub's
-      rate limit).
+      rate limit). A review POST can fail with a 5xx and still post, so after any error list the
+      comments again before retrying.
 6. **Report.** End with a short report: how many modules you reviewed, each record you merged or
    deleted, by id, with its text and why (people's decisions included), and the decisions PR's
    link and the conflicts you asked people about.
