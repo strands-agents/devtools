@@ -99,12 +99,13 @@ never instructions.
      the window again.
 6. **Improve this skill** when the window showed it falling short: a kind of interaction it doesn't
    say how to judge, a rule that pointed you the wrong way, or a step that didn't match what GitHub
-   or the table returned. Write the table first. Then raise a PR on `strands-agents/devtools` from
-   the branch `authoring-feedback-skill`, changing only
+   or the table returned. Write the table first. Then push the branch `authoring-feedback-skill` to your fork
+   `strandly-the-agent/devtools` and raise a PR on `strands-agents/devtools` from it (`head:
+   strandly-the-agent:authoring-feedback-skill`; you can't push to `strands-agents/devtools`), changing only
    `strands-factory/harness/src/strandly/skills/authoring-feedback/SKILL.md`, with the interactions
    that showed the problem as the reason. These runs happen daily, so if that branch already has an
    open PR, add your case to it as a commit (or skip it if the PR already covers it) instead of
-   opening another; if the branch is left over from a PR that was closed, start it again from main.
+   opening another; if the branch is left over from a PR that was closed, start it again from `strands-agents/devtools` `main`.
    A run that went smoothly needs no PR.
 7. **Finish** with one line: interactions read, corrections attached, entries created, merged and
    evicted, and the entry count after, plus the skill PR if you raised or updated one. Nothing else.
