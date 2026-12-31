@@ -254,7 +254,7 @@ def test_subagent_in_a_scope_is_inert():
 
 
 def test_unknown_model_tier_is_an_error():
-    with pytest.raises(ValueError, match="gpt-oss-999.*advanced, default, fast"):
+    with pytest.raises(ValueError, match="gpt-oss-999.*advanced, coding, default, fast"):
         prepare_input({"task": "x", "model": "gpt-oss-999"}, OFFERED)
     assert prepare_input({"task": "x", "model": "fast"}, OFFERED)["model"] == "fast"
 
@@ -292,7 +292,7 @@ def test_schema_follows_the_harness_with_strandly_axes(tmp_path):
     assert set(schema["properties"]) == {"task", "instructions", "tools", "model", "agent_type"}
     assert schema["properties"]["agent_type"]["enum"] == ["general"]
     assert schema["required"] == ["task"]
-    assert schema["properties"]["model"]["enum"] == ["default", "fast", "advanced"]
+    assert schema["properties"]["model"]["enum"] == ["default", "fast", "coding", "advanced"]
     assert set(schema["properties"]["tools"]["items"]["enum"]) == OFFERED
     assert "subagent" not in OFFERED
     assert "agent_type" in tool.tool_spec["description"]
@@ -393,7 +393,8 @@ def test_child_spans_name_the_parent_session(tmp_path, child_model):
 def test_child_runs_the_chosen_tier(tmp_path, child_model):
     _child(tmp_path, model="fast")
     _child(tmp_path)
-    assert child_model == [MODEL_TIERS["fast"][0], DEFAULT_MODEL]
+    _child(tmp_path, model="coding")
+    assert child_model == [MODEL_TIERS["fast"][0], DEFAULT_MODEL, MODEL_TIERS["coding"][0]]
 
 
 def test_the_default_tier_inherits_the_top_agents_effort(tmp_path, monkeypatch):
@@ -408,8 +409,59 @@ def test_the_default_tier_inherits_the_top_agents_effort(tmp_path, monkeypatch):
     monkeypatch.setattr(harness_agent, "resolve_model", resolve)
     _child(tmp_path)
     _child(tmp_path, model="fast")
+    _child(tmp_path, model="coding")
     _child(tmp_path, model="advanced")
-    assert seen == [(DEFAULT_MODEL, "medium"), MODEL_TIERS["fast"], MODEL_TIERS["advanced"]]
+    assert seen == [
+        (DEFAULT_MODEL, "medium"),
+        MODEL_TIERS["fast"],
+        MODEL_TIERS["coding"],
+        MODEL_TIERS["advanced"],
+    ]
+
+
+def test_an_overridden_tier_runs_its_configured_model(tmp_path, monkeypatch):
+    import strands_harness.agent as harness_agent
+
+    seen: list[tuple[str, str]] = []
+
+    def resolve(model: Any, default: str, effort: str = "auto", **kwargs: Any) -> FakeModel:
+        seen.append((model, effort))
+        return FakeModel(events=text_response_events("child report"))
+
+    monkeypatch.setattr(harness_agent, "resolve_model", resolve)
+    config = Config(values={"STRANDLY_FAST_MODEL": "bedrock/x", "STRANDLY_FAST_EFFORT": "low"})
+    ctx = RuntimeContext(cwd=str(tmp_path))
+    make_builder(config, ctx, NotASandboxLocalEnvironment())(AgentSpec(model="fast"))
+    make_builder(config, ctx, NotASandboxLocalEnvironment())(AgentSpec(model="advanced"))
+    assert seen == [("bedrock/x", "low"), MODEL_TIERS["advanced"]]
+
+
+def test_the_coding_tier_runs_its_configured_model(tmp_path, monkeypatch):
+    import strands_harness.agent as harness_agent
+
+    seen: list[tuple[str, str]] = []
+
+    def resolve(model: Any, default: str, effort: str = "auto", **kwargs: Any) -> FakeModel:
+        seen.append((model, effort))
+        return FakeModel(events=text_response_events("child report"))
+
+    monkeypatch.setattr(harness_agent, "resolve_model", resolve)
+    config = Config(values={"STRANDLY_CODING_MODEL": "bedrock/x", "STRANDLY_CODING_EFFORT": "high"})
+    ctx = RuntimeContext(cwd=str(tmp_path))
+    make_builder(config, ctx, NotASandboxLocalEnvironment())(AgentSpec(model="coding"))
+    assert seen == [("bedrock/x", "high")]
+    tool = make_subagent_tool(config, ctx, NotASandboxLocalEnvironment())
+    text = str(tool.tool_spec["inputSchema"])
+    assert "bedrock/x at effort high: writing code and tests" in text
+    assert "Sonnet 5.6" not in text
+
+
+def test_an_overridden_tier_names_its_model_in_the_tool_spec(tmp_path):
+    config = Config(values={"STRANDLY_ADVANCED_MODEL": "bedrock/x", "STRANDLY_ADVANCED_EFFORT": "max"})
+    tool = make_subagent_tool(config, RuntimeContext(cwd=str(tmp_path)), NotASandboxLocalEnvironment())
+    text = str(tool.tool_spec["inputSchema"])
+    assert "bedrock/x at effort max" in text
+    assert "Haiku 5.5" in text and "Fable 5.2" not in text
 
 
 def test_child_scope_is_enforced_at_construction(tmp_path, child_model):

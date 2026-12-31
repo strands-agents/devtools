@@ -21,19 +21,24 @@ your own work.
    is a guaranteed finding. Ambiguity that changes the design → ask before building.
 2. **Plan** in a few lines: files, behaviour change, the tests that prove it, risks. No separate
    planning subagent.
-3. **Code + tests.** Match the repo, not your habits. Every changed behaviour gets a test that fails
-   without the change. Smallest diff that solves the task — no drive-by refactors, speculative
-   knobs, helpers for two-line bodies, or narrating comments (≤~10% of the diff, ≤2 lines each).
-   Changed an architecture rule or convention → update `AGENTS.md` with it.
-4. **Local gates green** — the repo's own test/lint/type-check commands — before spending a
-   reviewer. Keep the output; the PR body cites it.
+3. **Code + tests** run as a `subagent` with `model="coding"`: it shares your sandbox, so it edits
+   the clone you grounded in. Give it the plan, the files, the repo's gate commands, and these
+   rules: match the repo, not your habits. Every changed behaviour gets a test that fails without
+   the change. Smallest diff that solves the task — no drive-by refactors, speculative knobs,
+   helpers for two-line bodies, or narrating comments (≤~10% of the diff, ≤2 lines each). Changed
+   an architecture rule or convention → update `AGENTS.md` with it. Leave the changes
+   uncommitted; you commit. Read its diff when it reports.
+4. **Local gates green** — re-run the repo's own test/lint/type-check commands yourself — before
+   spending a reviewer. Keep the output; the PR body cites it.
 5. **One independent review.** Commit to a branch, then run
    the `code-review/reviewer` role (`agent_type`) as a `subagent` with: branch + base, the issue link and acceptance
    criteria, and the gate output. Add the `code-review/api-bar-raiser` role
    (`model="advanced"`) only if you changed a public API; `code-review/adversarial-tester` only for risky
    logic (parsing, concurrency, error paths). Run them in parallel.
-6. **Fix and re-verify.** Fix every real finding (plus the test that would have caught it); re-run
-   the gates. Disagree with a finding → write the reason in the PR body, don't drop it silently.
+6. **Fix and re-verify.** Hand every real finding to a `coding` subagent (the findings, the files,
+   the gate commands, the step 3 rules) to fix, plus the test that would have caught it; re-run
+   the gates yourself.
+   Disagree with a finding → write the reason in the PR body, don't drop it silently.
    A **second** review round only if round one had a 🔴; never more than two. Residual open
    points, and any review pass that couldn't complete, go in the PR body — never silently skipped.
 7. **PR.** Push, open the PR (`Fixes #N`), fill the repo's PR template. Body: what changed and why,

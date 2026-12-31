@@ -21,7 +21,7 @@ and TypeScript lacks the feature, port it to TypeScript first, in its own PR. Ru
 `docs/PARITY.md` and `docs/DIVERGENCES.md`.
 
 **Mode B — iterate on an existing port PR:** read the PR and *all* review comments (they are the
-spec), fix, re-run the target tests, push. No full workflow.
+spec), have a `coding` subagent fix them, re-run the target tests, push. No full workflow.
 
 **Mode A — new port:**
 
@@ -31,8 +31,9 @@ spec), fix, re-run the target tests, push. No full workflow.
 2. **Plan (you, inline, a few lines).** Where each source file lands, construct mappings, language
    gaps with a proposed resolution, implementation order. Check the target's conventions first
    (`rg` for the closest existing analog and match it).
-3. **Implement.** Run the `port/implementer` role (`agent_type`) as a `subagent` with the plan, the source file
-   paths, and the relevant guidance section; or do it yourself for <5 files. Every source test gets
+3. **Implement.** Run the `port/implementer` role (`agent_type`) as a `subagent` with
+   `model="coding"`, the plan, the source file paths, the relevant guidance section and the
+   target's test/lint commands, whatever the port's size. Every source test gets
    a target test; public symbols get house-style docstrings; user-facing docs the source has are
    mirrored. A Rust port also updates the `PARITY.md` row of each ported spec and records a
    deliberate difference from TypeScript in `DIVERGENCES.md`. Lint/format before hand-off.
@@ -42,7 +43,8 @@ spec), fix, re-run the target tests, push. No full workflow.
    port also run the `code-review/reviewer` role (`agent_type`) as a `subagent` for correctness, and for a
    public API introduced/reshaped in the target, the `code-review/api-bar-raiser` role
    (`model="advanced"`) — all in parallel.
-   FINDINGS → fix and re-validate once; then proceed with open questions listed.
+   FINDINGS → hand them to a `coding` subagent to fix, re-validate once; then proceed with open
+   questions listed.
 5. **PR.** Branch `port/<feature>-to-<lang>`, fill the repo's PR template, link the source issue.
    Body (detail collapsed): traceability matrix (source test → target test → pass/fail; missing
    rows visible), captured runner output, structural map, decision log (deviations + why), new
