@@ -30,17 +30,18 @@ dependencies = [
     # >=1.66: offload conditions are ``block_threshold`` / ``context_utilization`` (core/agent.py).
     # >=1.67: ``strands.context_manager`` and the ``subagent`` tool (``strands.vended_tools``).
     # >=1.68: ``Model.model_info.capabilities.accepted_mime_types`` (plugins/audio.py).
+    # >=1.71: model info for Claude Opus 5.6 and Sonnet 5.6 (context window, prompt caching).
     # [openai] is what the harness needs for an ``openai/`` or ``bedrock-mantle/`` model string;
     # [anthropic] runs the default model (the harness builds Bedrock Claude as AnthropicModel).
-    "strands-agents[openai,anthropic]>=1.68.0,<2",
+    "strands-agents[openai,anthropic]>=1.71.0,<2",
     # [bedrock] is AsyncAnthropicBedrock's SigV4 signing. 1.7.0 is the first release that raises a
     # mid-stream Bedrock error (e.g. throttling) as an APIStatusError the SDK maps.
     "anthropic[bedrock]>=1.7.0,<3",
     # The base agent (build_agent wraps create_harness; docs/architecture.md). 0.7.0 builds a
     # bedrock/ Claude string on Anthropic's Bedrock client, needs strands-agents 1.67 and runs
-    # programmatic_tool_caller on pydantic-monty 1.x; capped below the next minor because pre-1.0
-    # minors break.
-    "strands-harness>=0.7.0,<0.8.0",
+    # programmatic_tool_caller on pydantic-monty 1.x; 0.8.0 refuses the effort levels Converse
+    # rejects on GPT-6.2 Astra and Sol. Capped below the next minor because pre-1.0 minors break.
+    "strands-harness>=0.8.0,<0.9.0",
     # Imported directly by strandly code; declared explicitly rather than relied on transitively.
     "typing_extensions",
     # GHSA-6q48-6c7w-9gw2: exclude the compromised emSign CA roots.
