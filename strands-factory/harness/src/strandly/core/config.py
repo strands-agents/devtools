@@ -26,6 +26,9 @@ GITHUB_TOKEN = "STRANDLY_GITHUB_TOKEN"
 # only (no Issues / Pull requests), so a credential read out of the sandbox cannot speak as the agent
 # on GitHub. See Config.sandbox_git_token and docs/deploy.md.
 SANDBOX_GIT_TOKEN = "STRANDLY_SANDBOX_GIT_TOKEN"
+# Perplexity Search API key. Set, `web_search` queries Perplexity alongside AgentCore web search
+# (tools/web_search.py). Runtime-only: never passed to the sandbox.
+PERPLEXITY_API_KEY = "STRANDLY_PERPLEXITY_API_KEY"
 # The SANDBOX AgentCore Runtime — a *second*, deliberately powerless runtime that every shell
 # command and file operation runs in (see sandbox/runtime.py). Required: unset, the agent refuses
 # to build (sandbox/select.py). Never the agent's own runtime ARN: the
@@ -361,6 +364,11 @@ class Config:
         (which is all that was observed in prod), but pushes fail. Set it to enable pushes.
         """
         return self.get(SANDBOX_GIT_TOKEN)
+
+    @property
+    def perplexity_api_key(self) -> str | None:
+        """The Perplexity Search API key, which adds Perplexity to ``web_search``; None when unset."""
+        return self.get(PERPLEXITY_API_KEY) or None
 
     @property
     def slack_enabled(self) -> bool:

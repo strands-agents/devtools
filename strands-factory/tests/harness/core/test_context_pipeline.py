@@ -30,6 +30,12 @@ def big() -> str:
 
 
 @tool
+def web_search() -> str:
+    """Return a large search result."""
+    return _BIG
+
+
+@tool
 def skills() -> str:
     """Return a lot of skill text."""
     return _BIG
@@ -74,6 +80,18 @@ async def test_a_large_result_becomes_a_preview_and_a_skills_result_stays_whole(
 
     assert len(_result_text(agent, "t1")) < len(_BIG) // 4
     assert _result_text(agent, "t2") == _BIG
+
+
+@pytest.mark.asyncio
+async def test_a_web_search_result_stays_whole():
+    model = _Model(tool_use_events("web_search", "t1"), text_events("ok"))
+    agent = Agent(
+        model=model, tools=[web_search], context_manager=_context_manager(), callback_handler=None
+    )
+
+    await agent.invoke_async("go")
+
+    assert _result_text(agent, "t1") == _BIG
 
 
 @pytest.mark.asyncio

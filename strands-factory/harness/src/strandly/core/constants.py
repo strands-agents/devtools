@@ -95,6 +95,8 @@ SUBAGENT_UNGATED_TOOLS = frozenset(
 UNSCOPED_BUILTIN_TOOLS = frozenset({"web_search"})
 # The harness AgentSkills plugin's tool: loads one skill's full instructions as its result.
 SKILLS_TOOL_NAME = "skills"
+# Strandly's web_search (tools/web_search.py) keeps the harness tool's name.
+WEB_SEARCH_TOOL_NAME = "web_search"
 # The SDK "auto" context-manager pipeline, rebuilt in core/agent.py so `skills` results are exempt
 # from the truncation: tool results over the threshold become a preview, summarization at the
 # utilization.
