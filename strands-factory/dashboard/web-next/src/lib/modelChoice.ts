@@ -16,18 +16,45 @@ export interface ModelSelection {
 
 export const DEFAULT_SELECTION: ModelSelection = { model: "", effort: "" };
 
-/**
- * Model strings the harness already runs: its default model and the subagent tiers' models
- * (harness core/constants.py `MODEL_TIERS`). Hints only; any harness model string may be typed.
- */
-export const MODEL_SUGGESTIONS = [
-  "bedrock/global.anthropic.claude-opus-5-5",
-  "bedrock/global.anthropic.claude-fable-5-2",
-  "bedrock/global.anthropic.claude-haiku-5-5",
-];
+const FULL_EFFORTS = ["low", "medium", "high", "xhigh", "max", "auto"];
 
-/** Harness effort levels to suggest; empty runs the model's default effort. */
-export const EFFORT_SUGGESTIONS = ["low", "medium", "high", "xhigh", "max", "auto"];
+/**
+ * Suggested models, each with the efforts to suggest for it: the levels the harness model
+ * resolution (strands-harness `_bedrock_levels`) accepts for that model, plus `auto`. The first is
+ * the harness default. Amazon Ergo runs only in accounts with access to it. Hints only; any harness
+ * model string and effort may be typed.
+ */
+export const MODEL_EFFORTS: Record<string, string[]> = {
+  "bedrock/global.anthropic.claude-opus-5-5": FULL_EFFORTS,
+  "bedrock/global.anthropic.claude-opus-5-6": FULL_EFFORTS,
+  "bedrock/global.anthropic.claude-sonnet-5-6": FULL_EFFORTS,
+  "bedrock/global.anthropic.claude-sonnet-5-5": FULL_EFFORTS,
+  "bedrock/global.anthropic.claude-haiku-5-5": FULL_EFFORTS,
+  "bedrock/global.anthropic.claude-fable-5-2": FULL_EFFORTS,
+  "bedrock/global.openai.gpt-6.2-astra": FULL_EFFORTS,
+  "bedrock/global.openai.gpt-6.2-sol": FULL_EFFORTS,
+  "bedrock/global.openai.gpt-6.1-terra": FULL_EFFORTS,
+  "bedrock/global.amazon.ergo-1.0": FULL_EFFORTS,
+  "bedrock/global.amazon.nova-2-lite-v1:0": ["low", "medium", "high", "auto"],
+  "bedrock/global.xai.grok-4.7": ["low", "medium", "high", "xhigh", "auto"],
+};
+
+export const MODEL_SUGGESTIONS = Object.keys(MODEL_EFFORTS);
+
+/** Harness effort levels to suggest for a model off the list; empty runs the model's default effort. */
+export const EFFORT_SUGGESTIONS = FULL_EFFORTS;
+
+/** The efforts to suggest for `model`: its own levels when it is a suggested model. */
+export function effortSuggestions(model: string): string[] {
+  return MODEL_EFFORTS[model.trim()] ?? EFFORT_SUGGESTIONS;
+}
+
+/** `selection` on `model`, dropping an effort that suggested model does not accept. */
+export function withModel(selection: ModelSelection, model: string): ModelSelection {
+  const offered = MODEL_EFFORTS[model.trim()];
+  const effort = selection.effort.trim();
+  return { model, effort: offered && effort && !offered.includes(effort) ? "" : selection.effort };
+}
 
 /** The saved selection, or the default when nothing (or nothing readable) is saved. */
 export function loadModelSelection(): ModelSelection {

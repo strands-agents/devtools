@@ -4,7 +4,7 @@
  */
 import { Autocomplete, Group, Text, Tooltip } from "@mantine/core";
 import type { SessionRun } from "../api/types";
-import { EFFORT_SUGGESTIONS, MODEL_SUGGESTIONS, modelLabel, type ModelSelection } from "../lib/modelChoice";
+import { MODEL_SUGGESTIONS, effortSuggestions, modelLabel, withModel, type ModelSelection } from "../lib/modelChoice";
 
 export function ModelPicker({
   selection,
@@ -24,7 +24,7 @@ export function ModelPicker({
         placeholder="Default model"
         data={MODEL_SUGGESTIONS}
         value={selection.model}
-        onChange={(model) => onChange({ ...selection, model })}
+        onChange={(model) => onChange(withModel(selection, model))}
         clearable
         disabled={disabled}
         comboboxProps={{ withinPortal: true }}
@@ -34,7 +34,7 @@ export function ModelPicker({
         size="xs"
         w={120}
         placeholder="Default effort"
-        data={EFFORT_SUGGESTIONS}
+        data={effortSuggestions(selection.model)}
         value={selection.effort}
         onChange={(effort) => onChange({ ...selection, effort })}
         clearable

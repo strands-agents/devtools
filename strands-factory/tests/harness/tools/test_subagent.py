@@ -11,9 +11,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from strands.agent.agent_result import AgentResult
 from strands.agent.state import AgentState
 from strands.multiagent import AgentSpec
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
+from strands.telemetry.metrics import EventLoopMetrics
 from strands_harness.defaults import DEFAULT_MODEL
 
 from conftest import FakeModel, text_response_events
@@ -107,15 +109,10 @@ def assembled(monkeypatch):
     return calls
 
 
-class _Result:
-    stop_reason = "end_turn"
-    interrupts: list[Any] = []
-
-    def __init__(self, text: str) -> None:
-        self._text = text
-
-    def __str__(self) -> str:
-        return self._text
+def _Result(text: str) -> AgentResult:
+    # The SDK's _agent_tool_streamer keeps a child's result only when it is a real AgentResult.
+    message = {"role": "assistant", "content": [{"text": text}]}
+    return AgentResult(stop_reason="end_turn", message=message, metrics=EventLoopMetrics(), state={})
 
 
 # --- input checks -----------------------------------------------------------------------------
@@ -321,7 +318,7 @@ async def test_children_share_the_parent_sandbox_and_mcp_clients(tmp_path, assem
 
     status, text, _ = await _call(tool, {"task": "go"})
 
-    assert (status, text) == ("success", "ok")
+    assert (status, text.strip()) == ("success", "ok")
     [call] = assembled
     assert call["sandbox"] is sandbox and call["mcp_clients"] is clients
     assert call["spawn_depth"] == 1 and call["allowed_tools"] is None

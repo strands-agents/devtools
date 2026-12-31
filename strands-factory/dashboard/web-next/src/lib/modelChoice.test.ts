@@ -6,9 +6,11 @@ import {
   DEFAULT_SELECTION,
   EFFORT_SUGGESTIONS,
   MODEL_SUGGESTIONS,
+  effortSuggestions,
   loadModelSelection,
   modelLabel,
   saveModelSelection,
+  withModel,
   selectionForTurn,
 } from "./modelChoice";
 import { LiveApi } from "../api/client";
@@ -79,7 +81,23 @@ describe("model selection store", () => {
   it("suggests the repository's model strings and the harness effort levels", () => {
     expect(MODEL_SUGGESTIONS).toContain(OPUS);
     expect(MODEL_SUGGESTIONS).toContain(HAIKU);
+    expect(MODEL_SUGGESTIONS).toContain("bedrock/global.amazon.ergo-1.0");
     expect(EFFORT_SUGGESTIONS).toEqual(["low", "medium", "high", "xhigh", "max", "auto"]);
+  });
+
+  it("suggests only the efforts the harness accepts for a suggested model", () => {
+    expect(effortSuggestions(" bedrock/global.amazon.nova-2-lite-v1:0 ")).toEqual(["low", "medium", "high", "auto"]);
+    expect(effortSuggestions("bedrock/global.xai.grok-4.7")).toEqual(["low", "medium", "high", "xhigh", "auto"]);
+    expect(effortSuggestions(OPUS)).toEqual(EFFORT_SUGGESTIONS);
+    expect(effortSuggestions("ollama/llama3")).toEqual(EFFORT_SUGGESTIONS);
+  });
+
+  it("drops an effort the newly picked model does not accept", () => {
+    const grok = "bedrock/global.xai.grok-4.7";
+    expect(withModel({ model: OPUS, effort: "max" }, grok)).toEqual({ model: grok, effort: "" });
+    expect(withModel({ model: OPUS, effort: "high" }, grok)).toEqual({ model: grok, effort: "high" });
+    expect(withModel({ model: OPUS, effort: "max" }, "ollama/llama3")).toEqual({ model: "ollama/llama3", effort: "max" });
+    expect(withModel({ model: "", effort: "" }, OPUS)).toEqual({ model: OPUS, effort: "" });
   });
 });
 
