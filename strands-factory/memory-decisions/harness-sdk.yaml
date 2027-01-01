@@ -1,0 +1,145 @@
+# Memory conflicts for people to decide (memory-cleanup). Commit one suggestion on each `decision:` line, then merge.
+entries:
+- id: mem-081a0c34-a059-4e9f-b065-a247ec915b76--mem-b4907675-c7e7-48a8-9337-474d9f9ccf10
+  module: (none)
+  conflict: R1 wants one shared retrieval tool that looks up per-agent state at call time; R2 wants a separate tool built in init_agent from each agent's own archive.
+  case: A Rust context manager attached to several agents, each needing a retrieve_context tool.
+  r1: '[PREFER] Use one shared plugin tool that resolves per-agent state at call time from context.agent, the way ContextOffloader looks up storage per agent. Avoid building a separate tool instance per agent with internal per-agent tool factories. When: plugins serve multiple agents. Why: Isolates agent state without duplicating tools or leaking the last agent''s tool.'
+  r2: '[RULE] Register the per-agent retrieval tool inside init_agent from that agent''s own archive. Never build it from a shared last_archive after an await. When: Rust context manager init/get_tools. Why: lazy Agent::initialize under concurrent first calls (tokio::join!) races and returns another agent''s content.'
+  code: 'review: none; judge: none'
+  records:
+  - mem-081a0c34-a059-4e9f-b065-a247ec915b76
+  - mem-b4907675-c7e7-48a8-9337-474d9f9ccf10
+  asked:
+  - '2026-12-31'
+  decision: null
+- id: mem-4ff2cfbd-730c-460a-97a1-9396b4c88e34--mem-5591d5d4-d5c2-43f9-ba1a-1dd69061cc57
+  module: decisions
+  conflict: R1 says never classify throttling/overflow from a status code alone; R2 maps 429/529/503/413 straight to decision-specific errors by status.
+  case: A decision provider receiving a bare HTTP 503 or 413.
+  r1: '[RULE] Classify provider errors (throttling, context overflow) using error messages together with status codes, not generic HTTP codes alone. When: mapping remote endpoint failures to typed SDK errors. Why: codes like 400/422/503 are overloaded and misclassify errors.'
+  r2: '[RULE] Map 429/529/503/413 to decision-specific error types, not LLM ModelThrottledException/ContextWindowOverflowException, unless agent-loop side effects are verified. Map other statuses to httpx.HTTPStatusError, never StructuredOutputException. When: decision provider HTTP error mapping. Why: LLM errors trigger agent-loop retry/context reduction.'
+  code: 'review: none; judge: R2'
+  records:
+  - mem-4ff2cfbd-730c-460a-97a1-9396b4c88e34
+  - mem-5591d5d4-d5c2-43f9-ba1a-1dd69061cc57
+  asked:
+  - '2026-12-31'
+  decision: null
+- id: mem-a7b7a131-9b9f-47a9-856e-bb5d0e0eed8e--mem-bc6cd7b1-67f5-419b-964f-7d837cbf84f4
+  module: event-loop
+  conflict: 'R1 requires a code comment referencing issue #780; R2 says keep issue references out of code comments.'
+  case: Event-loop code that strips outputSchema from tool specs before model.stream.
+  r1: '[RULE] Always strip outputSchema from tool specs in the event loop before calling model.stream, with a comment referencing issue #780. Do not add per-model config flags. When: passing tool specs to models. Why: not all models support it, and this defers the unresolved model-capability interface.'
+  r2: '[PREFER] Leave issue/ticket references and links out of code comments; put them in the PR description instead. Context: comments explaining workarounds. Why: ticket linkage belongs to the PR, not the source.'
+  code: 'review: none; judge: R1'
+  records:
+  - mem-a7b7a131-9b9f-47a9-856e-bb5d0e0eed8e
+  - mem-bc6cd7b1-67f5-419b-964f-7d837cbf84f4
+  asked:
+  - '2026-12-31'
+  decision: null
+- id: mem-23bd9723-f80a-4c58-a74d-d1a7af1f0d8a--mem-8d5dc06a-23d9-42a2-8ce5-024220a8c4ce
+  module: experimental
+  conflict: R1 requires every Before hook event to have a paired After event; R2 forbids adding hook events no consumer uses yet.
+  case: Adding a Before* event whose matching After* event has no consumer.
+  r1: '[RULE] Every Before hook event must have a paired After event and vice-versa (e.g., BeforeNodeInvocationEvent with AfterNodeInvocationEvent). When: defining hook events. Why: repository hook rules (hooks/rules.md) mandate symmetric lifecycle events.'
+  r2: '[RULE] Do not add hook events that are not yet used; introduce new events only when a concrete consumer needs them. When: adding new hook/lifecycle events to the SDK. Why: ensures each event''s control surface matches actual requirements.'
+  code: 'review: none; judge: R1'
+  records:
+  - mem-23bd9723-f80a-4c58-a74d-d1a7af1f0d8a
+  - mem-8d5dc06a-23d9-42a2-8ce5-024220a8c4ce
+  asked:
+  - '2026-12-31'
+  decision: null
+- id: mem-318a5328-3618-4ce1-8955-0fac8ac5de64--mem-f643876a-52ce-4a27-9f35-f678a131686d
+  module: models
+  conflict: R1 keeps format_request private on model providers; R2 makes public format_request the single internal entry point.
+  case: A model provider PR that adds or renames format_request.
+  r1: '[RULE] Only update_config, get_config, structured_output, and stream are public on model providers; keep helpers like format_request private. Expose provider features via config params, but behavior-changing options (e.g., stateful=True) as explicit top-level config. When: implementing model providers. Why: limits API surface; keeps key behaviors discoverable.'
+  r2: '[RULE] Make the public method (e.g., `format_request`) the single entry point that the model invokes internally. When: publicly exposing a model''s request-formatting or response-conversion hooks. Why: user overrides of the public method take effect consistently.'
+  code: 'review: R2; judge: none'
+  records:
+  - mem-318a5328-3618-4ce1-8955-0fac8ac5de64
+  - mem-f643876a-52ce-4a27-9f35-f678a131686d
+  asked:
+  - '2026-12-31'
+  decision: null
+- id: mem-85dc55e5-6274-498e-b252-83c6c8914d8f--mem-b08d63e0-4460-4602-addc-5f4c11ecc12a
+  module: models
+  conflict: R1 bridges blocking streams by pulling one item per await via asyncio.to_thread; R2 has a worker thread push chunks with loop.call_soon_threadsafe.
+  case: A provider wrapping a blocking SDK stream (Bedrock does R2, SageMaker does R1).
+  r1: '[RULE] Bridge blocking model streams by pulling one item per await with an `object()` sentinel (`await asyncio.to_thread(next, it, _DONE)`), not None or a queue-pushing worker thread. When: reading blocking response bodies. Why: errors raise where reads fail; null events don''t end streams; cancellation leaves no lingering thread.'
+  r2: '[RULE] Prefer loop.call_soon_threadsafe over asyncio.run_coroutine_threadsafe(...).result() for per-chunk thread-to-loop handoff. When: streaming events from worker threads into an event loop. Why: run_coroutine_threadsafe adds per-chunk overhead and blocking .result() risks deadlock.'
+  code: 'review: none; judge: none'
+  records:
+  - mem-85dc55e5-6274-498e-b252-83c6c8914d8f
+  - mem-b08d63e0-4460-4602-addc-5f4c11ecc12a
+  asked:
+  - '2026-12-31'
+  decision: null
+- id: mem-332d5260-c065-42cf-ba3b-5d76277f0ec0--mem-38185b8d-e858-4f49-b8d8-bd902b140ce4
+  module: multiagent
+  conflict: R1 requires resetting each reused node from its init snapshot; R2 says orchestrators must not reset agent state by default (opt-in).
+  case: A Graph/Swarm node executed a second time in one run.
+  r1: '[RULE] Reset each reused node''s messages, state, and stateful-model conversation state (e.g. response_id) from deep copy of orchestrator-init snapshot; never clear messages or share references. When: re-executing Swarm/Graph nodes. Why: preserves primed context; prevents cross-run pollution and server-side branching.'
+  r2: '[RULE] Orchestrators must not silently reset agent messages/state between node executions; make reset opt-in (default off), delegated to an agent reset API, preserving user-primed initial messages. When: re-executed nodes or shared agents. Why: reset is agent-owned; avoids losing context.'
+  code: 'review: none; judge: none'
+  records:
+  - mem-332d5260-c065-42cf-ba3b-5d76277f0ec0
+  - mem-38185b8d-e858-4f49-b8d8-bd902b140ce4
+  asked:
+  - '2026-12-31'
+  decision: null
+- id: mem-123d0e5e-fad8-4e56-a95d-f68d66246596--mem-a2095107-7bff-4e7b-be65-caa9dba92302
+  module: team
+  conflict: R1 requires the tools list and system prompt to stay byte-identical across a conversation; R2 wants mid-conversation tool/system changes supported on every provider.
+  case: An MCP server's tool list changes mid-conversation.
+  r1: '[RULE] Keep the tools list and system prompt sent to the model byte-identical across a conversation, including restored sessions. Append changes as new messages and never edit earlier ones. Treat the tool registry as inventory separate from the model-visible list. When: registry or plugin changes under prompt caching. Why: any change invalidates caches.'
+  r2: '[RULE] Support mid-conversation tool/system changes on every provider via dedicated messages (add_tool, remove_tool, update_system_message). Map them to native mechanisms (Anthropic deferral, OpenAI tool search), else apply to toolSchema. Append, never replace. When: designing dynamic tool management. Why: provider-agnostic, cache-friendly.'
+  code: 'review: none; judge: R2'
+  records:
+  - mem-123d0e5e-fad8-4e56-a95d-f68d66246596
+  - mem-a2095107-7bff-4e7b-be65-caa9dba92302
+  asked:
+  - '2026-12-31'
+  decision: null
+- id: mem-6d150f6e-811e-433e-8343-b85db9d79699--mem-80966370-03d6-443e-acae-cacabc725e73
+  module: tools
+  conflict: R1 says assert messages with pytest.raises(match=...); R2 says assert exact exception identity/equality instead of message matching.
+  case: A unit test whose mock raises an exception the test built itself.
+  r1: '[RULE] Assert exception messages with pytest.raises(..., match=r"...") instead of inspecting excinfo separately, and name unit tests test_<CLASS_NAME>_<METHOD_NAME>_<DESCRIPTION>. When: writing Python unit tests. Why: concise assertions and consistent test naming.'
+  r2: '[RULE] Assert exact exception equality/identity (e.g., construct the expected exception up front and compare) instead of substring-matching str(exception) when the test controls the raised exception. When: testing exception propagation, e.g., AfterToolCallEvent.exception. Why: precise verification catches wrong types/messages.'
+  code: 'review: none; judge: none'
+  records:
+  - mem-6d150f6e-811e-433e-8343-b85db9d79699
+  - mem-80966370-03d6-443e-acae-cacabc725e73
+  asked:
+  - '2026-12-31'
+  decision: null
+- id: mem-8325e8a3-2668-4a03-a48d-243606e2573d--mem-aa11ff47-282c-4b1c-983f-24bc985cb086
+  module: (none)
+  conflict: R1 says tests must not lock in documented quirks or divergences; R2 says a known limitation kept instead of fixed gets a test pinning the current behavior.
+  case: An event or hook emission quirk (e.g. a hook firing twice) that was documented and kept after its fix was reverted.
+  r1: '[RULE] Tests must assert the intended behavior, not lock in known divergences or quirks the module documents. When: testing event or hook emission paths. Why: tests that codify buggy behavior entrench the bugs.'
+  r2: '[RULE] When a known limitation is kept instead of fixed, add a test that pins the current behavior. When: a fix is reverted in favor of a docs or scope change. Why: this prevents silent drift and documents the intended contract.'
+  code: 'review: R2; judge: none'
+  records:
+  - mem-8325e8a3-2668-4a03-a48d-243606e2573d
+  - mem-aa11ff47-282c-4b1c-983f-24bc985cb086
+  asked:
+  - '2027-01-01'
+  decision: null
+- id: mem-27bc38ab-f9aa-4bfb-8bed-898b5f0aa09f--mem-d8ae8f40-3054-448f-a91f-9d5189a98929
+  module: event-loop
+  conflict: R1 blocks until interrupt cycle kinds are modelled explicitly; R2 says defer such a broad refactor to a follow-up PR.
+  case: A Python interrupt-resume PR that overloads `activated`, where the explicit PendingToolExecution-style fix touches about 5 more files.
+  r1: '[RULE] Do not overload interrupt-state ''activated'' with multiple meanings or probe context keys (e.g. ''tool_use_message'' in context) at each site. Model cycle kinds explicitly, such as a PendingToolExecution-style state matching the TS SDK. When: interrupt resume, checkpointing, or recovery logic. Why: readers assuming activated means ''no model call'' can skip after_model checkpoints and leave a stale resume position.'
+  r2: '[PREFER] Defer a broad refactor to a separate follow-up PR tracked by an issue. Context: the suggested change would touch about 5 new files and run against the original design. Why: keeps the current PR focused.'
+  code: 'review: none; judge: R1'
+  records:
+  - mem-27bc38ab-f9aa-4bfb-8bed-898b5f0aa09f
+  - mem-d8ae8f40-3054-448f-a91f-9d5189a98929
+  asked:
+  - '2027-01-01'
+  decision: null
