@@ -1,0 +1,35 @@
+name: Strands Factory CI failure
+description: >-
+  On a failed pull request workflow run, ask a Strands Factory agent why it failed and act on the
+  verdict: rerun the failed jobs, cancel the pull request's other runs, or have the agent open a fix.
+inputs:
+  url:
+    description: The deployment's API endpoint (the Dashboard stack's ApiURL output).
+    required: true
+  timeout:
+    description: Seconds to wait for the verdict.
+    required: false
+    default: "1800"
+  audience:
+    description: The OIDC audience the deployment accepts.
+    required: false
+    default: strandly
+outputs:
+  verdict:
+    description: rerun, stop, fix, update or none.
+    value: ${{ steps.respond.outputs.verdict }}
+  session_id:
+    description: The session the agent's runs for this failure belong to.
+    value: ${{ steps.respond.outputs.session_id }}
+runs:
+  using: composite
+  steps:
+    - id: respond
+      shell: bash
+      env:
+        STRANDLY_URL: ${{ inputs.url }}
+        STRANDLY_TIMEOUT: ${{ inputs.timeout }}
+        STRANDLY_AUDIENCE: ${{ inputs.audience }}
+        # Reruns and cancels runs: the job needs `permissions: actions: write`.
+        GITHUB_TOKEN: ${{ github.token }}
+      run: python3 "$GITHUB_ACTION_PATH/ci_failure.py"
