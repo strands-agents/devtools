@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import boto3
 
+    from strandly.core.guardrail import GuardrailSettings
+
 # Env/secret keys (one place).
 SECRETS_ARN = "STRANDLY_SECRETS_ARN"
 GITHUB_TOKEN = "STRANDLY_GITHUB_TOKEN"
@@ -81,6 +83,10 @@ MONITORING_SNS_TOPIC_ARN = "STRANDLY_MONITORING_SNS_TOPIC_ARN"  # where a stuck-
 STUCK_RUN_MINUTES = "STRANDLY_STUCK_RUN_MINUTES"  # a run "running" longer than this is stuck (deployed: 24 h)
 # Tokens above which a user message's text is offloaded to the stash (core/agent._context_manager).
 USER_TEXT_OFFLOAD_TOKENS = "STRANDLY_USER_TEXT_OFFLOAD_TOKENS"
+# Amazon Bedrock Guardrail on every call of the agent's model (core/guardrail.py). Both or neither.
+GUARDRAIL_ID = "STRANDLY_GUARDRAIL_ID"
+GUARDRAIL_VERSION = "STRANDLY_GUARDRAIL_VERSION"
+GUARDRAIL_TRACE = "STRANDLY_GUARDRAIL_TRACE"  # "true" returns the guardrail's assessment (debugging)
 AWS_PROFILE = "AWS_PROFILE"
 AWS_REGION = "AWS_REGION"
 
@@ -550,6 +556,24 @@ class Config:
             return int(raw) if raw else 30
         except ValueError:
             return 30
+
+    @property
+    def guardrail(self) -> GuardrailSettings | None:
+        """The Bedrock Guardrail for the agent's model calls, or ``None`` when none is configured.
+
+        Raises:
+            ValueError: Only one of the id and version is set, or either is malformed. A half
+                configured guardrail fails the run instead of silently running without one.
+        """
+        from strandly.core.guardrail import GuardrailSettings
+
+        identifier, version = self.get(GUARDRAIL_ID), self.get(GUARDRAIL_VERSION)
+        if not identifier and not version:
+            return None
+        if not (identifier and version):
+            raise ValueError(f"Set both {GUARDRAIL_ID} and {GUARDRAIL_VERSION}, or neither")
+        trace = (self.get(GUARDRAIL_TRACE) or "").strip().lower() in ("1", "true", "yes")
+        return GuardrailSettings(identifier=identifier.strip(), version=version.strip(), trace=trace)
 
     @property
     def user_text_offload_tokens(self) -> int:
