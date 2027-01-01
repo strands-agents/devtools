@@ -61,6 +61,24 @@ _TIER_DESCRIPTIONS: dict[str, str] = {
         "Thinks longer and costs more every turn."
     ),
 }
+# What an overridden tier is for, described as "<model> at effort <effort>: <use>".
+_TIER_USES: dict[str, str] = {
+    "fast": "cheap and quick: routing decisions, formatting, small summaries.",
+    "advanced": (
+        "passes where the quality of thought is the deliverable (adversarial testing, API "
+        "bar-raising, subtle-correctness hunts, gnarly debugging)."
+    ),
+}
+
+
+def _tier_descriptions(config: Config) -> dict[str, str]:
+    """The ``model`` choices' descriptions, naming the configured model of an overridden tier."""
+    out = dict(_TIER_DESCRIPTIONS)
+    for tier, use in _TIER_USES.items():
+        model, effort = config.model_tier(tier)
+        if (model, effort) != MODEL_TIERS[tier]:
+            out[tier] = f"{model} at effort {effort}: {use}"
+    return out
 
 _GUIDANCE = (
     "\n\nThe subagent shares your sandbox (same working directory and files) but not this "
@@ -343,7 +361,7 @@ def make_builder(
         from strandly.core.agent import assemble_agent
 
         tier = spec.model if isinstance(spec.model, str) and spec.model else MODEL_TIER_DEFAULT
-        model, effort = MODEL_TIERS[tier]
+        model, effort = config.model_tier(tier)
         tools = spec.tools
         if tools is None or (allowed_tools is None and offered <= set(tools)):
             scope = None
@@ -413,7 +431,9 @@ def make_subagent_tool(
         ),
         instructions=Open(),
         tools=Choice(sorted(offered), multiple=True) if offered else Fixed([]),
-        model=Choice([Option(name, description=desc) for name, desc in _TIER_DESCRIPTIONS.items()]),
+        model=Choice(
+            [Option(name, description=desc) for name, desc in _tier_descriptions(config).items()]
+        ),
         context=Fixed("none"),
         presets=presets,
         default_preset=DEFAULT_ROLE,

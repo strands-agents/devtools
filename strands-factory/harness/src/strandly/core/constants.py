@@ -14,14 +14,16 @@ from __future__ import annotations
 EFFORT_DEFAULT = "medium"
 #: Subagent tiers (the ``subagent`` tool's ``model`` argument; skills name them): a model string
 #: and effort, or ``None`` for both to inherit the top agent's. Fable models need the account's
-#: Bedrock retention setting to be ``provider_data_share``.
+#: Bedrock retention setting to be ``provider_data_share``. ``Config.model_tier`` applies the
+#: STRANDLY_FAST_* / STRANDLY_ADVANCED_* overrides.
 MODEL_TIER_DEFAULT = "default"
 MODEL_TIERS: dict[str, tuple[str | None, str | None]] = {
     "default": (None, None),
     "fast": ("bedrock/global.anthropic.claude-haiku-5-5", "off"),
     "advanced": ("bedrock/global.anthropic.claude-fable-5-2", "max"),
 }
-#: The web_fetch summarizer (the harness default for Bedrock is an older Haiku).
+#: The web_fetch summarizer (the harness default for Bedrock is an older Haiku), unless
+#: STRANDLY_WEB_FETCH_MODEL names another (``Config.web_fetch_model``).
 WEB_FETCH_MODEL = "bedrock/global.anthropic.claude-haiku-5-5"
 #: A chat's ``model`` / ``effort`` payload keys and length limits. The harness model resolution is
 #: the only judge of a choice; these limits only keep oversize text out of logs and the ledger.

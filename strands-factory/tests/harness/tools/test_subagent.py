@@ -412,6 +412,31 @@ def test_the_default_tier_inherits_the_top_agents_effort(tmp_path, monkeypatch):
     assert seen == [(DEFAULT_MODEL, "medium"), MODEL_TIERS["fast"], MODEL_TIERS["advanced"]]
 
 
+def test_an_overridden_tier_runs_its_configured_model(tmp_path, monkeypatch):
+    import strands_harness.agent as harness_agent
+
+    seen: list[tuple[str, str]] = []
+
+    def resolve(model: Any, default: str, effort: str = "auto", **kwargs: Any) -> FakeModel:
+        seen.append((model, effort))
+        return FakeModel(events=text_response_events("child report"))
+
+    monkeypatch.setattr(harness_agent, "resolve_model", resolve)
+    config = Config(values={"STRANDLY_FAST_MODEL": "bedrock/x", "STRANDLY_FAST_EFFORT": "low"})
+    ctx = RuntimeContext(cwd=str(tmp_path))
+    make_builder(config, ctx, NotASandboxLocalEnvironment())(AgentSpec(model="fast"))
+    make_builder(config, ctx, NotASandboxLocalEnvironment())(AgentSpec(model="advanced"))
+    assert seen == [("bedrock/x", "low"), MODEL_TIERS["advanced"]]
+
+
+def test_an_overridden_tier_names_its_model_in_the_tool_spec(tmp_path):
+    config = Config(values={"STRANDLY_ADVANCED_MODEL": "bedrock/x", "STRANDLY_ADVANCED_EFFORT": "max"})
+    tool = make_subagent_tool(config, RuntimeContext(cwd=str(tmp_path)), NotASandboxLocalEnvironment())
+    text = str(tool.tool_spec["inputSchema"])
+    assert "bedrock/x at effort max" in text
+    assert "Haiku 5.5" in text and "Fable 5.2" not in text
+
+
 def test_child_scope_is_enforced_at_construction(tmp_path, child_model):
     child = _child(tmp_path, tools=["shell", "read"])
     names = set(child.tool_names)
