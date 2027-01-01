@@ -313,11 +313,11 @@ def _model_settings(model: Any) -> tuple[str, str]:
 
 
 def _context_manager(user_text_threshold: int = CONTEXT_USER_TEXT_THRESHOLD_TOKENS) -> Any:
-    """The SDK's ``"auto"`` pipeline, except ``skills`` results are never truncated.
+    """Strandly's context pipeline: truncation and summarization, with ``skills`` results never truncated.
 
     Tool results over the threshold are cut to a preview as they land, as is a user text block over
     ``user_text_threshold``, then the conversation is summarized at high utilization. A
-    name-filtered target also covers error results, which the preset's ``"tool_results"`` does not.
+    name-filtered target also covers error results, which ``"tool_results"`` does not.
     """
     from strands.context_manager import ContextManager, Offload
 
