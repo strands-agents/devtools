@@ -117,3 +117,29 @@ entries:
   asked:
   - '2026-12-31'
   decision: null
+- id: mem-8325e8a3-2668-4a03-a48d-243606e2573d--mem-aa11ff47-282c-4b1c-983f-24bc985cb086
+  module: (none)
+  conflict: R1 says tests must not lock in documented quirks or divergences; R2 says a known limitation kept instead of fixed gets a test pinning the current behavior.
+  case: An event or hook emission quirk (e.g. a hook firing twice) that was documented and kept after its fix was reverted.
+  r1: '[RULE] Tests must assert the intended behavior, not lock in known divergences or quirks the module documents. When: testing event or hook emission paths. Why: tests that codify buggy behavior entrench the bugs.'
+  r2: '[RULE] When a known limitation is kept instead of fixed, add a test that pins the current behavior. When: a fix is reverted in favor of a docs or scope change. Why: this prevents silent drift and documents the intended contract.'
+  code: 'review: R2; judge: none'
+  records:
+  - mem-8325e8a3-2668-4a03-a48d-243606e2573d
+  - mem-aa11ff47-282c-4b1c-983f-24bc985cb086
+  asked:
+  - '2027-01-01'
+  decision: null
+- id: mem-27bc38ab-f9aa-4bfb-8bed-898b5f0aa09f--mem-d8ae8f40-3054-448f-a91f-9d5189a98929
+  module: event-loop
+  conflict: R1 blocks until interrupt cycle kinds are modelled explicitly; R2 says defer such a broad refactor to a follow-up PR.
+  case: A Python interrupt-resume PR that overloads `activated`, where the explicit PendingToolExecution-style fix touches about 5 more files.
+  r1: '[RULE] Do not overload interrupt-state ''activated'' with multiple meanings or probe context keys (e.g. ''tool_use_message'' in context) at each site. Model cycle kinds explicitly, such as a PendingToolExecution-style state matching the TS SDK. When: interrupt resume, checkpointing, or recovery logic. Why: readers assuming activated means ''no model call'' can skip after_model checkpoints and leave a stale resume position.'
+  r2: '[PREFER] Defer a broad refactor to a separate follow-up PR tracked by an issue. Context: the suggested change would touch about 5 new files and run against the original design. Why: keeps the current PR focused.'
+  code: 'review: none; judge: R1'
+  records:
+  - mem-27bc38ab-f9aa-4bfb-8bed-898b5f0aa09f
+  - mem-d8ae8f40-3054-448f-a91f-9d5189a98929
+  asked:
+  - '2027-01-01'
+  decision: null
