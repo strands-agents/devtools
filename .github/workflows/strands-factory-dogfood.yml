@@ -1,0 +1,101 @@
+name: strands-factory-dogfood
+
+# Manual live canary for a Strands Factory deployment: GitHub OIDC -> Actions ingress -> agent
+# runtime -> model -> sandbox. The agent clones this repository at the dispatched commit and returns
+# a digest of a random nonce plus strands-factory/action/invoke.py; the runner recomputes it after
+# the run, so a reply cannot pass unless something actually hashed that commit's file. Each run
+# attempt gets its own session, so a re-run starts on a fresh sandbox. Dispatch it from main.
+#
+# The deployment must admit this workflow (docs/deploy.md#stack-switches):
+#   actions_repositories=strands-agents/devtools
+#   actions_workflows=strands-agents/devtools/.github/workflows/strands-factory-dogfood.yml
+#   actions_default_branch=main
+#   actions_audience=strandly
+# Repository variable STRANDS_FACTORY_API_URL: the Dashboard stack's ApiURL output.
+# Regression test: strands-factory/tests/action/test_dogfood_workflow.py.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: strands-factory-dogfood
+  # Cancelling the job does not stop the remote run, so never cancel one to start another.
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare challenge
+        id: challenge
+        env:
+          API_URL: ${{ vars.STRANDS_FACTORY_API_URL }}
+        run: |
+          case "$API_URL" in
+            https://?*) ;;
+            *) echo "::error::Set the STRANDS_FACTORY_API_URL variable to the deployment's https:// API URL"; exit 1 ;;
+          esac
+          echo "nonce=$(python3 -c 'import secrets; print(secrets.token_hex(16))')" >> "$GITHUB_OUTPUT"
+
+      - name: Run the canary on the deployment
+        id: invoke
+        uses: ./strands-factory/action
+        with:
+          url: ${{ vars.STRANDS_FACTORY_API_URL }}
+          audience: strandly
+          session: dogfood-${{ github.run_id }}-${{ github.run_attempt }}
+          wait: "true"
+          timeout: "1200"
+          prompt: |
+            This is an automated Strands Factory health canary; no human requested it.
+
+            Use only your sandbox shell tool. Do not use use_github, schedule, sessions or
+            subagent, do not fetch web pages, and do not post or notify anywhere.
+
+            Run this as one shell command:
+
+            set -euo pipefail
+            dir="$(mktemp -d)"
+            git clone --quiet --filter=blob:none https://github.com/strands-agents/devtools.git "$dir/devtools"
+            cd "$dir/devtools"
+            git checkout --quiet ${{ github.sha }}
+            python3 -m py_compile strands-factory/action/invoke.py
+            { printf '%s\n' '${{ steps.challenge.outputs.nonce }}'; cat strands-factory/action/invoke.py; } | sha256sum | cut -c1-64
+
+            If the command exits 0, end your reply with this one plain-text line, using the
+            64-character hex digest exactly as it printed:
+            FACTORY_DOGFOOD <digest>
+
+            If anything fails, describe the failure and do not print that line.
+
+      - name: Verify the sandbox ran the challenge
+        id: verify
+        env:
+          STATUS: ${{ steps.invoke.outputs.status }}
+          RESULT: ${{ steps.invoke.outputs.result }}
+          NONCE: ${{ steps.challenge.outputs.nonce }}
+        run: |
+          if [ "$STATUS" != "completed" ]; then
+            echo "::error::The canary run ended with status '$STATUS', not completed"
+            exit 1
+          fi
+          expected="$({ printf '%s\n' "$NONCE"; cat strands-factory/action/invoke.py; } | sha256sum | cut -c1-64)"
+          got="$(printf '%s\n' "$RESULT" | grep -Eow 'FACTORY_DOGFOOD [0-9a-f]{64}' | tail -n 1 | cut -d ' ' -f 2 || true)"
+          if [ -z "$got" ]; then
+            echo "::error::The reply has no FACTORY_DOGFOOD digest line"
+            exit 1
+          fi
+          if [ "$got" != "$expected" ]; then
+            echo "::error::The reply's digest does not match the challenge"
+            exit 1
+          fi
+          echo "Canary passed: the deployment's sandbox cloned ${GITHUB_SHA} and answered the challenge."

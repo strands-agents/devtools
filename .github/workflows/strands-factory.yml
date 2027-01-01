@@ -6,11 +6,14 @@ on:
     paths:
       - "strands-factory/**"
       - ".github/workflows/strands-factory.yml"
+      # Its regression test lives in strands-factory/tests/action/test_dogfood_workflow.py.
+      - ".github/workflows/strands-factory-dogfood.yml"
   push:
     branches: [main]
     paths:
       - "strands-factory/**"
       - ".github/workflows/strands-factory.yml"
+      - ".github/workflows/strands-factory-dogfood.yml"
   workflow_dispatch:
 
 permissions:
