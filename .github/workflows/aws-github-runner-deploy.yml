@@ -1,0 +1,52 @@
+name: aws-github-runner-deploy
+
+# Manual-only. Deploys both CodeBuild-hosted GitHub Actions runner stacks under cdk-ci-runners/ to the account held by
+# the STRANDS_ORG_RUNNER_ACCOUNT_ID secret.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-github-runner-deploy
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: cdk-ci-runners
+
+jobs:
+  deploy:
+    name: cdk deploy --all
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # OIDC token to assume the deploy role; contents:read already granted at workflow level.
+    permissions:
+      id-token: write
+      contents: read
+    environment: ci-runners-deploy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Install deps
+        run: npm ci --ignore-scripts
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.STRANDS_ORG_RUNNER_ACCOUNT_ID }}:role/StrandsCIRunnersDeploy
+          role-session-name: aws-github-runner-deploy-${{ github.run_id }}
+          # Session needs any region to start; each stack pins its own.
+          aws-region: us-east-1
+      - name: CDK deploy
+        env:
+          CDK_DEFAULT_ACCOUNT: ${{ secrets.STRANDS_ORG_RUNNER_ACCOUNT_ID }}
+        run: |
+          npx cdk deploy --all \
+            --require-approval never \
+            -c connectionArn='${{ secrets.STRANDS_ORG_RUNNER_CONNECTION_ARN }}'
