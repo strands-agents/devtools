@@ -79,6 +79,7 @@ SUBAGENT_SCOPABLE_TOOLS = frozenset(
         "use_slack",
         "subagent",
         "sessions",
+        "computer",
     }
 )
 # Names a scope may legally CONTAIN but that the harness does not gate: they come from plugins /
